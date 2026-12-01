@@ -164,10 +164,8 @@ reason: (教訓にしない理由を 1 行。本文の引用はしない)
 
 台帳の変更の commit と `main` への取り込みは、そのセッションの git の決まり(`AGENTS.md`)に従う。この skill は GitHub に書き込まない。
 
-ただし、確認の窓口の定期タスク(`docs/review-inbox/runbook-details.md`)から記入したときは、`AGENTS.md` ではなく次の手順に従う(`main` の作業ツリーには、ほかの作業の変更があるのがふつうなので、それを巻き込まない)。
+ただし、確認の窓口の定期タスク(`docs/review-inbox/runbook-details.md`)から記入したときは、`AGENTS.md` ではなく次の手順に従う(`main` の作業ツリーには、ほかの作業の変更があるのがふつうなので、それを巻き込まない)。git のコマンドは直接使わない。
 
 1. 台帳の検査(`scripts/lessons.test.ts`)だけを走らせる。落ちたら、自分が記入したファイルだけを直す。関係のない理由で落ちたテストは直さない。
-2. checkout が `main` でなければ、commit も push もしない。記入したファイルのパスを開発者に伝えて終わる。
-3. `git fetch origin main` のあと、`git rev-list --count main..origin/main` が `0` でなければ(ローカルの `main` がリモートより遅れていれば)、または `git rev-list --count origin/main..main` が `0` でなければ(ローカルの `main` に push していない commit があれば)、commit も push もしない。記入したファイルのパスを伝えて終わる。pull、rebase、reset、stash はしない。
-4. 遅れていなければ、記入したファイルだけを、パスを指定して commit する(`git add -- <記入したファイル>` のあと `git commit -m "…" -- <記入したファイル>`)。`git add -A`、`git add .`、`git commit -a` は使わない。
-5. `git push origin main`。拒まれたら、commit を残したまま、その旨を開発者に伝えて終わる。pull、rebase、reset、`--force`、`--no-verify` は使わない。
+2. `node scripts/lessons.mjs publish --id <教訓の番号> <記入したファイル>...` で取り込む(教訓にしない記録だけなら `--id` を省く)。道具が、パスが台帳のファイルであること、台帳の検査、`main` であること、マージや rebase の途中でないこと、`git fetch origin main` のあとでリモートとの差(遅れも、push していない commit も)がないことを確かめ、記入したファイルだけを決まった題名で commit して push する。pull、rebase、reset、stash、`--force`、`--no-verify` は使わない。
+3. 出力の 1 行を開発者に伝える。`PUBLISHED <sha>` は取り込めた、`STOPPED <理由>` は何も変えていない(記入したファイルのパスも伝える)、`COMMITTED_NOT_PUSHED <sha> <理由>` は commit を残して push が拒まれた。

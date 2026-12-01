@@ -370,6 +370,14 @@ export function resolveInboxDir(args, env = process.env) {
   if (!isAbsolute(dir)) {
     throw new InboxError('the inbox directory must be an absolute path');
   }
+  // 許可の規則は前方一致なので、`--dir <置き場所>/` のあとに続けて別の場所を
+  // 指せないよう、`.`・`..`・空の部分(`//`)を含むパスを拒む(末尾の `/` は可)。
+  const parts = dir.replace(/\/$/, '').split('/').slice(1);
+  if (parts.some((part) => part === '' || part === '.' || part === '..')) {
+    throw new InboxError(
+      'the inbox directory must not contain ".", ".." or empty segments',
+    );
+  }
   return dir;
 }
 
@@ -399,11 +407,19 @@ export function readInbox(dir, now = new Date()) {
       });
       continue;
     }
-    const result = parseRequest(
-      readFileSync(join(dir, entry.name), 'utf8'),
-      entry.name,
-      now,
-    );
+    // 1 つのファイルが読めなくても、ほかの依頼は隠さない(そのファイルの INVALID にする)。
+    let text;
+    try {
+      text = readFileSync(join(dir, entry.name), 'utf8');
+    } catch {
+      invalid.push({
+        file: entry.name,
+        error: 'unreadable file',
+        key: `file:${entry.name}:unreadable file`,
+      });
+      continue;
+    }
+    const result = parseRequest(text, entry.name, now);
     if (result.error) {
       invalid.push({
         file: entry.name,
@@ -447,7 +463,7 @@ function writeAtomically(dir, name, text) {
   renameSync(temp, join(dir, name));
 }
 
-function writeRequest(dir, request, now, { create = false } = {}) {
+export function writeRequest(dir, request, now, { create = false } = {}) {
   const path = requestPath(dir, request.id);
   const text = serializeRequest(request, now);
   if (create && existsSync(path)) {
@@ -526,7 +542,7 @@ function recentlyNotified(notices, key, now) {
  * 形の崩れたファイルとエラーは、置き場所に残した印をもとに、同じものを
  * 24 時間に 1 回だけ返す。置き場所がなければ、印を残せないので毎回エラーにする。
  */
-export function claimPending(dir, now) {
+export function claimPending(dir, now, { write = writeRequest } = {}) {
   if (!inboxExists(dir)) {
     throw new InboxError('the inbox directory does not exist');
   }
@@ -538,9 +554,23 @@ export function claimPending(dir, now) {
     let result;
     try {
       result = pendingRequests(dir, now);
+      // 見せた記録を付けられなかった依頼は、返さずに、そのファイルの INVALID にする
+      // (返すと、記録がないまま 30 分ごとに知らせてしまう)。
+      const claimed = [];
       for (const request of result.pending) {
-        writeRequest(dir, presented(request, now), now);
+        try {
+          write(dir, presented(request, now), now);
+          claimed.push(request);
+        } catch {
+          const file = `${request.id}.md`;
+          result.invalid.push({
+            file,
+            error: 'could not record the presentation',
+            key: `file:${file}:could not record the presentation`,
+          });
+        }
       }
+      result = { pending: claimed, invalid: result.invalid };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       const key = `error:${message}`;
@@ -708,7 +738,7 @@ function readTextFile(path, maxBytes, label) {
 export function checkAnswerFile(path, answerDir = ANSWER_DIR) {
   const fail = () =>
     new InboxError(
-      `--text-file must be a regular file (not a symbolic link) directly under ${answerDir}`,
+      `--text-file must be a regular file (not a symbolic or hard link) directly under ${answerDir}`,
     );
   if (typeof path !== 'string' || !isAbsolute(path)) throw fail();
   let stats;
@@ -717,7 +747,10 @@ export function checkAnswerFile(path, answerDir = ANSWER_DIR) {
   } catch {
     throw fail();
   }
-  if (!stats.isFile() || stats.isSymbolicLink()) throw fail();
+  // ハードリンクも拒む(ほかの場所のファイルを、置き場所の直下に見せかけられるため)。
+  if (!stats.isFile() || stats.isSymbolicLink() || stats.nlink !== 1) {
+    throw fail();
+  }
   try {
     if (realpathSync(dirname(path)) !== realpathSync(answerDir)) throw fail();
   } catch (error) {
@@ -773,6 +806,8 @@ export function answerRequest(
     answerText: text,
   };
   writeRequest(dir, answered, now);
+  // 記録できたら、答えの一時ファイルを消す(答えの写しを置き場所の外に残さない)。
+  if (textFile !== undefined) rmSync(textFile, { force: true });
   return answered;
 }
 
@@ -895,6 +930,11 @@ export function addRequest(
 // CLI
 
 function optionValue(args, name) {
+  // 同じオプションを 2 回渡せない(許可の規則の前方一致のあとに、`--dir` などを
+  // 付け足して上書きされないように)。
+  if (args.filter((arg) => arg === name).length > 1) {
+    throw new InboxError(`${name} must not be given twice`);
+  }
   const index = args.indexOf(name);
   if (index < 0) return undefined;
   const value = args[index + 1];
@@ -981,6 +1021,16 @@ export function main(argv = process.argv.slice(2), io = {}) {
     'withdraw',
   ];
   if (!known.includes(command)) throw new InboxError(USAGE);
+  // 知らないオプションは拒む(許可の規則の前方一致のあとに付け足されても、黙って無視しない)。
+  for (const arg of args) {
+    if (
+      arg.startsWith('--') &&
+      !VALUE_OPTIONS.includes(arg) &&
+      !['--json', '--claim'].includes(arg)
+    ) {
+      throw new InboxError('unknown option');
+    }
+  }
   const dir = resolveInboxDir(args, env);
   const now = resolveNow(io, env);
   switch (command) {

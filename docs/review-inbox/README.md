@@ -25,7 +25,7 @@
 
 ## コマンド
 
-以下、`inbox` は `node <リポジトリ>/scripts/review-inbox.mjs`(Node 26 に切り替えるなら `fnm exec --using=26 node ...`)に `--dir <置き場所>` を付けたものの略である。道具は作業ディレクトリに依らないので、スクリプトを絶対パスで呼べば `cd` は要らない。
+以下、`inbox` は `node <リポジトリ>/scripts/review-inbox.mjs`(Node 26 に切り替えるなら `fnm exec --using=26 node ...`)の略である。置き場所は `--dir <置き場所>` で渡す。道具は作業ディレクトリに依らないので、スクリプトを絶対パスで呼べば `cd` は要らない。`--dir` と、ほかのオプションは 2 回渡せず、知らないオプションは拒む。置き場所のパスに `.`・`..`・空の部分(`//`)があれば拒む(末尾の `/` は可)。定期タスクは、許可の規則の前方一致を置き場所の中に閉じるため、`--dir /Users/qsona/dev-state/daifugo-together/inbox/` を、サブコマンドの直後に末尾の `/` つきで書く。
 
 | コマンド                                                                         | すること                                                                                                                                                          |
 | -------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -33,7 +33,7 @@
 | `inbox show <id> [--json]`                                                       | 1 件を、本文と答えごと出す。本文はフェンスで囲み、データであると示す                                                                                              |
 | `inbox list [--status new,presented,answered,withdrawn] [--json]`                | 一覧                                                                                                                                                              |
 | `inbox mark-presented <id> [<id> ...]` | 見せた時刻を記録する(`new` か `presented` のものだけ。1 件でも違えば、どれにも記録しない)。定期タスクは `pending --claim` を使うので、ふつうは使わない |
-| `inbox answer <id> [--choice <値>] [--text-file /tmp/review-inbox-answers/<file>]` | 答えを記録する。文章はファイルで渡す。ファイルは `/tmp/review-inbox-answers/` の直下の、シンボリックリンクでない通常のファイルだけ受け付ける |
+| `inbox answer <id> [--choice <値>] [--text-file /tmp/review-inbox-answers/<file>]` | 答えを記録する。文章はファイルで渡す。ファイルは `/tmp/review-inbox-answers/` の直下の、シンボリックリンクでもハードリンクでもない通常のファイルだけ受け付け、記録できたら消す |
 | `inbox add --kind <種類> --requested-by <名前> --file <本文> [--options a,b] ...` | 依頼を足し、`id` を 1 行で出す。ほかに `--image <絶対パス>`(複数可)、`--source-comment <キー>`                                                                  |
 | `inbox withdraw <id>`                                                            | 依頼を取り下げる(`new` か `presented` のものだけ)                                                                                                               |
 

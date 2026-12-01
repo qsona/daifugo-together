@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import {
   chmodSync,
   existsSync,
+  linkSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -15,15 +16,23 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { parseFrontmatter, stripControlCharacters } from './lessons.mjs';
+import {
+  PUBLISH_COMMIT_BODY,
+  main as lessonsMain,
+  parseFrontmatter,
+  publishLessons,
+  stripControlCharacters,
+} from './lessons.mjs';
 import {
   ANSWER_DIR,
   REQUEST_FIELDS,
   checkAnswerFile,
+  claimPending,
   countAnswerHeadings,
   isValidTimestamp,
   main,
   normalizeText,
+  writeRequest,
   parseRequest,
   readInbox,
 } from './review-inbox.mjs';
@@ -681,10 +690,11 @@ describe('裁定: 形の崩れたファイルとエラーは、1 日 1 回だけ
     );
   });
 
-  it('置き場所はあるのに読めないときの ERROR も 24 時間に 1 回。置き場所がないときは毎回', () => {
-    if (process.getuid?.() === 0) return; // root では読めないファイルを作れない
-    const { inbox, file } = setup();
-    chmodSync(file, 0o000);
+  it('置き場所を読めないときの ERROR も 24 時間に 1 回。置き場所がないときは毎回', () => {
+    if (process.getuid?.() === 0) return; // root では読めない置き場所を作れない
+    const { inbox } = setup();
+    // 書けるが一覧を読めない置き場所(印は残せる)。
+    chmodSync(inbox, 0o300);
     try {
       expect(() => run(inbox, ['pending', '--claim'], at(HOUR))).toThrow();
       expect(run(inbox, ['pending', '--claim'], at(2 * HOUR))).toBe('NONE\n');
@@ -692,7 +702,7 @@ describe('裁定: 形の崩れたファイルとエラーは、1 日 1 回だけ
         run(inbox, ['pending', '--claim'], at(HOUR + 24 * HOUR)),
       ).toThrow();
     } finally {
-      chmodSync(file, 0o644);
+      chmodSync(inbox, 0o755);
     }
     const missing = join(tempDir(), 'missing');
     expect(() => run(missing, ['pending', '--claim'])).toThrow(
@@ -701,6 +711,66 @@ describe('裁定: 形の崩れたファイルとエラーは、1 日 1 回だけ
     expect(() => run(missing, ['pending', '--claim'])).toThrow(
       /does not exist/,
     );
+  });
+});
+
+describe('N-1: 1 つのファイルが読めなくても、ほかの依頼を隠さない', () => {
+  it('読めないファイルは、そのファイルの INVALID にし、ほかの依頼は返す', () => {
+    if (process.getuid?.() === 0) return;
+    const { work, inbox, file, id } = setup();
+    const other = addSimple(inbox, work, '読める依頼', 'other.md');
+    chmodSync(file, 0o000);
+    try {
+      const output = run(inbox, ['pending', '--claim']);
+      expect(output).toBe(
+        [
+          'PENDING 1',
+          `${other}\tother\tnew\t読める依頼`,
+          `INVALID\t${id}.md\tunreadable file`,
+          '',
+        ].join('\n'),
+      );
+      // 同じ INVALID は 24 時間に 1 回。
+      expect(run(inbox, ['pending', '--claim'], at(HOUR))).toBe('NONE\n');
+      expect(run(inbox, ['pending'])).toContain(
+        `INVALID\t${id}.md\tunreadable file`,
+      );
+    } finally {
+      chmodSync(file, 0o644);
+    }
+    // 読めるようになれば、まだ見せていないので返す。
+    expect(run(inbox, ['pending', '--claim'], at(2 * HOUR))).toContain(
+      `${id}\trule-pr\tnew`,
+    );
+  });
+
+  it('見せた記録を書けない依頼は、返さずに INVALID にし、ほかの依頼は返す', () => {
+    const { work, inbox, id } = setup();
+    const other = addSimple(inbox, work, '書ける依頼', 'other.md');
+    const result = claimPending(inbox, T0, {
+      write: (dir: string, request: { id: string }, now: Date) => {
+        if (request.id === id) throw new Error('EACCES');
+        writeRequest(dir, request, now);
+      },
+    });
+    expect(result.pending.map((r: { id: string }) => r.id)).toEqual([other]);
+    expect(result.invalid).toEqual([
+      expect.objectContaining({
+        file: `${id}.md`,
+        error: 'could not record the presentation',
+      }),
+    ]);
+  });
+
+  it('書き込めない置き場所(ロックを取れない)は、置き場所の単位の ERROR にする', () => {
+    if (process.getuid?.() === 0) return;
+    const { inbox } = setup();
+    chmodSync(inbox, 0o500);
+    try {
+      expect(() => run(inbox, ['pending', '--claim'])).toThrow(/EACCES/);
+    } finally {
+      chmodSync(inbox, 0o755);
+    }
   });
 });
 
@@ -841,7 +911,21 @@ describe('M-8: setext の見出しで「開発者の答え」を偽装させな�
   });
 });
 
-describe('手順書(I-1・I-2・M-4・M-6・M-7・M-9)', () => {
+/** 手順書 §0 の許可の一覧(開発者が設定にそのまま足す文字列)。 */
+const ALLOW_RULES = [
+  'Bash(fnm exec --using=26 node /Users/qsona/projects/daifugo-together/scripts/review-inbox.mjs pending --claim --dir /Users/qsona/dev-state/daifugo-together/inbox/)',
+  'Bash(fnm exec --using=26 node /Users/qsona/projects/daifugo-together/scripts/review-inbox.mjs show --dir /Users/qsona/dev-state/daifugo-together/inbox/:*)',
+  'Bash(fnm exec --using=26 node /Users/qsona/projects/daifugo-together/scripts/review-inbox.mjs answer --dir /Users/qsona/dev-state/daifugo-together/inbox/:*)',
+  'Bash(node /Users/qsona/projects/daifugo-together/scripts/lessons.mjs new-id)',
+  'Bash(node /Users/qsona/projects/daifugo-together/scripts/lessons.mjs candidates --json)',
+  'Bash(fnm exec --using=26 pnpm --dir /Users/qsona/projects/daifugo-together exec vitest run scripts/lessons.test.ts)',
+  'Bash(fnm exec --using=26 node /Users/qsona/projects/daifugo-together/scripts/lessons.mjs publish:*)',
+  'Write(//tmp/review-inbox-answers/*.txt)',
+  'Write(//Users/qsona/projects/daifugo-together/docs/lessons/L-*.md)',
+  'Write(//Users/qsona/projects/daifugo-together/docs/lessons/skipped/github-*.md)',
+];
+
+describe('手順書(I-1・I-2・M-4・M-6・M-7・M-9・N-2)', () => {
   const read = (path: string) =>
     readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
   const details = read('docs/review-inbox/runbook-details.md');
@@ -850,19 +934,20 @@ describe('手順書(I-1・I-2・M-4・M-6・M-7・M-9)', () => {
     read('.agents/skills/rule-feedback/SKILL.md'),
   ];
 
-  it('許可の一覧に入れるコマンドを列挙している', () => {
-    for (const command of [
-      'pending --claim',
-      'show <id>',
-      'answer <id>',
-      'lessons.mjs new-id',
-      'lessons.mjs candidates --json',
-      'vitest run scripts/lessons.test.ts',
-      'git -C /Users/qsona/projects/daifugo-together fetch origin main',
-    ]) {
-      expect(details).toContain(command);
-    }
+  it('N-2: 許可の一覧を、設定に書く文字列の形で並べ、前方一致で通る範囲を書いている', () => {
+    for (const rule of ALLOW_RULES) expect(details).toContain(rule);
+    expect(details).toContain('前方一致で通るもの');
+    // 末尾を何でもよい形で許すしかない、rm と git の直接の操作は使わない。
+    expect(details).not.toMatch(/`rm /);
+    expect(details).not.toContain('git -C');
     expect(details).not.toContain('mark-presented <id1>');
+  });
+
+  it('N-2: 登録する文章と手順書の先頭は、決まった置き場所(末尾の / つき)を使う', () => {
+    const head = read('docs/review-inbox/runbook.md');
+    expect(head).toContain(
+      'review-inbox.mjs pending --claim --dir /Users/qsona/dev-state/daifugo-together/inbox/',
+    );
   });
 
   it('ファイル名もデータとして扱い、置き場所の README.md を読み飛ばすと書いている', () => {
@@ -886,27 +971,75 @@ describe('手順書(I-1・I-2・M-4・M-6・M-7・M-9)', () => {
   });
 
   it.each([0, 1])(
-    '台帳の取り込みは、記入したファイルだけをパスで commit し、巻き込まない(%i)',
+    '台帳の取り込みは、lessons.mjs publish を呼ぶ形で書いている(%i)',
     (index) => {
       for (const text of [details, skills[index]!]) {
-        expect(text).toContain('git fetch origin main');
-        expect(text).toContain('rev-list --count main..origin/main');
-        expect(text).toContain('rev-list --count origin/main..main');
-        expect(text).toContain('add -- <記入したファイル>');
-        expect(text).toContain('-- <記入したファイル>');
-        expect(text).toContain(
-          '`git add -A`、`git add .`、`git commit -a` は使わない',
-        );
-        expect(text).toContain('pull、rebase、reset、stash');
-        expect(text).toContain('`--force`、`--no-verify`');
+        expect(text).toContain('lessons.mjs publish --id <教訓の番号>');
+        expect(text).toContain('PUBLISHED');
+        expect(text).toContain('STOPPED');
+        expect(text).toContain('COMMITTED_NOT_PUSHED');
         expect(text).toContain('scripts/lessons.test.ts');
+        expect(text).not.toContain('git add -- <記入したファイル>');
       }
     },
   );
 });
 
 // ---------------------------------------------------------------------------
-// I-1: 手順書の git の手順を、一時的なリポジトリで動かす
+// N-2・N-3: 道具の引数の検査
+
+describe('N-2: 許可の規則の前方一致のあとに付け足されても、置き場所を変えられない', () => {
+  it('--dir を 2 回渡すこと、知らないオプション、. と .. と空の部分を拒む', () => {
+    const { inbox, id } = setup();
+    expect(() => run(inbox, ['show', id, '--dir', join(inbox, '..')])).toThrow(
+      /--dir must not be given twice/,
+    );
+    expect(() => run(inbox, ['show', id, '--force'])).toThrow(/unknown option/);
+    for (const bad of [
+      `${inbox}/../inbox`,
+      `${inbox}/./`,
+      `${inbox}//x`,
+      '/Users/qsona/dev-state/daifugo-together/inbox/../../x',
+    ]) {
+      expect(() =>
+        main(['show', id, '--dir', bad], { now: T0, stdout: () => {} }),
+      ).toThrow(/must not contain/);
+    }
+    // 末尾の / は受け付ける(許可の規則の前方一致を、置き場所の中に閉じるため)。
+    expect(run(`${inbox}/`, ['pending'])).toContain('PENDING 1');
+  });
+});
+
+describe('N-2・N-3: 答えの一時ファイル', () => {
+  it('記録に成功したら、答えの一時ファイルを道具が消す。失敗したら残す', () => {
+    const { work, inbox, id } = setup();
+    const answer = writeBody(work, '答え\n', 'answer.txt');
+    expect(() =>
+      run(inbox, ['answer', id, '--choice', 'nope', '--text-file', answer]),
+    ).toThrow(/--choice must be one of/);
+    expect(existsSync(answer)).toBe(true);
+    run(inbox, ['answer', id, '--choice', 'approve', '--text-file', answer]);
+    expect(existsSync(answer)).toBe(false);
+    expect(JSON.parse(run(inbox, ['show', id, '--json'])).answerText).toBe(
+      '答え',
+    );
+  });
+
+  it('N-3: ハードリンクの答えのファイルを拒む', () => {
+    const { work, inbox, id } = setup();
+    const outside = join(tempDir(), 'secret.txt');
+    writeFileSync(outside, '外のファイル\n');
+    const link = join(work, 'answer.txt');
+    linkSync(outside, link);
+    expect(() => run(inbox, ['answer', id, '--text-file', link])).toThrow(
+      /not a symbolic or hard link/,
+    );
+    expect(existsSync(outside)).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// N-2: lessons.mjs publish を、一時的なリポジトリで動かす
 
 function git(cwd: string, ...args: string[]) {
   return execFileSync(
@@ -931,39 +1064,36 @@ function git(cwd: string, ...args: string[]) {
   ).trim();
 }
 
-/** runbook-details.md §5 と同じ手順。 */
-function commitLessons(
-  repo: string,
-  files: string[],
-  beforePush: () => void = () => {},
-) {
-  if (git(repo, 'rev-parse', '--abbrev-ref', 'HEAD') !== 'main') {
-    return 'not-main';
-  }
-  git(repo, 'fetch', 'origin', 'main');
-  if (git(repo, 'rev-list', '--count', 'main..origin/main') !== '0') {
-    return 'behind';
-  }
-  if (git(repo, 'rev-list', '--count', 'origin/main..main') !== '0') {
-    return 'ahead';
-  }
-  git(repo, 'add', '--', ...files);
-  git(
-    repo,
-    'commit',
-    '-m',
-    'docs: record lessons from the review inbox',
-    '--',
-    ...files,
-  );
-  beforePush();
-  try {
-    git(repo, 'push', 'origin', 'main');
-    return 'pushed';
-  } catch {
-    return 'push-rejected';
-  }
-}
+const lessonText = (id: string) =>
+  [
+    '---',
+    `id: ${id}`,
+    'date: 2026-12-01',
+    'status: recorded',
+    'stage: ui-clarity',
+    'enforcement: review-checklist',
+    'source_kind: review-inbox',
+    `source: R-20261201-${id.slice(-6)}`,
+    'target: r0001-example',
+    '---',
+    '',
+    '## 元の指摘',
+    '',
+    '> 原文',
+    '',
+    '## 一般化した文',
+    '',
+    '一般化',
+    '',
+    '## 当てはまる範囲',
+    '',
+    '範囲',
+    '',
+    '## 守らせる方法',
+    '',
+    '方法',
+    '',
+  ].join('\n');
 
 function gitFixture() {
   const root = tempDir('review-inbox-git-');
@@ -975,8 +1105,9 @@ function gitFixture() {
   for (const name of ['a.txt', 'b.txt']) {
     writeFileSync(join(other, name), `${name}\n`);
   }
-  mkdirSync(join(other, 'docs/lessons'), { recursive: true });
+  mkdirSync(join(other, 'docs/lessons/skipped'), { recursive: true });
   writeFileSync(join(other, 'docs/lessons/README.md'), '# 台帳\n');
+  writeFileSync(join(other, 'docs/lessons/skipped/.gitkeep'), '');
   git(other, 'add', '-A');
   git(other, 'commit', '-m', 'initial');
   git(other, 'push', 'origin', 'main');
@@ -987,73 +1118,249 @@ function gitFixture() {
   writeFileSync(join(repo, 'b.txt'), 'staged work\n');
   git(repo, 'add', 'b.txt');
   writeFileSync(join(repo, 'c.txt'), 'untracked work\n');
-  const lesson = 'docs/lessons/L-20261201-abc123.md';
-  writeFileSync(join(repo, lesson), '---\nid: L-20261201-abc123\n---\n');
+  const id = 'L-20261201-abc123';
+  const lesson = `docs/lessons/${id}.md`;
+  writeFileSync(join(repo, lesson), lessonText(id));
   const pushOther = (name: string) => {
     writeFileSync(join(other, name), 'other\n');
     git(other, 'add', name);
     git(other, 'commit', '-m', `other ${name}`);
     git(other, 'push', 'origin', 'main');
   };
-  return { remote, repo, lesson, pushOther };
+  const runner = (args: string[]) => git(repo, ...args);
+  const publish = (
+    options: { id?: string; paths?: string[]; git?: typeof runner } = {},
+  ) =>
+    publishLessons({
+      repoRoot: repo,
+      id: 'id' in options ? options.id : id,
+      paths: options.paths ?? [lesson],
+      git: options.git ?? runner,
+    });
+  const state = () => ({
+    head: git(repo, 'rev-parse', 'HEAD'),
+    remote: git(remote, 'rev-parse', 'main'),
+    staged: git(repo, 'diff', '--cached', '--name-only'),
+    unstaged: git(repo, 'diff', '--name-only'),
+    lesson: git(repo, 'status', '--porcelain', '--', lesson),
+  });
+  return { remote, repo, id, lesson, pushOther, publish, state, runner };
 }
 
-describe('I-1: 台帳の取り込みの git の手順', () => {
-  it('記入したファイルだけを commit して push し、ほかの変更を巻き込まない', () => {
-    const { remote, repo, lesson } = gitFixture();
-    expect(commitLessons(repo, [lesson])).toBe('pushed');
+describe('N-2: lessons.mjs publish(台帳の取り込み)', () => {
+  it('記入したファイルだけを決まった題名で commit して push し、ほかの変更を巻き込まない', () => {
+    const { remote, repo, id, lesson, publish, state } = gitFixture();
+    const result = publish();
+    expect(result.status).toBe('published');
     expect(git(repo, 'show', '--name-only', '--format=', 'HEAD')).toBe(lesson);
-    expect(git(repo, 'diff', '--cached', '--name-only')).toBe('b.txt');
-    expect(git(repo, 'diff', '--name-only')).toBe('a.txt');
+    expect(git(repo, 'log', '-1', '--format=%B')).toBe(
+      `docs: record lesson ${id} from the review inbox\n\n${PUBLISH_COMMIT_BODY}`,
+    );
+    expect(state()).toMatchObject({
+      staged: 'b.txt',
+      unstaged: 'a.txt',
+      lesson: '',
+    });
     expect(git(repo, 'status', '--porcelain', '--', 'c.txt')).toBe('?? c.txt');
-    expect(git(remote, 'log', '-1', '--name-only', '--format=%s', 'main')).toBe(
-      `docs: record lessons from the review inbox\n\n${lesson}`,
+    expect(git(remote, 'rev-parse', 'main')).toBe(
+      git(repo, 'rev-parse', 'HEAD'),
     );
   });
 
-  it('リモートより遅れていれば commit しない(記入したファイルは未追跡のまま)', () => {
-    const { repo, lesson, pushOther } = gitFixture();
-    pushOther('d.txt');
-    const before = git(repo, 'rev-parse', 'HEAD');
-    expect(commitLessons(repo, [lesson])).toBe('behind');
-    expect(git(repo, 'rev-parse', 'HEAD')).toBe(before);
-    expect(git(repo, 'status', '--porcelain', '--', lesson)).toBe(
-      `?? ${lesson}`,
+  it('教訓にしない記録だけなら、--id なしで、決まった題名で取り込む', () => {
+    const { repo, publish } = gitFixture();
+    const skipped = 'docs/lessons/skipped/github-issue-comment-123.md';
+    writeFileSync(
+      join(repo, skipped),
+      '---\nsource_comment: github:issue-comment:123\ndate: 2026-12-01\nreason: 質問への返事\n---\n',
     );
-    expect(git(repo, 'diff', '--cached', '--name-only')).toBe('b.txt');
+    expect(publish({ id: undefined, paths: [skipped] }).status).toBe(
+      'published',
+    );
+    expect(git(repo, 'log', '-1', '--format=%s')).toBe(
+      'docs: record skipped PR comments from the review inbox',
+    );
   });
 
-  it('ローカルの main に未 push の commit があれば、何も commit せず、push もしない', () => {
-    const { remote, repo, lesson } = gitFixture();
-    writeFileSync(join(repo, 'f.txt'), 'other work\n');
-    git(repo, 'add', 'f.txt');
-    git(repo, 'commit', '-m', 'other unpushed work', '--', 'f.txt');
-    const before = git(repo, 'rev-parse', 'HEAD');
-    const remoteBefore = git(remote, 'rev-parse', 'main');
-    expect(commitLessons(repo, [lesson])).toBe('ahead');
-    expect(git(repo, 'rev-parse', 'HEAD')).toBe(before);
-    expect(git(remote, 'rev-parse', 'main')).toBe(remoteBefore);
-    expect(git(repo, 'status', '--porcelain', '--', lesson)).toBe(
-      `?? ${lesson}`,
-    );
-    expect(git(repo, 'diff', '--cached', '--name-only')).toBe('b.txt');
+  const unchanged = (
+    fixture: ReturnType<typeof gitFixture>,
+    run: () => unknown,
+  ) => {
+    const before = fixture.state();
+    const result = run();
+    expect(fixture.state()).toEqual(before);
+    return result;
+  };
+
+  it('リモートより遅れていれば、何も変えずに止まる', () => {
+    const fixture = gitFixture();
+    fixture.pushOther('d.txt');
+    const result = unchanged(fixture, () => {
+      const r = fixture.publish();
+      return r;
+    });
+    expect(result).toEqual({
+      status: 'stopped',
+      reason: 'local main is behind origin/main',
+    });
   });
 
-  it('push が拒まれたら、commit を残したまま終わる', () => {
-    const { repo, lesson, pushOther } = gitFixture();
-    expect(commitLessons(repo, [lesson], () => pushOther('e.txt'))).toBe(
-      'push-rejected',
-    );
-    expect(git(repo, 'show', '--name-only', '--format=', 'HEAD')).toBe(lesson);
-    expect(git(repo, 'diff', '--cached', '--name-only')).toBe('b.txt');
+  it('ローカルの main に未 push の commit があれば、何も変えずに止まる', () => {
+    const fixture = gitFixture();
+    writeFileSync(join(fixture.repo, 'f.txt'), 'other work\n');
+    git(fixture.repo, 'add', 'f.txt');
+    git(fixture.repo, 'commit', '-m', 'unpushed', '--', 'f.txt');
+    expect(unchanged(fixture, () => fixture.publish())).toEqual({
+      status: 'stopped',
+      reason: 'local main has unpushed commits',
+    });
   });
 
-  it('main でなければ、何もしない', () => {
-    const { repo, lesson } = gitFixture();
-    git(repo, 'checkout', '-b', 'feature');
-    expect(commitLessons(repo, [lesson])).toBe('not-main');
-    expect(git(repo, 'status', '--porcelain', '--', lesson)).toBe(
-      `?? ${lesson}`,
+  it('main でなければ、何も変えずに止まる', () => {
+    const fixture = gitFixture();
+    git(fixture.repo, 'checkout', '-q', '-b', 'feature');
+    expect(unchanged(fixture, () => fixture.publish())).toEqual({
+      status: 'stopped',
+      reason: 'the checkout is not on main',
+    });
+  });
+
+  it('N-4: マージ・rebase・cherry-pick の途中なら、何も変えずに止まる', () => {
+    for (const marker of ['MERGE_HEAD', 'CHERRY_PICK_HEAD']) {
+      const fixture = gitFixture();
+      writeFileSync(
+        join(fixture.repo, '.git', marker),
+        `${git(fixture.repo, 'rev-parse', 'HEAD')}\n`,
+      );
+      expect(unchanged(fixture, () => fixture.publish())).toEqual({
+        status: 'stopped',
+        reason: `a git operation is in progress (${marker})`,
+      });
+    }
+    const fixture = gitFixture();
+    mkdirSync(join(fixture.repo, '.git', 'rebase-merge'));
+    expect(unchanged(fixture, () => fixture.publish())).toMatchObject({
+      reason: 'a git operation is in progress (rebase-merge)',
+    });
+  });
+
+  it('push が拒まれたら、commit を残したまま止まる', () => {
+    const fixture = gitFixture();
+    const result = fixture.publish({
+      git: (args) => {
+        if (args[0] === 'push') fixture.pushOther('e.txt');
+        return fixture.runner(args);
+      },
+    });
+    expect(result).toMatchObject({ status: 'push-rejected' });
+    expect(git(fixture.repo, 'show', '--name-only', '--format=', 'HEAD')).toBe(
+      fixture.lesson,
     );
+    expect(fixture.state().staged).toBe('b.txt');
+  });
+
+  it('N-4: commit に失敗したら、ステージを戻して止まる', () => {
+    const fixture = gitFixture();
+    const result = fixture.publish({
+      git: (args) => {
+        if (args[0] === 'commit') throw new Error('hook rejected');
+        return fixture.runner(args);
+      },
+    });
+    expect(result).toEqual({
+      status: 'stopped',
+      reason: 'git commit failed; the staging was restored',
+    });
+    expect(fixture.state()).toMatchObject({
+      staged: 'b.txt',
+      lesson: `?? ${fixture.lesson}`,
+    });
+  });
+
+  it('台帳の検査に通らないファイルは取り込まない', () => {
+    const fixture = gitFixture();
+    writeFileSync(
+      join(fixture.repo, fixture.lesson),
+      lessonText(fixture.id).replace('status: recorded', 'status: active'),
+    );
+    expect(unchanged(fixture, () => fixture.publish())).toEqual({
+      status: 'stopped',
+      reason: 'the ledger check fails for the given files',
+    });
+  });
+
+  it('台帳の外のパス、.. を含むパス、リンク、合わない番号を拒む', () => {
+    const fixture = gitFixture();
+    const { repo, publish } = fixture;
+    const reject = (options: Parameters<typeof publish>[0], pattern: RegExp) =>
+      expect(() => unchanged(fixture, () => publish(options))).toThrow(pattern);
+    reject({ paths: ['a.txt'] }, /ledger paths must be/);
+    reject({ paths: ['docs/lessons/README.md'] }, /ledger paths must be/);
+    reject({ paths: ['/etc/passwd'] }, /ledger paths must be/);
+    reject({ paths: ['docs/lessons/../a.txt'] }, /must not contain/);
+    reject(
+      { paths: ['docs/lessons/./L-20261201-abc123.md'] },
+      /must not contain/,
+    );
+    reject({ paths: ['.'] }, /must not contain/);
+    reject({ paths: [] }, /at least one ledger path/);
+    reject({ id: 'L-1', paths: [fixture.lesson] }, /invalid --id/);
+    reject({ id: undefined, paths: [fixture.lesson] }, /--id is required/);
+    reject({ id: 'L-20261201-ffffff' }, /--id must name one of/);
+
+    const target = join(tempDir(), 'outside.md');
+    writeFileSync(target, lessonText('L-20261201-aaaaaa'));
+    symlinkSync(target, join(repo, 'docs/lessons/L-20261201-aaaaaa.md'));
+    reject(
+      { id: 'L-20261201-aaaaaa', paths: ['docs/lessons/L-20261201-aaaaaa.md'] },
+      /regular files/,
+    );
+    linkSync(target, join(repo, 'docs/lessons/L-20261201-bbbbbb.md'));
+    reject(
+      { id: 'L-20261201-bbbbbb', paths: ['docs/lessons/L-20261201-bbbbbb.md'] },
+      /regular files/,
+    );
+    reject(
+      { id: 'L-20261201-cccccc', paths: ['docs/lessons/L-20261201-cccccc.md'] },
+      /ledger file not found/,
+    );
+  });
+
+  it('CLI は 1 行で結果を出し、取り込めなければ終了コード 1 にする', async () => {
+    const fixture = gitFixture();
+    let output = '';
+    let code = 0;
+    const io = {
+      repoRoot: fixture.repo,
+      git: fixture.runner,
+      stdout: (text: string) => {
+        output += text;
+      },
+      setExitCode: (value: number) => {
+        code = value;
+      },
+    };
+    git(fixture.repo, 'checkout', '-q', '-b', 'feature');
+    await lessonsMain(['publish', '--id', fixture.id, fixture.lesson], io);
+    expect(output).toBe('STOPPED the checkout is not on main\n');
+    expect(code).toBe(1);
+    git(fixture.repo, 'checkout', '-q', 'main');
+    output = '';
+    code = 0;
+    await lessonsMain(['publish', '--id', fixture.id, fixture.lesson], io);
+    expect(output).toMatch(/^PUBLISHED [0-9a-f]{7,}\n$/);
+    expect(code).toBe(0);
+    await expect(
+      lessonsMain(
+        ['publish', '--id', fixture.id, '--force', fixture.lesson],
+        io,
+      ),
+    ).rejects.toThrow(/unknown option/);
+    await expect(
+      lessonsMain(
+        ['publish', '--id', fixture.id, '--id', fixture.id, fixture.lesson],
+        io,
+      ),
+    ).rejects.toThrow(/must not be given twice/);
   });
 });

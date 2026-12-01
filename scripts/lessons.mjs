@@ -7,14 +7,24 @@
 //     台帳の新しい番号を 1 つ出す。
 //   node scripts/lessons.mjs list [--status recorded,active]
 //     台帳の教訓を一覧で出す。
+//   node scripts/lessons.mjs publish [--id L-YYYYMMDD-xxxxxx] <台帳のファイル>...
+//     台帳のファイルだけを main に commit して push する(確認の窓口の定期タスク用)。
+//     git は決まった引数で、シェルを通さずに呼ぶ。pull・rebase・reset・stash・
+//     --force・--no-verify は使わない。
 //
 // GitHub には読み取り(GET)だけを行う。コメントの本文は信頼できない入力として
 // 扱い、表示するだけで、本文の内容によって処理を変えない。
 
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import {
+  existsSync,
+  lstatSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+} from 'node:fs';
+import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 export const LEDGER_DIR = fileURLToPath(
@@ -618,6 +628,180 @@ export function formatLessonList(ledger, statuses = null) {
 }
 
 // ---------------------------------------------------------------------------
+// 台帳のファイルの取り込み(publish)
+
+export const REPO_ROOT = fileURLToPath(new URL('../', import.meta.url));
+const LESSON_FILE_PATH = /^docs\/lessons\/L-\d{8}-[0-9a-f]{6}\.md$/;
+const SKIPPED_FILE_PATH =
+  /^docs\/lessons\/skipped\/github-(issue-comment|review-comment|review)-[1-9]\d*\.md$/;
+/** commit の本文。決まった文字列だけで、開発者の文章やコメントの本文は入れない。 */
+export const PUBLISH_COMMIT_BODY =
+  'Recorded through the review inbox (docs/review-inbox/runbook-details.md).';
+/** 途中の操作があれば止める(`git rev-parse --git-path` で場所を求める)。 */
+const IN_PROGRESS_MARKERS = Object.freeze([
+  'MERGE_HEAD',
+  'CHERRY_PICK_HEAD',
+  'REVERT_HEAD',
+  'rebase-merge',
+  'rebase-apply',
+  'BISECT_LOG',
+]);
+
+export class PublishError extends Error {}
+
+/**
+ * 台帳のファイルのパスを確かめ、リポジトリの根からの相対パスを返す。
+ * `docs/lessons/L-….md` か `docs/lessons/skipped/github-…-<id>.md` の、
+ * シンボリックリンクでもハードリンクでもない通常のファイルだけを受け付ける。
+ */
+export function checkLedgerPath(repoRoot, path) {
+  if (typeof path !== 'string' || path === '' || path.includes('\0')) {
+    throw new PublishError('invalid ledger path');
+  }
+  const parts = path.split('/');
+  if (
+    parts.some(
+      (part, index) =>
+        part === '..' || part === '.' || (part === '' && index > 0),
+    )
+  ) {
+    throw new PublishError(
+      'ledger paths must not contain ".", ".." or empty segments',
+    );
+  }
+  const absolute = isAbsolute(path) ? path : join(repoRoot, path);
+  const rel = relative(repoRoot, absolute).split(sep).join('/');
+  if (!LESSON_FILE_PATH.test(rel) && !SKIPPED_FILE_PATH.test(rel)) {
+    throw new PublishError(
+      'ledger paths must be docs/lessons/L-*.md or docs/lessons/skipped/github-*.md',
+    );
+  }
+  let stats;
+  try {
+    stats = lstatSync(absolute);
+  } catch {
+    throw new PublishError('ledger file not found');
+  }
+  if (!stats.isFile() || stats.isSymbolicLink() || stats.nlink !== 1) {
+    throw new PublishError('ledger paths must be regular files');
+  }
+  const expectedDir = join(
+    repoRoot,
+    SKIPPED_FILE_PATH.test(rel) ? 'docs/lessons/skipped' : 'docs/lessons',
+  );
+  if (realpathSync(dirname(absolute)) !== realpathSync(expectedDir)) {
+    throw new PublishError('ledger paths must be inside docs/lessons');
+  }
+  return rel;
+}
+
+function defaultGit(repoRoot) {
+  return (args) =>
+    execFileSync('git', ['-C', repoRoot, ...args], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    }).trim();
+}
+
+/**
+ * 台帳のファイルだけを main に commit して push する。条件を満たさなければ、
+ * 何も変えずに理由を返す。返り値の `status` は
+ * `published` / `stopped` / `push-rejected`。
+ */
+export function publishLessons({
+  repoRoot = REPO_ROOT,
+  id,
+  paths,
+  git = defaultGit(repoRoot),
+}) {
+  const stop = (reason) => ({ status: 'stopped', reason });
+  if (id !== undefined && !LESSON_ID.test(id)) {
+    throw new PublishError('invalid --id');
+  }
+  if (!Array.isArray(paths) || paths.length === 0) {
+    throw new PublishError('at least one ledger path is required');
+  }
+  const files = [
+    ...new Set(paths.map((path) => checkLedgerPath(repoRoot, path))),
+  ];
+  const lessonFiles = files.filter((file) => LESSON_FILE_PATH.test(file));
+  if (lessonFiles.length > 0 && id === undefined) {
+    throw new PublishError('--id is required when publishing a lesson');
+  }
+  if (id !== undefined && !lessonFiles.includes(`docs/lessons/${id}.md`)) {
+    throw new PublishError('--id must name one of the given lesson files');
+  }
+
+  // 台帳の検査を、渡されたファイルについて通す。
+  const ledgerErrors = validateLedger(
+    readLedger(join(repoRoot, 'docs/lessons')),
+  );
+  const names = files.map((file) => file.replace(/^docs\/lessons\//, ''));
+  if (
+    ledgerErrors.some((error) =>
+      names.some((name) => error.startsWith(`${name}:`)),
+    )
+  ) {
+    return stop('the ledger check fails for the given files');
+  }
+
+  if (git(['rev-parse', '--abbrev-ref', 'HEAD']) !== 'main') {
+    return stop('the checkout is not on main');
+  }
+  for (const marker of IN_PROGRESS_MARKERS) {
+    const path = git(['rev-parse', '--git-path', marker]);
+    if (existsSync(isAbsolute(path) ? path : join(repoRoot, path))) {
+      return stop(`a git operation is in progress (${marker})`);
+    }
+  }
+  try {
+    git(['fetch', 'origin', 'main']);
+  } catch {
+    return stop('git fetch origin main failed');
+  }
+  if (git(['rev-list', '--count', 'main..origin/main']) !== '0') {
+    return stop('local main is behind origin/main');
+  }
+  if (git(['rev-list', '--count', 'origin/main..main']) !== '0') {
+    return stop('local main has unpushed commits');
+  }
+
+  const subject = id
+    ? `docs: record lesson ${id} from the review inbox`
+    : 'docs: record skipped PR comments from the review inbox';
+  try {
+    git(['add', '--', ...files]);
+    git(['commit', '-m', subject, '-m', PUBLISH_COMMIT_BODY, '--', ...files]);
+  } catch {
+    try {
+      git(['restore', '--staged', '--', ...files]);
+    } catch {
+      // 戻せなくても、理由を返すことを優先する。
+    }
+    return stop('git commit failed; the staging was restored');
+  }
+  const sha = git(['rev-parse', '--short', 'HEAD']);
+  try {
+    git(['push', 'origin', 'main']);
+  } catch {
+    return {
+      status: 'push-rejected',
+      sha,
+      reason: 'git push origin main was rejected; the commit is kept',
+    };
+  }
+  return { status: 'published', sha };
+}
+
+export function formatPublishResult(result) {
+  if (result.status === 'published') return `PUBLISHED ${result.sha}\n`;
+  if (result.status === 'push-rejected') {
+    return `COMMITTED_NOT_PUSHED ${result.sha} ${result.reason}\n`;
+  }
+  return `STOPPED ${result.reason}\n`;
+}
+
+// ---------------------------------------------------------------------------
 // CLI
 
 /** `--repo` は OWNER/NAME の形だけを受け付け、`.` と `..` だけの部分は拒む。 */
@@ -667,9 +851,36 @@ export async function main(argv = process.argv.slice(2), io = {}) {
       );
       return;
     }
+    case 'publish': {
+      const ids = args.filter((arg) => arg === '--id');
+      if (ids.length > 1)
+        throw new PublishError('--id must not be given twice');
+      const index = args.indexOf('--id');
+      const id = index >= 0 ? args[index + 1] : undefined;
+      const paths = args.filter(
+        (arg, position) => position !== index && position !== index + 1,
+      );
+      if (index >= 0 && (id === undefined || id.startsWith('--'))) {
+        throw new PublishError('--id needs a value');
+      }
+      if (paths.some((path) => path.startsWith('--'))) {
+        throw new PublishError('unknown option');
+      }
+      const result = publishLessons({
+        ...(io.repoRoot ? { repoRoot: io.repoRoot } : {}),
+        ...(io.git ? { git: io.git } : {}),
+        id,
+        paths,
+      });
+      out(formatPublishResult(result));
+      if (result.status !== 'published') {
+        (io.setExitCode ?? ((code) => (process.exitCode = code)))(1);
+      }
+      return;
+    }
     default:
       throw new Error(
-        'usage: node scripts/lessons.mjs <candidates [--json] [--repo OWNER/NAME] | new-id | list [--status recorded,active]>',
+        'usage: node scripts/lessons.mjs <candidates [--json] [--repo OWNER/NAME] | new-id | list [--status recorded,active] | publish [--id L-YYYYMMDD-xxxxxx] <ledger file>...>',
       );
   }
 }
