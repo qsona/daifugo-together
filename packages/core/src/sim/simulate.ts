@@ -20,6 +20,12 @@ export interface SimulateOptions {
   port?: RuleChainPort;
   botPolicy?: 'randomLegal';
   gamesPerSet?: number;
+  /**
+   * 観測専用。セットの開始と各遷移で出たイベントをそのまま渡す。
+   * シミュレーションの進行と SimReport には影響しない(工場の区分判定が、
+   * ルールごとの効果と競合の解決を数えるために使う)。
+   */
+  onEvents?: (events: readonly SetTransition['events'][number][]) => void;
 }
 
 export interface SimReport {
@@ -170,6 +176,7 @@ export function* createSimulationRun(
       port,
     );
     let state = started.state;
+    options.onEvents?.(started.events);
     const initialFailsafes = summarizeFailsafes(started.events);
     failsafeActivations += initialFailsafes.total;
     leadNoLegalMoveActivations += initialFailsafes.leadNoLegalMove;
@@ -269,6 +276,7 @@ export function* createSimulationRun(
         };
       }
       const transition = reduceSet(state, action, port);
+      options.onEvents?.(transition.events);
       const failsafes = summarizeFailsafes(transition.events);
       failsafeActivations += failsafes.total;
       leadNoLegalMoveActivations += failsafes.leadNoLegalMove;

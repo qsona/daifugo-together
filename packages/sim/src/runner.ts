@@ -25,12 +25,19 @@ import {
 } from '@daifugo/ai';
 
 import type { LoadedRuleBundle } from './loader.js';
+import { createMetricsCollector, type RunMetrics } from './metrics.js';
 
 export interface SimulationRun {
-  configuration: 'new-only' | 'all';
+  /**
+   * new-only: 新しいルールだけ。all: 全ルール。
+   * pair: 新しいルールと `withRuleId` の 2 本だけ(工場の相互作用の検査)。
+   */
+  configuration: 'new-only' | 'all' | 'pair';
   seed: string;
   report: SimReport;
   executionIssues: RuleExecutionIssue[];
+  /** ルールごとの発動・効果・競合の解決と、ゲームの長さ。 */
+  metrics: RunMetrics;
   aiStats?: {
     moves: number;
     meanPlayoutsPerMove: number;
@@ -44,13 +51,69 @@ export type SimulationConfiguration = SimulationRun['configuration'];
 function configurations<T>(options: {
   newOnly: T;
   all: T;
+  pair: T;
   selected?: readonly SimulationConfiguration[];
 }): { name: SimulationConfiguration; value: T }[] {
   const selected = options.selected ?? ['new-only', 'all'];
   return selected.map((name) => ({
     name,
-    value: name === 'new-only' ? options.newOnly : options.all,
+    value:
+      name === 'new-only'
+        ? options.newOnly
+        : name === 'pair'
+          ? options.pair
+          : options.all,
   }));
+}
+
+/**
+ * 新しいルールと、もう 1 本だけを選ぶ。並びは読み込んだ順(ルールの id 順)の
+ * ままにするので、(A, B) と (B, A) は同じチェーンになる。
+ */
+function pairSelection<T>(
+  items: readonly T[],
+  ruleIdOf: (item: T) => string,
+  newRuleId: string | undefined,
+  withRuleId: string | undefined,
+): T[] {
+  if (withRuleId === undefined) {
+    throw new Error('pair configuration requires withRuleId');
+  }
+  if (withRuleId === newRuleId) {
+    throw new Error('pair configuration requires two different rules');
+  }
+  if (!items.some((item) => ruleIdOf(item) === withRuleId)) {
+    throw new Error(`pair rule was not loaded: ${withRuleId}`);
+  }
+  return items.filter((item) =>
+    [newRuleId, withRuleId].includes(ruleIdOf(item)),
+  );
+}
+
+/**
+ * 指定したルールだけを有効にして、ランダムな合法手で回す。
+ * 結果は seed だけで決まる(同じ入力なら、いつも同じ結果)。
+ */
+export function simulateModules(options: {
+  modules: readonly RuleModule[];
+  games: number;
+  seed: string;
+}): Pick<SimulationRun, 'report' | 'executionIssues' | 'metrics'> {
+  const executionIssues: RuleExecutionIssue[] = [];
+  const collector = createMetricsCollector(
+    options.modules.map((module) => module.meta.ruleId),
+  );
+  const report = simulate({
+    games: options.games,
+    gamesPerSet: 1,
+    seed: options.seed,
+    ruleChain: ruleChainEntries(options.modules),
+    port: createInProcessRuleChainPort(options.modules, {
+      onIssue: (issue) => executionIssues.push(issue),
+    }),
+    onEvents: collector.onEvents,
+  });
+  return { report, executionIssues, metrics: collector.finish(report) };
 }
 
 export function ruleChainEntries(
@@ -78,6 +141,7 @@ export function ruleChainEntries(
 export function runRuleSimulations(options: {
   modules: readonly RuleModule[];
   newRuleId?: string;
+  withRuleId?: string;
   games: number;
   seeds: number;
   configurations?: readonly SimulationConfiguration[];
@@ -89,32 +153,36 @@ export function runRuleSimulations(options: {
       : options.modules.find(
           (module) => module.meta.ruleId === options.newRuleId,
         );
-  if (selected.includes('new-only') && !newRule) {
+  if (
+    (selected.includes('new-only') || selected.includes('pair')) &&
+    !newRule
+  ) {
     throw new Error(`new rule was not loaded: ${String(options.newRuleId)}`);
   }
   const selectedConfigurations = configurations({
     newOnly: newRule ? [newRule] : [],
     all: [...options.modules],
+    pair: selected.includes('pair')
+      ? pairSelection(
+          options.modules,
+          (module) => module.meta.ruleId,
+          options.newRuleId,
+          options.withRuleId,
+        )
+      : [],
     selected,
   }).map(({ name, value }) => ({ name, modules: value }));
   const runs: SimulationRun[] = [];
   for (const configuration of selectedConfigurations) {
     for (let seed = 0; seed < options.seeds; seed += 1) {
-      const executionIssues: RuleExecutionIssue[] = [];
-      const report = simulate({
-        games: options.games,
-        gamesPerSet: 1,
-        seed: `cx03:${configuration.name}:${String(seed)}`,
-        ruleChain: ruleChainEntries(configuration.modules),
-        port: createInProcessRuleChainPort(configuration.modules, {
-          onIssue: (issue) => executionIssues.push(issue),
-        }),
-      });
       runs.push({
         configuration: configuration.name,
         seed: String(seed),
-        report,
-        executionIssues,
+        ...simulateModules({
+          modules: configuration.modules,
+          games: options.games,
+          seed: `cx03:${configuration.name}:${String(seed)}`,
+        }),
       });
     }
   }
@@ -273,6 +341,7 @@ export function isAiCompatibilityFailure(fallback: AiFallback): boolean {
 export async function runAiRuleSimulations(options: {
   bundles: readonly LoadedRuleBundle[];
   newRuleId?: string;
+  withRuleId?: string;
   games: number;
   seeds: number;
   configurations?: readonly SimulationConfiguration[];
@@ -285,12 +354,23 @@ export async function runAiRuleSimulations(options: {
       : options.bundles.find(
           (bundle) => bundle.module.meta.ruleId === options.newRuleId,
         );
-  if (selected.includes('new-only') && !newRule) {
+  if (
+    (selected.includes('new-only') || selected.includes('pair')) &&
+    !newRule
+  ) {
     throw new Error(`new rule was not loaded: ${String(options.newRuleId)}`);
   }
   const selectedConfigurations = configurations({
     newOnly: newRule ? [newRule] : [],
     all: [...options.bundles],
+    pair: selected.includes('pair')
+      ? pairSelection(
+          options.bundles,
+          (bundle) => bundle.module.meta.ruleId,
+          options.newRuleId,
+          options.withRuleId,
+        )
+      : [],
     selected,
   }).map(({ name, value }) => ({ name, bundles: value }));
   const runs: SimulationRun[] = [];
@@ -309,12 +389,16 @@ export async function runAiRuleSimulations(options: {
         configuration.bundles.map((bundle) => bundle.module),
         { onIssue: (issue) => executionIssues.push(issue) },
       );
+      const collector = createMetricsCollector(
+        configuration.bundles.map((bundle) => bundle.module.meta.ruleId),
+      );
       const simulation = createSimulationRun({
         games: options.games,
         gamesPerSet: 1,
         seed: `ai02:${configuration.name}:${String(seed)}`,
         ruleChain,
         port,
+        onEvents: collector.onEvents,
       });
       const trustedPlans = new Map<string, TrustedSimulationRulePlan>();
       const ai = createAiPlayer({
@@ -502,6 +586,7 @@ export async function runAiRuleSimulations(options: {
           seed: String(seed),
           report,
           executionIssues,
+          metrics: collector.finish(report),
           aiStats: {
             moves,
             meanPlayoutsPerMove: moves === 0 ? 0 : playouts / moves,

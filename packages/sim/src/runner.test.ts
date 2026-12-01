@@ -110,6 +110,100 @@ describe('CX-03 simulation runner', () => {
     expect(simulationViolations([...standalone, ...all])).toEqual([]);
   });
 
+  it('pair構成は新しいルールともう1本だけを有効にし、順序によらず同じ結果を返す', () => {
+    const modules = [
+      module('r0001-one'),
+      module('r0002-two'),
+      module('r0003-three'),
+    ];
+    const forward = runRuleSimulations({
+      modules,
+      newRuleId: 'r0001-one',
+      withRuleId: 'r0003-three',
+      games: 2,
+      seeds: 1,
+      configurations: ['pair'],
+    });
+    const backward = runRuleSimulations({
+      modules,
+      newRuleId: 'r0003-three',
+      withRuleId: 'r0001-one',
+      games: 2,
+      seeds: 1,
+      configurations: ['pair'],
+    });
+
+    expect(forward.map((run) => run.configuration)).toEqual(['pair']);
+    expect(Object.keys(forward[0]!.metrics.rules)).toEqual([
+      'r0001-one',
+      'r0003-three',
+    ]);
+    expect(backward).toEqual(forward);
+    expect(() =>
+      runRuleSimulations({
+        modules,
+        newRuleId: 'r0001-one',
+        games: 1,
+        seeds: 1,
+        configurations: ['pair'],
+      }),
+    ).toThrow('pair configuration requires withRuleId');
+    expect(() =>
+      runRuleSimulations({
+        modules,
+        newRuleId: 'r0001-one',
+        withRuleId: 'r0009-missing',
+        games: 1,
+        seeds: 1,
+        configurations: ['pair'],
+      }),
+    ).toThrow('pair rule was not loaded: r0009-missing');
+  });
+
+  it('ルールごとの発動・効果・競合の解決とゲームの長さを数える', () => {
+    const announcer = (ruleId: string) =>
+      module(ruleId, {
+        afterPlay() {
+          return [
+            { type: 'reverseTurnOrder' },
+            { type: 'announce', messageKey: 'fired' },
+          ];
+        },
+      });
+    const [run] = runRuleSimulations({
+      modules: [announcer('r0001-left'), announcer('r0002-right')],
+      newRuleId: 'r0001-left',
+      withRuleId: 'r0002-right',
+      games: 2,
+      seeds: 1,
+      configurations: ['pair'],
+    });
+    const metrics = run!.metrics;
+
+    expect(metrics.completedGames).toBe(2);
+    expect(metrics.avgTurnsPerGame).toBe(run!.report.avgTurnsPerGame);
+    expect(metrics.avgTurnsPerGame).toBeGreaterThan(0);
+    const left = metrics.rules['r0001-left']!;
+    const right = metrics.rules['r0002-right']!;
+    expect(left.firedGames).toBe(2);
+    expect(left.fireRate).toBe(1);
+    expect(left.firings).toBeGreaterThan(0);
+    expect(left.effects.reverseTurnOrder?.realized).toBeGreaterThan(0);
+    // 同じ turnOrder キーで競合し、優先度の低い右側は同じ内容なので deduped。
+    expect(right.effects.reverseTurnOrder?.realized).toBeGreaterThan(0);
+    expect(metrics.conflicts.crossRule).toBeGreaterThan(0);
+    expect(metrics.conflicts.groups[0]).toMatchObject({
+      keyKind: 'turnOrder',
+      ruleIds: ['r0001-left', 'r0002-right'],
+      adoptedRuleId: 'r0001-left',
+      crossRule: true,
+    });
+    expect(metrics.conflicts.groups[0]!.resolutions).toMatchObject({
+      adopted: metrics.conflicts.groups[0]!.count,
+      deduped: metrics.conflicts.groups[0]!.count,
+    });
+  });
+
   it('rule例外を握りつぶさずCI違反として報告する', () => {
     const runs = runRuleSimulations({
       modules: [

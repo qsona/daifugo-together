@@ -8,7 +8,8 @@
     "build": "tsc -p tsconfig.build.json",
     "pretypecheck": "pnpm --filter @daifugo/ai... build",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "start": "pnpm build && node dist/cli.js"
+    "start": "pnpm build && node dist/cli.js",
+    "classify": "pnpm build && node dist/classify-cli.js"
   },
   "dependencies": {
     "@daifugo/ai": "workspace:*",
