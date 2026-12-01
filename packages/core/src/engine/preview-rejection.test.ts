@@ -386,3 +386,135 @@ describe('選択の要求を探す下見の中の却下', () => {
     expect(run.disabled).toEqual(['r-bad']);
   });
 });
+
+describe('適用の段階で却下される効果', () => {
+  // 適用の段階の却下(moveCards の no-matching-cards / same-zone など)は、
+  // 適用の前の検査では見つからず、競合の解決に参加したあとで起きる。
+
+  function compareChains(modules: RuleModule[]) {
+    const withoutV2 = playTen(modules);
+    const withV2 = playTen([...modules, noopV2]);
+    expect(rejections(withV2.transition)).toEqual(
+      rejections(withoutV2.transition),
+    );
+    expect(withV2.transition.state.public).toEqual(
+      withoutV2.transition.state.public,
+    );
+    expect(withV2.transition.state.players).toEqual(
+      withoutV2.transition.state.players,
+    );
+    expect(withV2.disabled).toEqual(withoutV2.disabled);
+    return withV2;
+  }
+
+  it('no-matching-cards: v2 のルールがあるチェーンでも、ないチェーンと同じ結果になる', () => {
+    const missing: RuleModule = {
+      meta: meta('r-bad', 1),
+      hooks: {
+        afterPlay: () => [
+          {
+            type: 'moveCards',
+            from: { kind: 'hand', player: 'p2' },
+            to: { kind: 'discard' },
+            // p2 の手札にないカード
+            cards: { kind: 'specific', cardIds: ['H13'] },
+          },
+        ],
+      },
+    };
+    const run = compareChains([missing]);
+    expect(rejections(run.transition)).toMatchObject([
+      {
+        ruleId: 'r-bad',
+        resolution: 'rejected',
+        detail: { applied: false, reason: 'no-matching-cards' },
+      },
+    ]);
+    expect(run.disabled).toEqual(['r-bad']);
+  });
+
+  it('競合で勝ってから却下される移動は、負けた下位のルールの移動も適用しない(v2 のルールがないチェーンと同じ)', () => {
+    // 上位の X は、p2 の S05 を同じ手札へ動かそうとして same-zone で却下される。
+    // 下位の Y は、同じ S05 を捨て札へ動かそうとして、X に競合で負ける。
+    const winnerThenRejected: RuleModule = {
+      meta: meta('r-bad', 1),
+      hooks: {
+        afterPlay: () => [
+          {
+            type: 'moveCards',
+            from: { kind: 'hand', player: 'p2' },
+            to: { kind: 'hand', player: 'p2' },
+            cards: { kind: 'specific', cardIds: ['S05'] },
+          },
+        ],
+      },
+    };
+    const loser: RuleModule = {
+      meta: meta('r-loser', 1),
+      hooks: {
+        afterPlay: () => [
+          {
+            type: 'moveCards',
+            from: { kind: 'hand', player: 'p2' },
+            to: { kind: 'discard' },
+            cards: { kind: 'specific', cardIds: ['S05'] },
+          },
+        ],
+      },
+    };
+    const run = compareChains([winnerThenRejected, loser]);
+    expect(rejections(run.transition)).toMatchObject([
+      {
+        ruleId: 'r-bad',
+        resolution: 'rejected',
+        detail: { applied: false, reason: 'same-zone' },
+      },
+      { ruleId: 'r-loser', resolution: 'rejected', winnerRuleId: 'r-bad' },
+    ]);
+    expect(run.transition.state.players.p2?.hand.map(({ id }) => id)).toEqual([
+      'S05',
+    ]);
+    expect(run.disabled).toEqual(['r-bad']);
+  });
+
+  it('onGameStart の本実行の強さの計算に、下見で却下されたルールの modifyStrength も入る', () => {
+    // onGameStart の本実行は strength を受け取らず、冒頭で modifyStrength を
+    // 呼んで強さを決める。却下を出すルールの modifyStrength も、v2 のルールが
+    // ないチェーンと同じく、そこに入る。
+    const reverser: RuleModule = {
+      meta: meta('r-bad', 1),
+      hooks: {
+        onGameStart: () => [BOGUS],
+        modifyStrength: (_context, base) => ({
+          ...base,
+          ranking: [...base.ranking].reverse(),
+        }),
+      },
+    };
+    const observer: RuleModule = {
+      meta: meta('r-observer', 1),
+      hooks: {
+        onGameStart: (context) => [
+          {
+            type: 'setMemory',
+            scope: 'game',
+            key: 'strongest',
+            value: context.game.strength.ranking.at(-1) ?? null,
+          },
+        ],
+      },
+    };
+    const withoutV2 = start([reverser, observer]);
+    const withV2 = start([reverser, observer, noopV2]);
+    expect(withoutV2.transition.state.private.memory['r-observer']).toEqual({
+      strongest: '3',
+    });
+    expect(withV2.transition.state.private.memory['r-observer']).toEqual(
+      withoutV2.transition.state.private.memory['r-observer'],
+    );
+    expect(rejections(withV2.transition)).toEqual(
+      rejections(withoutV2.transition),
+    );
+    expect(withV2.disabled).toEqual(['r-bad']);
+  });
+});

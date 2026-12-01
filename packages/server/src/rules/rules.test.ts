@@ -739,6 +739,87 @@ describe('CX-04 rule registry', () => {
     expect(acted?.accepted).toBe(true);
     expect(afterPlayCalls).toBe(0);
   });
+
+  it('contract v2のルールでも、選択の下見で隠さずにinvalid Effectを記録して除去する', () => {
+    // v2 のルールがあるチェーンでは、onGameStart の前に選択の要求を探す下見が走る。
+    // 下見の中の却下も、v1 と同じくインシデントとして記録されることを固定する。
+    const { persistence, register } = setup();
+    register({ id: 'r0001-a', slug: 'a', name: 'ルールA' });
+    let afterPlayCalls = 0;
+    const invalid = codeRule('r0001-a', 'ルールA', { contractVersion: 2 });
+    invalid.module.hooks.onGameStart = () => [
+      {
+        type: 'setMemory',
+        scope: 'game',
+        key: 'too-large',
+        value: 'x'.repeat(2_000),
+      },
+    ];
+    invalid.module.hooks.afterPlay = () => {
+      afterPlayCalls += 1;
+      return [];
+    };
+    const service = new RuleRegistryService(persistence.rules, [invalid], {
+      now: () => 30_000,
+    });
+    const rooms = new RoomManager({
+      availableRules: (setId) => service.availableRules(setId),
+      createRoomId: () => 'invalid-effect-v2-room',
+      createMemberId: () => 'invalid-effect-v2-host',
+      randomIndex: () => 0,
+      reducer: {
+        random: () => 0.999_999,
+        rulePortForSet: (setId) => service.rulePortForSet(setId),
+        resolveRuleMessage: (ruleId, messageKey, params) =>
+          service.resolveMessage(ruleId, messageKey, params),
+        releaseRulePort: (setId) => service.releaseRulePort(setId),
+        onRuleIncident: (incident) => {
+          service.disableRuleInSet(incident.setId, incident.ruleId);
+          service.recordIncident(incident);
+        },
+      },
+    });
+    const created = rooms.create({ userId: 'host', displayName: 'ホスト' });
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+    const started = rooms.apply(created.value.room.roomId, {
+      type: 'start',
+      memberId: created.value.member.memberId,
+      now: 31_000,
+      setSeed: 'invalid-effect-v2-set',
+    });
+    expect(started?.accepted).toBe(true);
+    const engine = started?.state.engine;
+    expect(engine).toBeDefined();
+    if (!engine || engine.phase.name !== 'gameInProgress') return;
+    expect(persistence.rules.incidents('r0001-a')).toMatchObject([
+      {
+        setId: 'invalid-effect-v2-room:set:1',
+        type: 'invalid_effect',
+      },
+    ]);
+
+    const player = engine.currentGame!.public.turn!;
+    const legal = enumerateLegalPlays(
+      {
+        gameIndex: engine.phase.gameIndex,
+        seats: engine.members.map((member) => member.id),
+        gameSeed: `${engine.setSeed}:${String(engine.phase.gameIndex)}`,
+        ruleChain: engine.ruleChain,
+      },
+      engine.currentGame!,
+      player,
+    );
+    const acted = rooms.apply(started.state.roomId, {
+      type: 'play',
+      memberId: player,
+      turnSeq: started.state.turnSeq,
+      cards: legal[0]!.cards.map((card) => card.id),
+      now: 31_001,
+    });
+    expect(acted?.accepted).toBe(true);
+    expect(afterPlayCalls).toBe(0);
+  });
 });
 
 describe('CX-05 rule release', () => {
