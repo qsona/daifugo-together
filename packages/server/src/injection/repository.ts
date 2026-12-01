@@ -56,6 +56,18 @@ export interface StoredProposalCheck {
   createdAt: number;
 }
 
+/** 注入検査の L3 の理由と、各層の結果 (2 ベンダーの審査のずれの表示用)。 */
+export interface StoredProposalCheckDetail {
+  checkId: number;
+  llmVerdict: string;
+  llmReason: string | null;
+  llmEvidence: string | null;
+  llmEvidenceVerified: boolean | null;
+  llmModel: string | null;
+  reviewFlag: boolean;
+  layers: StaticAnalysisResult['layers'];
+}
+
 export class InjectionRepository implements ProposalQueueQualification {
   readonly #sqlite: Database.Database;
 
@@ -686,6 +698,55 @@ export class InjectionRepository implements ProposalQueueQualification {
           llmVerdict: row.llm_verdict,
           reviewFlag: row.review_flag === 1,
           createdAt: row.created_at,
+        }
+      : null;
+  }
+
+  checkDetailForProposal(proposalId: string): StoredProposalCheckDetail | null {
+    const row = this.#sqlite
+      .prepare(
+        `SELECT id, llm_verdict, llm_reason, llm_evidence,
+                llm_evidence_verified, llm_model, review_flag,
+                layer0_flags, layer1_hits, layer2_flags
+         FROM proposal_checks WHERE proposal_id = ?`,
+      )
+      .get(proposalId) as
+      | {
+          id: number;
+          llm_verdict: string;
+          llm_reason: string | null;
+          llm_evidence: string | null;
+          llm_evidence_verified: number | null;
+          llm_model: string | null;
+          review_flag: number;
+          layer0_flags: string;
+          layer1_hits: string;
+          layer2_flags: string;
+        }
+      | undefined;
+    return row
+      ? {
+          checkId: row.id,
+          llmVerdict: row.llm_verdict,
+          llmReason: row.llm_reason,
+          llmEvidence: row.llm_evidence,
+          llmEvidenceVerified:
+            row.llm_evidence_verified === null
+              ? null
+              : row.llm_evidence_verified === 1,
+          llmModel: row.llm_model,
+          reviewFlag: row.review_flag === 1,
+          layers: {
+            layer0: JSON.parse(
+              row.layer0_flags,
+            ) as StaticAnalysisResult['layers']['layer0'],
+            layer1: JSON.parse(
+              row.layer1_hits,
+            ) as StaticAnalysisResult['layers']['layer1'],
+            layer2: JSON.parse(
+              row.layer2_flags,
+            ) as StaticAnalysisResult['layers']['layer2'],
+          },
         }
       : null;
   }

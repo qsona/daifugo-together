@@ -336,6 +336,11 @@ describe('OperationsRepository', () => {
         cx01Rejected: 1,
         specApproved: 1,
       },
+      automaticSources: {
+        e6Rejected: 0,
+        cx01Rejected: 0,
+        specApproved: 0,
+      },
     });
   });
 
@@ -365,6 +370,57 @@ describe('OperationsRepository', () => {
       cx01Rejected: 1,
       specApproved: 1,
     });
+  });
+
+  test('2 ベンダーの一致による自動確定 (actor が factory:) を開発者の確定と分けて数える', () => {
+    const { persistence, raw } = populatedFixture();
+    proposal(raw, {
+      id: 'p9',
+      number: 9,
+      name: '自動で却下',
+      status: 'rejected',
+      reasonCode: 'breaks_game',
+      createdAt: 7_900,
+    });
+    const p9Check = check(raw, 'p9', 'pass', 7_910);
+    const p9Ai = judgement(raw, {
+      proposalId: 'p9',
+      verdict: 'reject',
+      actor: 'ai',
+      sourceCheckId: p9Check,
+      createdAt: 7_920,
+    });
+    const automatic = judgement(raw, {
+      proposalId: 'p9',
+      verdict: 'reject',
+      actor: 'developer',
+      sourceJudgementId: p9Ai,
+      createdAt: 7_930,
+    });
+    raw
+      .prepare('UPDATE judgements SET actor = ? WHERE id = ?')
+      .run('factory:dual-judgement', automatic);
+
+    const status = persistence.operations.status(8_000);
+    expect(status.judgements.developer).toEqual({
+      approve: 1,
+      reject: 2,
+      needs_review: 0,
+    });
+    expect(status.judgements.developerSources).toEqual({
+      e6Rejected: 1,
+      cx01Rejected: 1,
+      specApproved: 1,
+    });
+    expect(status.judgements.automaticSources).toEqual({
+      e6Rejected: 0,
+      cx01Rejected: 1,
+      specApproved: 0,
+    });
+    expect(
+      persistence.operations.funnel(1_000, 8_000).judgementSignals
+        .automaticSources,
+    ).toEqual({ e6Rejected: 0, cx01Rejected: 1, specApproved: 0 });
   });
 
   test('0件期間の率はnullになり、不正な期間は拒否する', () => {

@@ -165,6 +165,7 @@ sequenceDiagram
 - **受理不受理は非同期**(E-18): サーバーは送信時に形式検証・正規化・保存・L0〜L2 シグナル記録だけを同期で行い、遮断・却下・イエローカード発行はすべてローカル判定ツールの処理後に非同期で確定する。攻撃者が送信時応答から判定境界を探るオラクル攻撃が構造的に成立しなくなる副次効果があり、送信レート制限の廃止(C-3)とも整合する。
 - **実装 skill を開発マシンに置く理由**: 開発者が subscription 認証済みの Codex App 通常セッションで skill を起動し、そのセッション自身が実装する。子 `codex exec` や別CLI認証を必要とせず、実行中の判断・差分・テスト結果を開発者が同じ対話で確認できる。
 - **ツールとサーバーの通信**: サーバーが admin API(HTTPS + Bearer トークン)を提供し、両ドライバはこれ経由で読み書きする(SQLite の単一ライタをサーバープロセスに限定する方針は維持)。主なエンドポイント: `GET /admin/pipeline/screening`(未判定提案の払い出し。sanitized 本文 + L0〜L2 シグナル)/ `POST /admin/proposals/{id}/check`(L3 + 決定表の結果記録)/ `POST /admin/proposals/{id}/judge`(判定記録と、カード・却下・approve の開発者確定)/ `POST /admin/proposals/{id}/approve-spec`(SPEC 承認 → queued)/ `POST /admin/proposals/{id}/amend-spec`(レビュー前の承認 SPEC 改訂。元の承認へ紐づく developer judgement を追記し、`queued` / `implementing` / `pr_open` だけ許可。queued の払い出しは最新 judgement を読むため、改訂前 SPEC は実装へ渡らない)/ `GET /admin/pipeline/next`(次の queued ジョブの払い出し)/ `POST /admin/pipeline/jobs/{id}/update` / `POST /admin/pipeline/jobs/{id}/fail` / `POST /admin/rules/{id}/enable | disable`。
+- **2 ベンダーの審査(2026-12-01 追加。[PRD](../specs/2026-12-01-factory-dual-judgment.md))**: Codex の判定は上の `/check` と `/judge`(`record_ai`)のまま記録し、Claude の判定は `POST /admin/proposals/{id}/side-judgement`(`side: "claude"`。E6 の L3 と CX-01 の判定を 1 回で記録し、E6 の最終判定はサーバーが計算する)で記録する。Claude の作業一覧は `GET /admin/pipeline/side-judgements/pending?side=claude&promptVersion=V`。サーバーは両側が揃うと照合し、`GET /admin/pipeline/reconciliations?outcome=&limit=`(2 つの判定と理由、E6 の遮断を決めた層、確定の行)と `GET /admin/pipeline/reconciliations/stats`(影運転の集計)で読める。`POST /admin/proposals/{id}/reopen`(`{actor, reason}`)は確定した CX-01 の却下を審査待ちに戻す。CLI は `pnpm --filter @daifugo/pipeline dual list | stats | pending | record | reopen`。
 - **E6 G2 の実装点**: `GET /admin/pipeline/next` のハンドラは払い出し前に、当該提案に `finalVerdict='pass'` の検査記録(E6 `proposal_checks`)が存在することを再確認し、なければ払い出さず開発者アラートを出す。応答には確認済みの `passedCheckId` を含め、skill はこれを欠くジョブを処理しない(検査と実装が別セッションになっても、この突合で「未検査の提案が codex に届く」事故を塞ぐ)。
 - **将来の拡張点**: もし全自動化(付録 A)を再検討する場合も、段の実装(ライブラリ)は共通のまま、常駐ドライバを追加する形で移行できる。
 
@@ -202,6 +203,8 @@ sequenceDiagram
 | キー | 暫定値 |
 |---|---|
 | `JUDGE_TIMEOUT_MS` / `JUDGE_RETRY` | 60 秒 / 3(app-server 呼び出し) |
+| `dual_judgement_auto_confirm`(DB settings) | 行なし = 切。`on` のときだけ、2 ベンダーの判定が一致した提案を開発者の確定と同じ処理で自動確定する(actor `factory:dual-judgement`) |
+| `proposal_reopen_enabled`(DB settings) | 行なし = 切。`on` のときだけ `reopen` を受け付ける。切のあいだは 409 `reopen_disabled` |
 | `VERDICT_CONFIRMATION` | `manual`(カード・却下の確定は開発者操作。§3.1。判定品質に自信がついたら `auto` へ切替可。SPEC 承認は常に manual) |
 
 ### 2.4 codex への入力設計
@@ -401,7 +404,7 @@ CREATE TABLE judgements (
 -- 同一提案に複数行可(再判定・人手確定)。最新行が有効。
 ```
 
-- API: `GET /admin/pipeline/screening` / `POST /admin/proposals/{id}/check` / `POST /admin/proposals/{id}/judge` / `POST /admin/proposals/{id}/approve-spec` / `POST /admin/proposals/{id}/amend-spec`(§2.3)。
+- API: `GET /admin/pipeline/screening` / `POST /admin/proposals/{id}/check` / `POST /admin/proposals/{id}/judge` / `POST /admin/proposals/{id}/approve-spec` / `POST /admin/proposals/{id}/amend-spec`(§2.3)。2 ベンダーの審査の API(`side-judgement` / `side-judgements/pending` / `reconciliations` / `reopen`)も §2.3 を参照。外から受ける `actor` に `factory:` で始まる名前は使えない(自動確定と区別するため)。
 - 判断 AI の実装方式(C-2 決定): **codex app-server 経由の subscription モデル(GPT 5.6 Luna / Sol)**。従量課金 API は使わない。判定の会話にはツールを与えず、テキスト入力 → 構造化テキスト出力のみ。モデルの最終選定は評価セット(§4-5)の一致率で行う。決定的設定(temperature 0 相当)が指定できない場合は、出力バリデータ + 評価セットでのばらつき計測で代替する。E6 L3 も同じツール・同じ呼び出し経路を使う(判定プロンプトは別)。
 
 **プロンプト設計**(`prompts/judge.md`、バージョン管理):

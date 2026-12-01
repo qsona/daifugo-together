@@ -22,6 +22,7 @@ import {
 import { InjectionRepository } from './injection/repository.js';
 import { EvaluationRepository } from './evaluation/repository.js';
 import { OperationsRepository } from './operations/repository.js';
+import { DualJudgementRepository } from './pipeline/dual-repository.js';
 import { PipelineRepository } from './pipeline/repository.js';
 import type {
   RoomManagerOptions,
@@ -304,6 +305,7 @@ export class SqlitePersistence implements RoomPersistencePort {
   readonly operations: OperationsRepository;
   readonly evaluations: EvaluationRepository;
   readonly pipeline: PipelineRepository;
+  readonly dualJudgements: DualJudgementRepository;
   readonly rules: RuleRepository;
   readonly notifications: NotificationRepository;
   readonly push: PushRepository;
@@ -509,6 +511,7 @@ export class SqlitePersistence implements RoomPersistencePort {
       this.proposals,
       this.injection,
     );
+    this.dualJudgements = new DualJudgementRepository(this.#sqlite);
     this.rules = new RuleRepository(this.#sqlite);
     this.notifications = new NotificationRepository(this.#sqlite);
     this.push = new PushRepository(this.#sqlite);

@@ -609,6 +609,147 @@ describe('production app server', () => {
     await expect(missing.json()).resolves.toEqual({ error: 'rule_not_found' });
   });
 
+  it('2 ベンダーの審査の API をパイプラインの権限だけで公開し、codex の記録の後に照合する', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'daifugo-web-dist-'));
+    directories.push(directory);
+    const reconcile = vi.fn(() => ({
+      status: 'waiting' as const,
+      reason: 'claude_missing' as const,
+    }));
+    const recordSide = vi.fn(() => ({ status: 'not_found' as const }));
+    const reopen = vi.fn(() => ({
+      status: 'conflict' as const,
+      error: 'not_rejected',
+    }));
+    const pendingForSide = vi.fn(() => []);
+    const list = vi.fn((outcome: unknown) => (outcome === 'bogus' ? null : []));
+    const stats = vi.fn(() => ({
+      proposals: 0,
+      byOutcome: {} as never,
+      mismatchRate: null,
+      confirmedWithoutReconciliation: { since: null, count: 0 },
+    }));
+    const app = createAppServer({
+      webDistDir: directory,
+      adminScreening: {
+        token: 'admin-token',
+        service: {
+          pending: () => [],
+          record: () => ({ status: 'recorded', checkId: 1 }) as never,
+        },
+      },
+      adminPipeline: {
+        token: 'admin-token',
+        service: {
+          pending: () => [],
+          pendingConfirmations: () => [],
+          recordAi: () => ({ status: 'already_recorded' }) as never,
+          confirmE6Rejection: () => ({ status: 'not_found' }),
+          confirmCxRejection: () => ({ status: 'not_found' }),
+          approveSpec: () => ({ status: 'not_found' }),
+          amendSpec: () => ({ status: 'not_found' }),
+        },
+        jobs: {
+          next: () => null,
+          active: () => [],
+          resume: () => null,
+          update: () => ({ status: 'not_found' }) as never,
+          retry: () => ({ status: 'not_found' }) as never,
+          fail: () => ({ status: 'not_found' }) as never,
+        },
+        dual: { pendingForSide, recordSide, reconcile, list, stats, reopen },
+      },
+    });
+    apps.push(app);
+    const port = await app.listen(0, '127.0.0.1');
+    const baseUrl = `http://127.0.0.1:${String(port)}`;
+    const auth = { authorization: 'Bearer admin-token' };
+    const post = (path: string, body: unknown) =>
+      fetch(`${baseUrl}${path}`, {
+        method: 'POST',
+        headers: { ...auth, 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+
+    expect(
+      (await fetch(`${baseUrl}/admin/pipeline/reconciliations`)).status,
+    ).toBe(401);
+    const listed = await fetch(
+      `${baseUrl}/admin/pipeline/reconciliations?outcome=mismatch&limit=5`,
+      { headers: auth },
+    );
+    expect(listed.status).toBe(200);
+    await expect(listed.json()).resolves.toEqual({ items: [] });
+    expect(list).toHaveBeenLastCalledWith('mismatch', 5);
+    expect(
+      (
+        await fetch(`${baseUrl}/admin/pipeline/reconciliations?outcome=bogus`, {
+          headers: auth,
+        })
+      ).status,
+    ).toBe(400);
+    expect(
+      (
+        await fetch(`${baseUrl}/admin/pipeline/reconciliations?limit=0`, {
+          headers: auth,
+        })
+      ).status,
+    ).toBe(400);
+    const summary = await fetch(
+      `${baseUrl}/admin/pipeline/reconciliations/stats`,
+      { headers: auth },
+    );
+    expect(summary.status).toBe(200);
+    expect(stats).toHaveBeenCalledOnce();
+    const pending = await fetch(
+      `${baseUrl}/admin/pipeline/side-judgements/pending?side=claude&promptVersion=cx01-v9`,
+      { headers: auth },
+    );
+    expect(pending.status).toBe(200);
+    expect(pendingForSide).toHaveBeenLastCalledWith(
+      'claude',
+      'cx01-v9',
+      undefined,
+    );
+    expect(
+      (
+        await fetch(
+          `${baseUrl}/admin/pipeline/side-judgements/pending?side=codex`,
+          { headers: auth },
+        )
+      ).status,
+    ).toBe(400);
+
+    const side = await post('/admin/proposals/p-1/side-judgement', {
+      side: 'claude',
+    });
+    expect(side.status).toBe(404);
+    expect(recordSide).toHaveBeenCalledWith('p-1', { side: 'claude' });
+    const reopened = await post('/admin/proposals/p-1/reopen', {
+      actor: 'developer',
+      reason: '誤り',
+    });
+    expect(reopened.status).toBe(409);
+    expect(reopen).toHaveBeenCalledWith('p-1', {
+      actor: 'developer',
+      reason: '誤り',
+    });
+    expect(
+      (await fetch(`${baseUrl}/admin/proposals/p-1/reopen`, { headers: auth }))
+        .status,
+    ).toBe(405);
+
+    expect(reconcile).not.toHaveBeenCalled();
+    await post('/admin/proposals/p-2/check', { verdict: 'clean' });
+    expect(reconcile).toHaveBeenLastCalledWith('p-2');
+    await post('/admin/proposals/p-3/judge', {
+      action: 'record_ai',
+      payload: {},
+    });
+    expect(reconcile).toHaveBeenLastCalledWith('p-3');
+    expect(reconcile).toHaveBeenCalledTimes(2);
+  });
+
   it('本人向けカード一覧と異議申し立てAPIを認証付きで公開する', async () => {
     const directory = mkdtempSync(join(tmpdir(), 'daifugo-web-dist-'));
     directories.push(directory);

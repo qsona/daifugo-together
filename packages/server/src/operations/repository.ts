@@ -35,6 +35,12 @@ export interface QueuePage<T> {
   truncated: boolean;
 }
 
+/**
+ * 人間 (開発者) による確定の行。自動確定は decided_by='developer' のまま
+ * actor が 'factory:' で始まるので、actor で分ける。
+ */
+const HUMAN_CONFIRMATION = "LOWER(COALESCE(j.actor, '')) NOT LIKE 'factory:%'";
+
 export interface DeveloperConfirmationCounts {
   e6Rejected: number;
   cx01Rejected: number;
@@ -52,6 +58,8 @@ export interface OperationsStatus {
     cx01: Record<JudgementVerdict, number>;
     developer: Record<JudgementVerdict, number>;
     developerSources: DeveloperConfirmationCounts;
+    /** 2 ベンダーの判定の一致による自動確定 (actor が factory:)。developer には含めない。 */
+    automaticSources: DeveloperConfirmationCounts;
   };
   pipeline: {
     total: number;
@@ -91,6 +99,8 @@ export interface OperationsFunnel {
     cx01: Record<JudgementVerdict, number>;
     developer: Record<JudgementVerdict, number>;
     developerSources: DeveloperConfirmationCounts;
+    /** 2 ベンダーの判定の一致による自動確定 (actor が factory:)。developer には含めない。 */
+    automaticSources: DeveloperConfirmationCounts;
   };
   rates: {
     /**
@@ -295,7 +305,8 @@ export class OperationsRepository {
           JUDGEMENT_VERDICTS,
           this.#latestJudgements('developer'),
         ),
-        developerSources: this.#developerConfirmationCounts(),
+        developerSources: this.#developerConfirmationCounts('developer'),
+        automaticSources: this.#developerConfirmationCounts('automatic'),
       },
       pipeline: {
         total: Object.values(byPhase).reduce((sum, count) => sum + count, 0),
@@ -396,7 +407,14 @@ export class OperationsRepository {
           JUDGEMENT_VERDICTS,
           this.#latestJudgements('developer', parameters),
         ),
-        developerSources: this.#developerConfirmationCounts(parameters),
+        developerSources: this.#developerConfirmationCounts(
+          'developer',
+          parameters,
+        ),
+        automaticSources: this.#developerConfirmationCounts(
+          'automatic',
+          parameters,
+        ),
       },
       rates: {
         terminalOutcomes: ratio(byStatus.released, terminal),
@@ -568,7 +586,8 @@ export class OperationsRepository {
        WHERE j.decided_by = '${actor}'
          ${
            actor === 'developer'
-             ? 'AND (j.source_check_id IS NOT NULL OR j.source_judgement_id IS NOT NULL)'
+             ? `AND (j.source_check_id IS NOT NULL OR j.source_judgement_id IS NOT NULL)
+                AND ${HUMAN_CONFIRMATION}`
              : ''
          }
          AND j.id = (
@@ -584,6 +603,7 @@ export class OperationsRepository {
   }
 
   #developerConfirmationCounts(
+    kind: 'developer' | 'automatic',
     parameters?: readonly [number, number],
   ): DeveloperConfirmationCounts {
     const rows = this.#group(
@@ -601,6 +621,7 @@ export class OperationsRepository {
        JOIN proposals p ON p.id = j.proposal_id
        WHERE j.decided_by = 'developer'
          AND (j.source_check_id IS NOT NULL OR j.source_judgement_id IS NOT NULL)
+         AND ${kind === 'developer' ? HUMAN_CONFIRMATION : `NOT ${HUMAN_CONFIRMATION}`}
          ${parameters ? 'AND p.created_at >= ? AND p.created_at < ?' : ''}
        GROUP BY key`,
       parameters,

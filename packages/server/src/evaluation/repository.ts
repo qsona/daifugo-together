@@ -93,6 +93,23 @@ type AccessRow = {
 
 type VoteStats = { up: number; down: number };
 
+/**
+ * 2 ベンダーの判定が一致したときに自動で確定するか。値は 'on' / 'off'。
+ * 行がない・値が 'on' 以外のときは「切」(影運転)。DEFAULT_SETTINGS には入れず、
+ * `ops settings set` で明示したときだけ行ができる。
+ */
+export const DUAL_JUDGEMENT_AUTO_CONFIRM_SETTING =
+  'dual_judgement_auto_confirm';
+/**
+ * 確定した却下を審査待ちに戻す操作 (reopen) を許すか。値は 'on' / 'off'。
+ * 利用者に見える変化があるため、開発者が見え方を決めるまで「切」(行なし) のまま。
+ */
+export const PROPOSAL_REOPEN_ENABLED_SETTING = 'proposal_reopen_enabled';
+const SWITCH_SETTINGS = new Set<string>([
+  DUAL_JUDGEMENT_AUTO_CONFIRM_SETTING,
+  PROPOSAL_REOPEN_ENABLED_SETTING,
+]);
+
 const DEFAULT_SETTINGS = {
   evaluation_ttl_ms: String(60 * 60 * 1_000),
   elimination_n_min: String(DEFAULT_ELIMINATION_PARAMS.nMin),
@@ -498,10 +515,27 @@ export class EvaluationRepository {
     return value;
   }
 
+  /** 'on' のときだけ true。行がない・ほかの値は false (「切」)。 */
+  #switchSetting(key: string): boolean {
+    const row = this.#sqlite
+      .prepare('SELECT value FROM settings WHERE key = ?')
+      .get(key) as { value: string } | undefined;
+    return row?.value === 'on';
+  }
+
+  dualJudgementAutoConfirm(): boolean {
+    return this.#switchSetting(DUAL_JUDGEMENT_AUTO_CONFIRM_SETTING);
+  }
+
+  proposalReopenEnabled(): boolean {
+    return this.#switchSetting(PROPOSAL_REOPEN_ENABLED_SETTING);
+  }
+
   setSetting(key: string, value: string, now: number): void {
     const numeric = Number(value);
-    const valid =
-      key === 'evaluation_ttl_ms'
+    const valid = SWITCH_SETTINGS.has(key)
+      ? value === 'on' || value === 'off'
+      : key === 'evaluation_ttl_ms'
         ? Number.isSafeInteger(numeric) && numeric >= 60_000
         : key === 'elimination_n_min'
           ? Number.isSafeInteger(numeric) && numeric >= 1

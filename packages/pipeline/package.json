@@ -19,6 +19,7 @@
     "judge:review": "node scripts/run-cli.mjs dist/judge.js --review",
     "review": "node scripts/run-cli.mjs dist/review-cli.js",
     "design:handoff": "node scripts/run-cli.mjs dist/design-handoff-cli.js",
+    "dual": "node scripts/run-cli.mjs dist/dual-cli.js",
     "implement": "node scripts/run-cli.mjs dist/implement-cli.js prepare",
     "implement:prepare": "node scripts/run-cli.mjs dist/implement-cli.js prepare",
     "implement:resume": "node scripts/run-cli.mjs dist/implement-cli.js prepare-resume",

@@ -17,6 +17,8 @@ export * from './notification/repository.js';
 export * from './notification/service.js';
 export * from './pipeline/repository.js';
 export * from './pipeline/service.js';
+export * from './pipeline/dual-repository.js';
+export * from './pipeline/dual-judgement.js';
 export * from './pipeline/jobs.js';
 export * from './persistence.js';
 export * from './proposal/repository.js';

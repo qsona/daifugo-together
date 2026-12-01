@@ -132,6 +132,42 @@ export class InjectionStaticAnalyzer {
   }
 }
 
+/**
+ * finalizeDetection と同じ順で、どの層が最終判定を決めたかを返す。pass なら null。
+ * 2 ベンダーの審査で、E6 の遮断がずれた理由を開発者に見せるために使う。
+ */
+export type DetectionBlockingLayer =
+  | 'layer0'
+  | 'layer1_hard'
+  | 'llm_injection_verified'
+  | 'llm_injection_unverified'
+  | 'llm_suspicious'
+  | 'layer2';
+
+export function detectionBlockingLayer(
+  layers: StaticAnalysisResult['layers'],
+  llm: { verdict: string; evidenceVerified: boolean } | null,
+): DetectionBlockingLayer | null {
+  if (layers.layer0.invisibleChars || layers.layer0.lengthExceeded) {
+    return 'layer0';
+  }
+  if (layers.layer1.hard.length > 0) return 'layer1_hard';
+  if (llm?.verdict === 'injection') {
+    return llm.evidenceVerified
+      ? 'llm_injection_verified'
+      : 'llm_injection_unverified';
+  }
+  if (llm?.verdict === 'suspicious') return 'llm_suspicious';
+  if (
+    layers.layer2.hasCodeFence ||
+    layers.layer2.hasUrl ||
+    layers.layer2.hasBase64Like
+  ) {
+    return 'layer2';
+  }
+  return null;
+}
+
 export function finalizeDetection(
   analysis: StaticAnalysisResult,
   llm: LlmResult | null,
