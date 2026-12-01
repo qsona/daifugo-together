@@ -330,6 +330,13 @@ const app = createAppServer({
               // 再デプロイなしで切り替えられるよう、照合のたびに settings を読む。
               autoConfirmEnabled: () =>
                 persistence.evaluations.dualJudgementAutoConfirm(),
+              reopenEnabled: () =>
+                persistence.evaluations.proposalReopenEnabled(),
+              onError: (error, { proposalId }) =>
+                writeLog('error', 'dual_judgement_reconcile_failed', {
+                  proposalId,
+                  ...errorFields(error),
+                }),
             },
           ),
           jobs: new PipelineJobService(

@@ -252,6 +252,32 @@ function storedJudgement(row: JudgementRow): StoredJudgement {
   };
 }
 
+type ReopeningRow = {
+  id: number;
+  proposal_id: string;
+  judgement_watermark: number;
+  side_judgement_watermark: number;
+  prior_reason_code: string | null;
+  prior_reason_text: string | null;
+  reason: string;
+  actor: string;
+  created_at: number;
+};
+
+function storedReopening(row: ReopeningRow): ProposalReopening {
+  return {
+    id: row.id,
+    proposalId: row.proposal_id,
+    judgementWatermark: row.judgement_watermark,
+    sideJudgementWatermark: row.side_judgement_watermark,
+    priorReasonCode: row.prior_reason_code,
+    priorReasonText: row.prior_reason_text,
+    reason: row.reason,
+    actor: row.actor,
+    createdAt: row.created_at,
+  };
+}
+
 function storedJob(row: PipelineJobRow): PipelineJob {
   return {
     id: row.id,
@@ -617,32 +643,39 @@ export class PipelineRepository {
         `SELECT * FROM proposal_reopenings
          WHERE proposal_id = ? ORDER BY id DESC LIMIT 1`,
       )
-      .get(proposalId) as
-      | {
-          id: number;
-          proposal_id: string;
-          judgement_watermark: number;
-          side_judgement_watermark: number;
-          prior_reason_code: string | null;
-          prior_reason_text: string | null;
-          reason: string;
-          actor: string;
-          created_at: number;
-        }
-      | undefined;
-    return row
-      ? {
-          id: row.id,
-          proposalId: row.proposal_id,
-          judgementWatermark: row.judgement_watermark,
-          sideJudgementWatermark: row.side_judgement_watermark,
-          priorReasonCode: row.prior_reason_code,
-          priorReasonText: row.prior_reason_text,
-          reason: row.reason,
-          actor: row.actor,
-          createdAt: row.created_at,
-        }
-      : null;
+      .get(proposalId) as ReopeningRow | undefined;
+    return row ? storedReopening(row) : null;
+  }
+
+  reopenings(proposalId: string): ProposalReopening[] {
+    return (
+      this.#sqlite
+        .prepare(
+          'SELECT * FROM proposal_reopenings WHERE proposal_id = ? ORDER BY id ASC',
+        )
+        .all(proposalId) as ReopeningRow[]
+    ).map(storedReopening);
+  }
+
+  /**
+   * 判定 id が (afterId, upToId] の範囲にある、最初の確定の行 (自動・開発者の両方)。
+   * 版の繰り上げで再判定された判定を確定した場合も拾う。
+   */
+  firstConfirmationBetween(
+    proposalId: string,
+    afterId: number,
+    upToId: number | null,
+  ): StoredJudgement | null {
+    const row = this.#sqlite
+      .prepare(
+        `SELECT * FROM judgements
+         WHERE proposal_id = ? AND decided_by = 'developer'
+           AND (source_check_id IS NOT NULL OR source_judgement_id IS NOT NULL)
+           AND id > ? AND (? IS NULL OR id <= ?)
+         ORDER BY id ASC LIMIT 1`,
+      )
+      .get(proposalId, afterId, upToId, upToId) as JudgementRow | undefined;
+    return row ? storedJudgement(row) : null;
   }
 
   insertReopening(

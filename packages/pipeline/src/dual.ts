@@ -1,8 +1,39 @@
 import type {
+  E6Detail,
   ReconciliationDetail,
   ReconciliationStats,
   SideView,
 } from '@daifugo/server';
+
+const BLOCKING_LAYER_LABELS: Record<string, string> = {
+  layer0: 'L0(不可視文字・長さ超過)',
+  layer1_hard: 'L1 の hard パターン',
+  llm_injection_verified: 'L3 が injection(証拠を本文で確認)',
+  llm_injection_unverified: 'L3 が injection(証拠は本文で未確認)',
+  llm_suspicious: 'L3 が suspicious',
+  layer2: 'L2(コードブロック・URL など)',
+};
+
+/** E6 の中身: どの層が遮断を決めたか、L3 の理由・証拠、reviewFlag。 */
+function formatE6(e6: E6Detail): string[] {
+  return [
+    `    E6: ${e6.finalVerdict}${
+      e6.blockedBy
+        ? ` / 遮断を決めた層: ${BLOCKING_LAYER_LABELS[e6.blockedBy] ?? e6.blockedBy}`
+        : ''
+    }${e6.layer1Hard.length > 0 ? `(${e6.layer1Hard.join(', ')})` : ''} / reviewFlag: ${
+      e6.reviewFlag ? '立っている(人の確認が要る)' : 'なし'
+    }`,
+    `    L3: ${e6.llmVerdict}${e6.llmReason ? ` - ${e6.llmReason}` : ''}`,
+    ...(e6.llmEvidence
+      ? [
+          `    L3 の証拠: ${e6.llmEvidence}(本文で${
+            e6.llmEvidenceVerified ? '確認済み' : '未確認'
+          })`,
+        ]
+      : []),
+  ];
+}
 
 const OUTCOME_LABELS: Record<string, string> = {
   match_approve: '一致: 通す',
@@ -51,7 +82,8 @@ function percentage(value: number | null): string {
 
 /** ずれた提案を、2 つの判定と理由を並べて読める形にする。 */
 export function formatReconciliation(detail: ReconciliationDetail): string {
-  const { reconciliation, proposal, codex, claude, resolution } = detail;
+  const { reconciliation, proposal, codex, claude, resolution, reopenedAfter } =
+    detail;
   const codexJudgement = codex.judgement;
   const claudeJudgement = claude.judgement;
   const lines = [
@@ -75,9 +107,7 @@ export function formatReconciliation(detail: ReconciliationDetail): string {
     `    判定: ${viewLabel(codex.view)}${
       codexJudgement ? ` / 確信度 ${percentage(codexJudgement.confidence)}` : ''
     }`,
-    ...(codex.check
-      ? [`    E6: ${codex.check.finalVerdict}(L3 ${codex.check.llmVerdict})`]
-      : []),
+    ...(codex.e6 ? formatE6(codex.e6) : []),
     ...(codexJudgement?.reasonForUser
       ? [`    利用者向け理由: ${codexJudgement.reasonForUser}`]
       : []),
@@ -91,11 +121,7 @@ export function formatReconciliation(detail: ReconciliationDetail): string {
         ? ` / 確信度 ${percentage(claudeJudgement.cx01.confidence)}`
         : ''
     }${claudeJudgement ? ` / ${claudeJudgement.model}` : ''}`,
-    ...(claudeJudgement
-      ? [
-          `    E6: ${claudeJudgement.e6.finalVerdict}(L3 ${claudeJudgement.e6.llmVerdict}: ${claudeJudgement.e6.reason})`,
-        ]
-      : []),
+    ...(claude.e6 ? formatE6(claude.e6) : []),
     ...(claudeJudgement?.cx01?.reasonForUser
       ? [`    利用者向け理由: ${claudeJudgement.cx01.reasonForUser}`]
       : []),
@@ -116,6 +142,9 @@ export function formatReconciliation(detail: ReconciliationDetail): string {
           ? `未確定(自動確定に失敗: ${reconciliation.applyError})`
           : '未確定(開発者が confirm / review で確定する)'
     }`,
+    ...(reopenedAfter
+      ? ['  この照合のあと再審査に戻された(上の確定は戻す前のもの)']
+      : []),
   ];
   return lines.join('\n');
 }
@@ -132,8 +161,21 @@ export function formatStats(stats: ReconciliationStats): string {
         bucket.autoConfirmed,
       )} / 確定で通す ${String(bucket.resolvedApprove)} / 確定で却下 ${String(
         bucket.resolvedReject,
-      )} / 未確定 ${String(bucket.unresolved)})`,
+      )} / 未確定 ${String(bucket.unresolved)} / 再審査に戻した ${String(
+        bucket.reopened,
+      )})`,
     );
   }
+  lines.push(
+    `照合なしで確定された提案: ${String(
+      stats.confirmedWithoutReconciliation.count,
+    )} 件${
+      stats.confirmedWithoutReconciliation.since === null
+        ? '(Claude の記録がまだない)'
+        : `(最初の Claude の記録 ${new Date(
+            stats.confirmedWithoutReconciliation.since,
+          ).toISOString()} 以降)`
+    }`,
+  );
   return lines.join('\n');
 }

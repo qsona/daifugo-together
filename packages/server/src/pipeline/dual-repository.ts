@@ -449,6 +449,37 @@ export class DualJudgementRepository {
     ).map(storedReconciliation);
   }
 
+  /** 最初に side_judgements へ記録された時刻。記録がなければ null。 */
+  firstSideJudgementAt(): number | null {
+    return (
+      this.#sqlite
+        .prepare('SELECT MIN(created_at) AS value FROM side_judgements')
+        .get() as { value: number | null }
+    ).value;
+  }
+
+  /**
+   * since 以降に確定 (自動・開発者) されたのに、照合の行が 1 つもない提案の数。
+   * 影運転の評価で、照合の前に確定された分の漏れを数える。
+   */
+  confirmedWithoutReconciliation(since: number): number {
+    return (
+      this.#sqlite
+        .prepare(
+          `SELECT COUNT(DISTINCT j.proposal_id) AS value
+           FROM judgements j
+           WHERE j.decided_by = 'developer'
+             AND (j.source_check_id IS NOT NULL OR j.source_judgement_id IS NOT NULL)
+             AND j.created_at >= ?
+             AND NOT EXISTS (
+               SELECT 1 FROM judgement_reconciliations r
+               WHERE r.proposal_id = j.proposal_id
+             )`,
+        )
+        .get(since) as { value: number }
+    ).value;
+  }
+
   /** 提案ごとの最新の照合だけ (版の繰り上げで照合し直した分を二重に数えない)。 */
   latestReconciliationPerProposal(): StoredReconciliation[] {
     return (

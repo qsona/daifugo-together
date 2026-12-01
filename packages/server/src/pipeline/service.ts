@@ -405,8 +405,26 @@ function reasonCode(category: RejectCategory): string {
   }
 }
 
-function actor(value: unknown): string | null {
-  return nonempty(value, 200);
+/** サーバー内部の確定 (2 ベンダーの自動確定など) だけが使う actor の接頭辞。 */
+export const SYSTEM_ACTOR_PREFIX = 'factory:';
+
+export interface ConfirmationOptions {
+  /** サーバー内部からの呼び出し。true のときだけ factory: の actor を許す。 */
+  system?: boolean;
+}
+
+export function isSystemActor(value: string | null | undefined): boolean {
+  return (
+    typeof value === 'string' &&
+    value.trim().toLowerCase().startsWith(SYSTEM_ACTOR_PREFIX)
+  );
+}
+
+function actor(value: unknown, system = false): string | null {
+  const parsed = nonempty(value, 200);
+  // 外から受けた名前で、自動確定と見分けがつかない記録を作らせない。
+  if (parsed === null || (!system && isSystemActor(parsed))) return null;
+  return parsed;
 }
 
 export class PipelineJudgementService {
@@ -490,10 +508,11 @@ export class PipelineJudgementService {
   confirmE6Rejection(
     proposalId: string,
     input: unknown,
+    options: ConfirmationOptions = {},
   ): PipelineMutationResult {
     const value = object(input);
     const checkId = value?.checkId;
-    const confirmedBy = actor(value?.actor);
+    const confirmedBy = actor(value?.actor, options.system);
     if (!Number.isSafeInteger(checkId) || !confirmedBy) {
       return { status: 'invalid', error: 'invalid_confirmation' };
     }
@@ -566,10 +585,11 @@ export class PipelineJudgementService {
   confirmCxRejection(
     proposalId: string,
     input: unknown,
+    options: ConfirmationOptions = {},
   ): PipelineMutationResult {
     const value = object(input);
     const judgementId = value?.judgementId;
-    const confirmedBy = actor(value?.actor);
+    const confirmedBy = actor(value?.actor, options.system);
     if (!Number.isSafeInteger(judgementId) || !confirmedBy) {
       return { status: 'invalid', error: 'invalid_confirmation' };
     }
@@ -666,10 +686,14 @@ export class PipelineJudgementService {
     return result;
   }
 
-  approveSpec(proposalId: string, input: unknown): PipelineMutationResult {
+  approveSpec(
+    proposalId: string,
+    input: unknown,
+    options: ConfirmationOptions = {},
+  ): PipelineMutationResult {
     const value = object(input);
     const judgementId = value?.judgementId;
-    const confirmedBy = actor(value?.actor);
+    const confirmedBy = actor(value?.actor, options.system);
     const approvedSpec = parseSpec(value?.spec);
     const approvedScaffoldMeta = parseScaffoldMeta(value?.scaffoldMeta);
     if (

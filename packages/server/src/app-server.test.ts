@@ -627,6 +627,7 @@ describe('production app server', () => {
       proposals: 0,
       byOutcome: {} as never,
       mismatchRate: null,
+      confirmedWithoutReconciliation: { since: null, count: 0 },
     }));
     const app = createAppServer({
       webDistDir: directory,

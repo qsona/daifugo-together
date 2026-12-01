@@ -1,3 +1,7 @@
+import {
+  detectionBlockingLayer,
+  type DetectionBlockingLayer,
+} from '../injection/detector.js';
 import { evaluateLocalL3 } from '../injection/local-screening.js';
 import type {
   InjectionRepository,
@@ -23,6 +27,7 @@ import type {
   StoredJudgement,
 } from './repository.js';
 import {
+  isSystemActor,
   parseAiJudgement,
   type PipelineJudgementService,
   type PipelineMutationResult,
@@ -51,6 +56,8 @@ export interface SideView {
 
 export type ReconcileResult =
   | { status: 'reconciled'; reconciliation: StoredReconciliation }
+  /** 照合そのものが例外で失敗した (既存の記録の応答には影響させない)。 */
+  | { status: 'error'; error: string }
   | {
       status: 'waiting';
       reason:
@@ -67,6 +74,7 @@ export type SideJudgementResult =
       reconcile: ReconcileResult;
     }
   | { status: 'not_found' }
+  | { status: 'conflict'; error: string }
   | { status: 'invalid'; error: string };
 
 export type ReopenResult =
@@ -90,6 +98,21 @@ export interface PendingSideJudgement {
   previousPromptVersion: string | null;
 }
 
+/** 注入検査 (E6) の中身。どの層が遮断を決めたかと、L3 の理由・証拠。 */
+export interface E6Detail {
+  finalVerdict: 'pass' | 'block_soft' | 'block_card';
+  /** 最終判定を決めた層。pass なら null。 */
+  blockedBy: DetectionBlockingLayer | null;
+  /** L1 の hard パターンに当たった id。 */
+  layer1Hard: string[];
+  llmVerdict: string;
+  llmReason: string | null;
+  llmEvidence: string | null;
+  llmEvidenceVerified: boolean | null;
+  /** finalizeDetection が人の確認を求めた印。立っている側があれば E6 は一致にしない。 */
+  reviewFlag: boolean;
+}
+
 export interface ReconciliationResolution {
   judgementId: number;
   verdict: StoredJudgement['verdict'];
@@ -106,10 +129,20 @@ export interface ReconciliationDetail {
     check: StoredProposalCheck | null;
     judgement: StoredJudgement | null;
     view: SideView | null;
+    e6: E6Detail | null;
   };
-  claude: { judgement: StoredSideJudgement | null; view: SideView | null };
-  /** 確定の行 (自動・開発者のどちらも)。未確定なら null。 */
+  claude: {
+    judgement: StoredSideJudgement | null;
+    view: SideView | null;
+    e6: E6Detail | null;
+  };
+  /**
+   * この照合のあとの最初の確定の行 (自動・開発者のどちらも)。版の繰り上げで
+   * 再判定された判定の確定も含む。未確定なら null。
+   */
   resolution: ReconciliationResolution | null;
+  /** この照合のあとに、提案が再審査に戻された。 */
+  reopenedAfter: boolean;
 }
 
 export interface ReconciliationStats {
@@ -118,15 +151,24 @@ export interface ReconciliationStats {
   byOutcome: Record<
     ReconciliationOutcome,
     {
+      /** resolvedApprove + resolvedReject + unresolved + reopened。 */
       total: number;
+      /** resolved のうち自動確定の数。 */
       autoConfirmed: number;
       resolvedApprove: number;
       resolvedReject: number;
       unresolved: number;
+      /** 照合のあと再審査に戻され、まだ照合し直していない (確定済みと数えない)。 */
+      reopened: number;
     }
   >;
   /** ずれの割合 (mismatch / proposals)。照合がなければ null。 */
   mismatchRate: number | null;
+  /**
+   * 最初の Claude の記録以降に確定されたのに、照合の行がない提案の数。
+   * Claude の判定が届く前に確定された分。Claude の記録がなければ since は null。
+   */
+  confirmedWithoutReconciliation: { since: number | null; count: number };
 }
 
 function object(value: unknown): JsonObject | null {
@@ -275,7 +317,15 @@ export function compareViews(
 export interface DualJudgementServiceOptions {
   /** 一致したときに自動で確定するか。既定は「切」。毎回の照合で読み直す。 */
   autoConfirmEnabled?: () => boolean;
+  /** 再審査に戻す操作を許すか。既定は「切」。毎回読み直す。 */
+  reopenEnabled?: () => boolean;
+  /** 照合・自動確定の例外の報告先 (ログ)。 */
+  onError?: (error: unknown, context: { proposalId: string }) => void;
   now?: () => number;
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }
 
 /**
@@ -294,6 +344,8 @@ export class DualJudgementService {
     'approveSpec' | 'confirmCxRejection' | 'confirmE6Rejection'
   >;
   readonly #autoConfirmEnabled: () => boolean;
+  readonly #reopenEnabled: () => boolean;
+  readonly #onError: NonNullable<DualJudgementServiceOptions['onError']>;
   readonly #now: () => number;
 
   constructor(
@@ -313,6 +365,8 @@ export class DualJudgementService {
     this.#injection = injection;
     this.#judgements = judgements;
     this.#autoConfirmEnabled = options.autoConfirmEnabled ?? (() => false);
+    this.#reopenEnabled = options.reopenEnabled ?? (() => false);
+    this.#onError = options.onError ?? (() => undefined);
     this.#now = options.now ?? Date.now;
   }
 
@@ -412,6 +466,11 @@ export class DualJudgementService {
       sideName,
       runId,
     );
+    if (existingRun && existingRun.id <= this.#sideWatermark(proposalId)) {
+      // 再審査に戻す前の記録と同じ runId。過去の行は照合に使わないので、
+      // 同じ runId を新しい記録として受けることもしない (一意制約のため)。
+      return { status: 'conflict', error: 'run_id_used_before_reopen' };
+    }
     if (existingRun) {
       return {
         status: 'already_recorded',
@@ -496,6 +555,17 @@ export class DualJudgementService {
    * 行う (「切」の間に一致した分を、あとから「入」にしてもさかのぼって確定しない)。
    */
   reconcile(proposalId: string): ReconcileResult {
+    // 既存の記録の入口 (/check, record_ai) の直後にも呼ばれる。照合が失敗しても
+    // 既存の記録の応答は成功のまま返せるよう、ここで例外を止めてログに回す。
+    try {
+      return this.#reconcile(proposalId);
+    } catch (error) {
+      this.#onError(error, { proposalId });
+      return { status: 'error', error: errorMessage(error) };
+    }
+  }
+
+  #reconcile(proposalId: string): ReconcileResult {
     const proposal = this.#proposals.findById(proposalId);
     if (!proposal || proposal.status !== 'screening') {
       return { status: 'waiting', reason: 'not_screening' };
@@ -551,7 +621,16 @@ export class DualJudgementService {
     ) {
       return { status: 'reconciled', reconciliation };
     }
-    const applied = this.#apply(outcome, proposalId, check, codexJudgement);
+    let applied: PipelineMutationResult;
+    try {
+      applied = this.#apply(outcome, proposalId, check, codexJudgement);
+    } catch (error) {
+      this.#onError(error, { proposalId });
+      applied = {
+        status: 'conflict',
+        error: `exception:${errorMessage(error)}`,
+      };
+    }
     return {
       status: 'reconciled',
       reconciliation: this.#dual.markApplied(
@@ -577,55 +656,129 @@ export class DualJudgementService {
     codexJudgement: StoredJudgement | null,
   ): PipelineMutationResult {
     if (check.finalVerdict !== 'pass') {
-      return this.#judgements.confirmE6Rejection(proposalId, {
-        checkId: check.id,
-        actor: DUAL_JUDGEMENT_ACTOR,
-      });
+      return this.#judgements.confirmE6Rejection(
+        proposalId,
+        { checkId: check.id, actor: DUAL_JUDGEMENT_ACTOR },
+        { system: true },
+      );
     }
     if (!codexJudgement) return { status: 'not_found' };
     if (outcome === 'match_approve') {
       if (!codexJudgement.spec || !codexJudgement.scaffoldMeta) {
         return { status: 'conflict', error: 'codex_spec_missing' };
       }
-      return this.#judgements.approveSpec(proposalId, {
-        judgementId: codexJudgement.id,
-        actor: DUAL_JUDGEMENT_ACTOR,
-        // approveSpec は SPEC を検証し直し、source を提案から付け直す。
-        spec: codexJudgement.spec,
-        scaffoldMeta: codexJudgement.scaffoldMeta,
-      });
+      return this.#judgements.approveSpec(
+        proposalId,
+        {
+          judgementId: codexJudgement.id,
+          actor: DUAL_JUDGEMENT_ACTOR,
+          // approveSpec は SPEC を検証し直し、source を提案から付け直す。
+          spec: codexJudgement.spec,
+          scaffoldMeta: codexJudgement.scaffoldMeta,
+        },
+        { system: true },
+      );
     }
-    return this.#judgements.confirmCxRejection(proposalId, {
-      judgementId: codexJudgement.id,
-      actor: DUAL_JUDGEMENT_ACTOR,
-    });
+    return this.#judgements.confirmCxRejection(
+      proposalId,
+      { judgementId: codexJudgement.id, actor: DUAL_JUDGEMENT_ACTOR },
+      { system: true },
+    );
   }
 
-  #resolution(
-    reconciliation: StoredReconciliation,
-  ): ReconciliationResolution | null {
-    const row =
-      reconciliation.codexJudgementId === null
-        ? this.#pipeline.developerConfirmation(
-            reconciliation.proposalId,
-            null,
-            reconciliation.codexCheckId,
-          )
-        : this.#pipeline.developerConfirmation(
-            reconciliation.proposalId,
-            reconciliation.codexJudgementId,
-            null,
-          );
-    return row
+  /**
+   * 照合のあとの最初の確定を探す。範囲は、照合の時点で効いていた再審査の境界の
+   * 後から、照合のあとの最初の再審査の境界まで。照合し直していない版の繰り上げの
+   * 再判定 (ずれ → Codex だけ再判定 → 開発者が確定) の確定も拾う。
+   */
+  #resolution(reconciliation: StoredReconciliation): {
+    resolution: ReconciliationResolution | null;
+    reopenedAfter: boolean;
+  } {
+    const reopenings = this.#pipeline.reopenings(reconciliation.proposalId);
+    // 再審査の境界の side watermark より新しい Claude の記録は、その後の照合。
+    const before = reopenings.filter(
+      (reopening) =>
+        reopening.sideJudgementWatermark < reconciliation.claudeJudgementId,
+    );
+    const after = reopenings.filter(
+      (reopening) =>
+        reopening.sideJudgementWatermark >= reconciliation.claudeJudgementId,
+    );
+    const lower = Math.max(
+      0,
+      ...before.map((reopening) => reopening.judgementWatermark),
+    );
+    const upper =
+      after.length === 0
+        ? null
+        : Math.min(...after.map((reopening) => reopening.judgementWatermark));
+    const row = this.#pipeline.firstConfirmationBetween(
+      reconciliation.proposalId,
+      lower,
+      upper,
+    );
+    return {
+      resolution: row
+        ? {
+            judgementId: row.id,
+            verdict: row.verdict,
+            rejectCategory: row.rejectCategory,
+            actor: row.actor,
+            automatic: row.actor === DUAL_JUDGEMENT_ACTOR,
+            createdAt: row.createdAt,
+          }
+        : null,
+      reopenedAfter: after.length > 0,
+    };
+  }
+
+  #codexE6(
+    proposalId: string,
+    check: StoredProposalCheck | null,
+  ): E6Detail | null {
+    const detail = this.#injection.checkDetailForProposal(proposalId);
+    if (!check || !detail) return null;
+    return {
+      finalVerdict: check.finalVerdict,
+      blockedBy: detectionBlockingLayer(detail.layers, {
+        verdict: detail.llmVerdict,
+        evidenceVerified: detail.llmEvidenceVerified === true,
+      }),
+      layer1Hard: detail.layers.layer1.hard,
+      llmVerdict: detail.llmVerdict,
+      llmReason: detail.llmReason,
+      llmEvidence: detail.llmEvidence,
+      llmEvidenceVerified: detail.llmEvidenceVerified,
+      reviewFlag: detail.reviewFlag,
+    };
+  }
+
+  #sideE6(judgement: StoredSideJudgement | null): E6Detail | null {
+    if (!judgement) return null;
+    const signals = this.#injection.signalsForProposal(judgement.proposalId);
+    const layers = signals
       ? {
-          judgementId: row.id,
-          verdict: row.verdict,
-          rejectCategory: row.rejectCategory,
-          actor: row.actor,
-          automatic: row.actor === DUAL_JUDGEMENT_ACTOR,
-          createdAt: row.createdAt,
+          layer0: signals.layer0,
+          layer1: signals.layer1,
+          layer2: signals.layer2,
         }
       : null;
+    return {
+      finalVerdict: judgement.e6.finalVerdict,
+      blockedBy: layers
+        ? detectionBlockingLayer(layers, {
+            verdict: judgement.e6.llmVerdict,
+            evidenceVerified: judgement.e6.evidenceVerified,
+          })
+        : null,
+      layer1Hard: layers?.layer1.hard ?? [],
+      llmVerdict: judgement.e6.llmVerdict,
+      llmReason: judgement.e6.reason,
+      llmEvidence: judgement.e6.evidence,
+      llmEvidenceVerified: judgement.e6.evidenceVerified,
+      reviewFlag: judgement.e6.reviewFlag,
+    };
   }
 
   #detail(reconciliation: StoredReconciliation): ReconciliationDetail {
@@ -652,12 +805,14 @@ export class DualJudgementService {
         check,
         judgement: codexJudgement,
         view: check ? codexView(check, codexJudgement) : null,
+        e6: this.#codexE6(reconciliation.proposalId, check),
       },
       claude: {
         judgement: claudeJudgement,
         view: claudeJudgement ? sideView(claudeJudgement) : null,
+        e6: this.#sideE6(claudeJudgement),
       },
-      resolution: this.#resolution(reconciliation),
+      ...this.#resolution(reconciliation),
     };
   }
 
@@ -689,6 +844,7 @@ export class DualJudgementService {
           resolvedApprove: 0,
           resolvedReject: 0,
           unresolved: 0,
+          reopened: 0,
         },
       ]),
     ) as ReconciliationStats['byOutcome'];
@@ -696,31 +852,47 @@ export class DualJudgementService {
     for (const reconciliation of latest) {
       const bucket = byOutcome[reconciliation.outcome];
       bucket.total += 1;
-      const resolution = this.#resolution(reconciliation);
-      if (!resolution) bucket.unresolved += 1;
-      else if (resolution.verdict === 'approve') bucket.resolvedApprove += 1;
-      else bucket.resolvedReject += 1;
-      if (resolution?.automatic) bucket.autoConfirmed += 1;
+      const { resolution, reopenedAfter } = this.#resolution(reconciliation);
+      // 再審査に戻した提案を、戻す前の確定で「確定済み」と数えない。
+      if (reopenedAfter) bucket.reopened += 1;
+      else if (!resolution) bucket.unresolved += 1;
+      else {
+        if (resolution.verdict === 'approve') bucket.resolvedApprove += 1;
+        else bucket.resolvedReject += 1;
+        if (resolution.automatic) bucket.autoConfirmed += 1;
+      }
     }
+    const since = this.#dual.firstSideJudgementAt();
     return {
       proposals: latest.length,
       byOutcome,
       mismatchRate:
         latest.length === 0 ? null : byOutcome.mismatch.total / latest.length,
+      confirmedWithoutReconciliation: {
+        since,
+        count:
+          since === null ? 0 : this.#dual.confirmedWithoutReconciliation(since),
+      },
     };
   }
 
   /**
    * 確定した CX-01 の却下を審査待ちに戻す。利用者への通知は出さない。
+   * 設定 proposal_reopen_enabled が「入」のときだけ動く。
    * 戻した時点より前の判定は「過去のもの」として扱い、両側の再判定を待つ。
    * E6 (注入検査) の却下は、検査の行が提案 1 件に 1 行でカードも確定済みのため
    * 戻せない。
    */
   reopen(proposalId: string, input: unknown): ReopenResult {
+    // 利用者に見える変化があるため、開発者が見え方を決めるまで「切」。切の間は
+    // 状態を一切変えない。
+    if (!this.#reopenEnabled()) {
+      return { status: 'conflict', error: 'reopen_disabled' };
+    }
     const value = object(input);
     const actor = nonempty(value?.actor, 200);
     const reason = nonempty(value?.reason, 1_000);
-    if (!actor || !reason) {
+    if (!actor || !reason || isSystemActor(actor)) {
       return { status: 'invalid', error: 'invalid_reopen' };
     }
     return this.#pipeline.transaction((): ReopenResult => {

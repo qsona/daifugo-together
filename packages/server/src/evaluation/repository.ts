@@ -100,6 +100,15 @@ type VoteStats = { up: number; down: number };
  */
 export const DUAL_JUDGEMENT_AUTO_CONFIRM_SETTING =
   'dual_judgement_auto_confirm';
+/**
+ * 確定した却下を審査待ちに戻す操作 (reopen) を許すか。値は 'on' / 'off'。
+ * 利用者に見える変化があるため、開発者が見え方を決めるまで「切」(行なし) のまま。
+ */
+export const PROPOSAL_REOPEN_ENABLED_SETTING = 'proposal_reopen_enabled';
+const SWITCH_SETTINGS = new Set<string>([
+  DUAL_JUDGEMENT_AUTO_CONFIRM_SETTING,
+  PROPOSAL_REOPEN_ENABLED_SETTING,
+]);
 
 const DEFAULT_SETTINGS = {
   evaluation_ttl_ms: String(60 * 60 * 1_000),
@@ -506,28 +515,35 @@ export class EvaluationRepository {
     return value;
   }
 
-  dualJudgementAutoConfirm(): boolean {
+  /** 'on' のときだけ true。行がない・ほかの値は false (「切」)。 */
+  #switchSetting(key: string): boolean {
     const row = this.#sqlite
       .prepare('SELECT value FROM settings WHERE key = ?')
-      .get(DUAL_JUDGEMENT_AUTO_CONFIRM_SETTING) as
-      { value: string } | undefined;
+      .get(key) as { value: string } | undefined;
     return row?.value === 'on';
+  }
+
+  dualJudgementAutoConfirm(): boolean {
+    return this.#switchSetting(DUAL_JUDGEMENT_AUTO_CONFIRM_SETTING);
+  }
+
+  proposalReopenEnabled(): boolean {
+    return this.#switchSetting(PROPOSAL_REOPEN_ENABLED_SETTING);
   }
 
   setSetting(key: string, value: string, now: number): void {
     const numeric = Number(value);
-    const valid =
-      key === DUAL_JUDGEMENT_AUTO_CONFIRM_SETTING
-        ? value === 'on' || value === 'off'
-        : key === 'evaluation_ttl_ms'
-          ? Number.isSafeInteger(numeric) && numeric >= 60_000
-          : key === 'elimination_n_min'
-            ? Number.isSafeInteger(numeric) && numeric >= 1
-            : key === 'elimination_theta'
-              ? numeric > 0 && numeric < 1
-              : key === 'elimination_z'
-                ? numeric > 0 && numeric <= 5
-                : false;
+    const valid = SWITCH_SETTINGS.has(key)
+      ? value === 'on' || value === 'off'
+      : key === 'evaluation_ttl_ms'
+        ? Number.isSafeInteger(numeric) && numeric >= 60_000
+        : key === 'elimination_n_min'
+          ? Number.isSafeInteger(numeric) && numeric >= 1
+          : key === 'elimination_theta'
+            ? numeric > 0 && numeric < 1
+            : key === 'elimination_z'
+              ? numeric > 0 && numeric <= 5
+              : false;
     if (!valid) throw new Error(`Invalid setting value for ${key}`);
     this.#sqlite
       .prepare(
