@@ -27,6 +27,7 @@ import type { ProposalSubmissionPort } from './proposal/submission.js';
 import type { EvaluationService } from './evaluation/service.js';
 import type { LocalScreeningService } from './injection/local-screening.js';
 import type { YellowCardPort } from './injection/yellow-card-service.js';
+import type { DualJudgementService } from './pipeline/dual-judgement.js';
 import type { PipelineJudgementService } from './pipeline/service.js';
 import type { PipelineJobService } from './pipeline/jobs.js';
 import type { RuleRegistryService } from './rules/service.js';
@@ -99,6 +100,16 @@ export interface AppServerOptions {
     jobs: Pick<
       PipelineJobService,
       'next' | 'active' | 'resume' | 'update' | 'retry' | 'fail'
+    >;
+    /** 2 ベンダーの審査。省略時は照合・記録の API が 503 を返す。 */
+    dual?: Pick<
+      DualJudgementService,
+      | 'pendingForSide'
+      | 'recordSide'
+      | 'reconcile'
+      | 'list'
+      | 'stats'
+      | 'reopen'
     >;
   };
   adminRules?: {
@@ -541,6 +552,124 @@ export function createAppServer(options: AppServerOptions): AppServer {
     );
     return true;
   };
+  const reconcileAfter = <T extends { status: string }>(
+    proposalId: string,
+    result: T,
+  ): T => {
+    if (result.status === 'recorded' || result.status === 'already_recorded') {
+      options.adminPipeline?.dual?.reconcile(proposalId);
+    }
+    return result;
+  };
+  const handleAdminDualJudgement = async (
+    request: IncomingMessage,
+    response: ServerResponse,
+  ): Promise<boolean> => {
+    const requestUrl = new URL(request.url ?? '/', 'http://localhost');
+    const pathname = requestUrl.pathname;
+    const isPending = pathname === '/admin/pipeline/side-judgements/pending';
+    const isList = pathname === '/admin/pipeline/reconciliations';
+    const isStats = pathname === '/admin/pipeline/reconciliations/stats';
+    const sideMatch = /^\/admin\/proposals\/([^/]+)\/side-judgement$/u.exec(
+      pathname,
+    );
+    const reopenMatch = /^\/admin\/proposals\/([^/]+)\/reopen$/u.exec(pathname);
+    if (!isPending && !isList && !isStats && !sideMatch && !reopenMatch) {
+      return false;
+    }
+    const configuration = options.adminPipeline;
+    if (!configuration) {
+      writeJson(response, 503, { error: 'admin_screening_unavailable' });
+      return true;
+    }
+    if (!sameSecret(bearerToken(request), configuration.token)) {
+      writeJson(response, 401, { error: 'unauthorized' });
+      return true;
+    }
+    const dual = configuration.dual;
+    if (!dual) {
+      writeJson(response, 503, { error: 'dual_judgement_unavailable' });
+      return true;
+    }
+    const expectedMethod = sideMatch || reopenMatch ? 'POST' : 'GET';
+    if (request.method !== expectedMethod) {
+      response.setHeader('allow', expectedMethod);
+      writeJson(response, 405, { error: 'method_not_allowed' });
+      return true;
+    }
+    const limitParam = requestUrl.searchParams.get('limit');
+    const limit = limitParam === null ? undefined : Number(limitParam);
+    if (
+      limit !== undefined &&
+      (!Number.isSafeInteger(limit) || limit <= 0 || limit > 500)
+    ) {
+      writeJson(response, 400, { error: 'invalid_limit' });
+      return true;
+    }
+    if (isPending) {
+      const side = requestUrl.searchParams.get('side') ?? 'claude';
+      if (side !== 'claude') {
+        writeJson(response, 400, { error: 'invalid_side' });
+        return true;
+      }
+      writeJson(response, 200, {
+        items: dual.pendingForSide(
+          side,
+          requestUrl.searchParams.get('promptVersion') ?? undefined,
+          limit,
+        ),
+      });
+      return true;
+    }
+    if (isStats) {
+      writeJson(response, 200, dual.stats());
+      return true;
+    }
+    if (isList) {
+      const items = dual.list(
+        requestUrl.searchParams.get('outcome') ?? undefined,
+        limit,
+      );
+      writeJson(
+        response,
+        items ? 200 : 400,
+        items ? { items } : { error: 'invalid_outcome' },
+      );
+      return true;
+    }
+    let body: unknown;
+    try {
+      body = await readJsonBody(request, 64 * 1024);
+    } catch (error) {
+      writeJson(response, error instanceof SyntaxError ? 400 : 413, {
+        error:
+          error instanceof SyntaxError ? 'invalid_json' : 'request_too_large',
+      });
+      return true;
+    }
+    let proposalId: string;
+    try {
+      proposalId = decodeURIComponent((sideMatch ?? reopenMatch)![1]!);
+    } catch {
+      writeJson(response, 400, { error: 'invalid_path_encoding' });
+      return true;
+    }
+    const result = sideMatch
+      ? dual.recordSide(proposalId, body)
+      : dual.reopen(proposalId, body);
+    writeJson(
+      response,
+      result.status === 'not_found'
+        ? 404
+        : result.status === 'conflict'
+          ? 409
+          : result.status === 'invalid'
+            ? 400
+            : 200,
+      result,
+    );
+    return true;
+  };
   const handleAdminScreening = async (
     request: IncomingMessage,
     response: ServerResponse,
@@ -711,6 +840,13 @@ export function createAppServer(options: AppServerOptions): AppServer {
       );
     } else if (checkMatch) {
       result = options.adminScreening!.service.record(proposalId, body);
+      if (
+        result.status === 'recorded' ||
+        result.status === 'already_recorded'
+      ) {
+        // codex の E6 が遮断なら、codex 側の判定はここで揃う。
+        options.adminPipeline?.dual?.reconcile(proposalId);
+      }
     } else if (approveSpecMatch) {
       result = options.adminPipeline!.service.approveSpec(proposalId, body);
     } else if (amendSpecMatch) {
@@ -724,7 +860,10 @@ export function createAppServer(options: AppServerOptions): AppServer {
       const payload = value?.payload;
       result =
         action === 'record_ai'
-          ? options.adminPipeline!.service.recordAi(proposalId, payload)
+          ? reconcileAfter(
+              proposalId,
+              options.adminPipeline!.service.recordAi(proposalId, payload),
+            )
           : action === 'confirm_e6_rejection'
             ? options.adminPipeline!.service.confirmE6Rejection(
                 proposalId,
@@ -1147,6 +1286,9 @@ export function createAppServer(options: AppServerOptions): AppServer {
     )
       .then((handled) => (handled ? true : handleAuth(request, response)))
       .then((handled) => (handled ? true : handleAdminRules(request, response)))
+      .then((handled) =>
+        handled ? true : handleAdminDualJudgement(request, response),
+      )
       .then((handled) =>
         handled ? true : handleAdminScreening(request, response),
       )

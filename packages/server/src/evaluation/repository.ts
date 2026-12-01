@@ -93,6 +93,14 @@ type AccessRow = {
 
 type VoteStats = { up: number; down: number };
 
+/**
+ * 2 ベンダーの判定が一致したときに自動で確定するか。値は 'on' / 'off'。
+ * 行がない・値が 'on' 以外のときは「切」(影運転)。DEFAULT_SETTINGS には入れず、
+ * `ops settings set` で明示したときだけ行ができる。
+ */
+export const DUAL_JUDGEMENT_AUTO_CONFIRM_SETTING =
+  'dual_judgement_auto_confirm';
+
 const DEFAULT_SETTINGS = {
   evaluation_ttl_ms: String(60 * 60 * 1_000),
   elimination_n_min: String(DEFAULT_ELIMINATION_PARAMS.nMin),
@@ -498,18 +506,28 @@ export class EvaluationRepository {
     return value;
   }
 
+  dualJudgementAutoConfirm(): boolean {
+    const row = this.#sqlite
+      .prepare('SELECT value FROM settings WHERE key = ?')
+      .get(DUAL_JUDGEMENT_AUTO_CONFIRM_SETTING) as
+      { value: string } | undefined;
+    return row?.value === 'on';
+  }
+
   setSetting(key: string, value: string, now: number): void {
     const numeric = Number(value);
     const valid =
-      key === 'evaluation_ttl_ms'
-        ? Number.isSafeInteger(numeric) && numeric >= 60_000
-        : key === 'elimination_n_min'
-          ? Number.isSafeInteger(numeric) && numeric >= 1
-          : key === 'elimination_theta'
-            ? numeric > 0 && numeric < 1
-            : key === 'elimination_z'
-              ? numeric > 0 && numeric <= 5
-              : false;
+      key === DUAL_JUDGEMENT_AUTO_CONFIRM_SETTING
+        ? value === 'on' || value === 'off'
+        : key === 'evaluation_ttl_ms'
+          ? Number.isSafeInteger(numeric) && numeric >= 60_000
+          : key === 'elimination_n_min'
+            ? Number.isSafeInteger(numeric) && numeric >= 1
+            : key === 'elimination_theta'
+              ? numeric > 0 && numeric < 1
+              : key === 'elimination_z'
+                ? numeric > 0 && numeric <= 5
+                : false;
     if (!valid) throw new Error(`Invalid setting value for ${key}`);
     this.#sqlite
       .prepare(

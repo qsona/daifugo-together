@@ -9,6 +9,7 @@ import { InjectionStaticAnalyzer } from './injection/detector.js';
 import { LocalScreeningService } from './injection/local-screening.js';
 import { InjectionSignalRecorder } from './injection/screening.js';
 import { YellowCardService } from './injection/yellow-card-service.js';
+import { DualJudgementService } from './pipeline/dual-judgement.js';
 import { PipelineJudgementService } from './pipeline/service.js';
 import { PipelineJobService } from './pipeline/jobs.js';
 import { SqlitePersistence } from './persistence.js';
@@ -213,6 +214,14 @@ const notifications = new NotificationService(persistence.notifications, {
   onError: (error) =>
     writeLog('error', 'notification_delivery_failed', errorFields(error)),
 });
+const pipelineJudgements = new PipelineJudgementService(
+  persistence.pipeline,
+  persistence.proposals,
+  persistence.injection,
+  Date.now,
+  notifications,
+);
+
 const rules = new RuleRegistryService(persistence.rules, codeRules, {
   proposals: persistence.proposals,
   pipeline: persistence.pipeline,
@@ -310,12 +319,18 @@ const app = createAppServer({
         },
         adminPipeline: {
           token: adminPipelineToken,
-          service: new PipelineJudgementService(
+          service: pipelineJudgements,
+          dual: new DualJudgementService(
+            persistence.dualJudgements,
             persistence.pipeline,
             persistence.proposals,
             persistence.injection,
-            Date.now,
-            notifications,
+            pipelineJudgements,
+            {
+              // 再デプロイなしで切り替えられるよう、照合のたびに settings を読む。
+              autoConfirmEnabled: () =>
+                persistence.evaluations.dualJudgementAutoConfirm(),
+            },
           ),
           jobs: new PipelineJobService(
             persistence.pipeline,

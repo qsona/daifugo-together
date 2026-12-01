@@ -83,6 +83,24 @@ export interface StoredJudgement extends JudgementInput {
   proposalId: string;
 }
 
+/**
+ * 確定した却下を審査待ちに戻した記録。戻した時点の判定 id を境界にして、
+ * それ以前の判定を「過去のもの」として扱う (行は消さない)。
+ */
+export interface ProposalReopening {
+  id: number;
+  proposalId: string;
+  /** 戻した時点の judgements.id の最大値。これ以下の判定は過去のもの。 */
+  judgementWatermark: number;
+  /** 戻した時点の side_judgements.id の最大値 (表がなければ 0)。 */
+  sideJudgementWatermark: number;
+  priorReasonCode: string | null;
+  priorReasonText: string | null;
+  reason: string;
+  actor: string;
+  createdAt: number;
+}
+
 export interface PipelineJob {
   id: number;
   proposalId: string;
@@ -373,6 +391,20 @@ export class PipelineRepository {
       CREATE UNIQUE INDEX IF NOT EXISTS idx_judgements_ai_run
         ON judgements(proposal_id, run_id)
         WHERE decided_by = 'ai' AND run_id IS NOT NULL;
+
+      CREATE TABLE IF NOT EXISTS proposal_reopenings (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        proposal_id TEXT NOT NULL REFERENCES proposals(id),
+        judgement_watermark INTEGER NOT NULL,
+        side_judgement_watermark INTEGER NOT NULL DEFAULT 0,
+        prior_reason_code TEXT,
+        prior_reason_text TEXT,
+        reason TEXT NOT NULL,
+        actor TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_proposal_reopenings_proposal
+        ON proposal_reopenings(proposal_id, id DESC);
     `);
   }
 
@@ -388,7 +420,8 @@ export class PipelineRepository {
         const signals = this.#injection.signalsForProposal(proposal.id);
         const check = this.#injection.checkForProposal(proposal.id);
         if (!signals || !check || check.finalVerdict !== 'pass') return [];
-        const latest = this.latestAiJudgement(proposal.id);
+        // 再審査に戻した提案では、戻す前の判定を「まだ判定がない」と同じに扱う。
+        const latest = this.currentAiJudgement(proposal.id);
         // currentPromptVersion 指定時は、未確定 (developer confirmation なし) かつ
         // 旧プロンプト版 (NULL は常に ≠ current) の判定を再判定対象に含める。
         const staleUnconfirmed =
@@ -563,6 +596,83 @@ export class PipelineRepository {
       )
       .get(proposalId, runId) as JudgementRow | undefined;
     return row ? storedJudgement(row) : null;
+  }
+
+  /**
+   * 再審査に戻した後の最新の AI 判定。戻す前の判定しかなければ null。
+   * 戻したことがない提案では latestAiJudgement と同じ。
+   */
+  currentAiJudgement(proposalId: string): StoredJudgement | null {
+    const latest = this.latestAiJudgement(proposalId);
+    if (!latest) return null;
+    const reopening = this.latestReopening(proposalId);
+    return reopening && latest.id <= reopening.judgementWatermark
+      ? null
+      : latest;
+  }
+
+  latestReopening(proposalId: string): ProposalReopening | null {
+    const row = this.#sqlite
+      .prepare(
+        `SELECT * FROM proposal_reopenings
+         WHERE proposal_id = ? ORDER BY id DESC LIMIT 1`,
+      )
+      .get(proposalId) as
+      | {
+          id: number;
+          proposal_id: string;
+          judgement_watermark: number;
+          side_judgement_watermark: number;
+          prior_reason_code: string | null;
+          prior_reason_text: string | null;
+          reason: string;
+          actor: string;
+          created_at: number;
+        }
+      | undefined;
+    return row
+      ? {
+          id: row.id,
+          proposalId: row.proposal_id,
+          judgementWatermark: row.judgement_watermark,
+          sideJudgementWatermark: row.side_judgement_watermark,
+          priorReasonCode: row.prior_reason_code,
+          priorReasonText: row.prior_reason_text,
+          reason: row.reason,
+          actor: row.actor,
+          createdAt: row.created_at,
+        }
+      : null;
+  }
+
+  insertReopening(
+    input: Omit<ProposalReopening, 'id' | 'judgementWatermark'>,
+  ): ProposalReopening {
+    const watermark = (
+      this.#sqlite
+        .prepare(
+          'SELECT COALESCE(MAX(id), 0) AS value FROM judgements WHERE proposal_id = ?',
+        )
+        .get(input.proposalId) as { value: number }
+    ).value;
+    this.#sqlite
+      .prepare(
+        `INSERT INTO proposal_reopenings (
+           proposal_id, judgement_watermark, side_judgement_watermark,
+           prior_reason_code, prior_reason_text, reason, actor, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        input.proposalId,
+        watermark,
+        input.sideJudgementWatermark,
+        input.priorReasonCode,
+        input.priorReasonText,
+        input.reason,
+        input.actor,
+        input.createdAt,
+      );
+    return this.latestReopening(input.proposalId)!;
   }
 
   developerConfirmation(

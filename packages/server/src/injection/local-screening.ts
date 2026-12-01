@@ -88,6 +88,28 @@ function staticAnalysis(signals: StoredProposalSignals): StaticAnalysisResult {
   };
 }
 
+/**
+ * L3 の判定結果を、保存済みの L0〜L2 と合わせて最終判定にする。
+ * 記録した側の申告ではなく、サーバーが finalVerdict を計算する
+ * (2 ベンダーの審査で Claude 側の E6 判定に使う)。
+ */
+export function evaluateLocalL3(
+  signals: StoredProposalSignals,
+  input: unknown,
+): { l3: LocalL3Result; result: DetectionResult } | null {
+  const parsed = parseL3Result(input);
+  if (!parsed) return null;
+  const evidenceVerified =
+    parsed.evidence !== null && signals.inputText.includes(parsed.evidence);
+  return {
+    l3: parsed,
+    result: finalizeDetection(staticAnalysis(signals), {
+      ...parsed,
+      evidenceVerified,
+    }),
+  };
+}
+
 export class LocalScreeningService {
   readonly #injection: InjectionRepository;
   readonly #proposals: ProposalRepository;

@@ -404,6 +404,40 @@ export class ProposalRepository {
     return result.changes === 1 ? 'transitioned' : 'noop';
   }
 
+  /**
+   * 確定した却下を審査待ちに戻す (パイプラインの再審査用)。
+   *
+   * 汎用の transitionProposal には rejected→screening を足さない。利用者の
+   * 未読表示を増やさないよう status_changed_at は動かさず、却下理由だけを消す。
+   * 同じ作者が同じ内容を審査中・実装中に持っている場合は一意 index に当たるため
+   * duplicate_inflight を返す。
+   */
+  reopenRejected(
+    id: string,
+    now = Date.now(),
+  ): 'reopened' | 'noop' | 'duplicate_inflight' {
+    try {
+      const result = this.#sqlite
+        .prepare(
+          `UPDATE proposals
+           SET status = 'screening', reason_code = NULL, reason_text = NULL,
+               updated_at = ?
+           WHERE id = ? AND status = 'rejected'`,
+        )
+        .run(now, id);
+      return result.changes === 1 ? 'reopened' : 'noop';
+    } catch (error) {
+      if (
+        error instanceof Error &&
+        'code' in error &&
+        error.code === 'SQLITE_CONSTRAINT_UNIQUE'
+      ) {
+        return 'duplicate_inflight';
+      }
+      throw error;
+    }
+  }
+
   #nextStatusTimestamp(requested: number): number {
     const maximum = (
       this.#sqlite

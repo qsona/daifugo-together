@@ -458,7 +458,8 @@ export class PipelineJudgementService {
     }
     // 同一プロンプト版での再判定は挿入しない (旧版判定があるだけなら新規挿入し、
     // それが latest になる)。
-    const latest = this.#pipeline.latestAiJudgement(proposalId);
+    // 再審査に戻した提案では、戻す前の判定は重複の判定に使わない。
+    const latest = this.#pipeline.currentAiJudgement(proposalId);
     if (latest && latest.promptVersion === parsed.promptVersion) {
       return { status: 'already_recorded', judgement: latest };
     }
