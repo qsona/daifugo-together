@@ -1,6 +1,6 @@
 # 工場: 信号の読み取り、トークンの権限分離、自動無効化の通知
 
-- 日付: 2026-12-01 / 状態: 実装済み(完了レビュー待ち)
+- 日付: 2026-12-01 / 状態: 完了(完了レビュー PASS / APPROVED、2026-12-01。追加のトークンと通知先は、環境変数を設定するまで存在しない)
 - 関連: [software-factory-elements.md](../software-factory-elements.md) 要素 7・要素 8・要素 12、[software-factory-design.md](../software-factory-design.md) §8.2・§9(H0)、[decision-log.md](../decision-log.md) G-44、[status.md](../status.md)「CX-04 の開発者通知経路」、[2026-12-01-factory-dual-judgment.md](2026-12-01-factory-dual-judgment.md)
 - 依頼先: Claude Opus 5.5 の実装エージェント / レビュー: 完了レビューのみ
 

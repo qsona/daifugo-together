@@ -8,7 +8,7 @@
 - **不具合修正: 効果の却下が、記録されずにルールを止める** — [PRD](specs/2026-12-01-silent-rule-disable-fix.md)。エンジンの下見の不具合、Q-ボンバー(r0017)の不正な効果、シミュレーションの不変条件の誤検出の 3 件。本番でも、v2 のルールを含むセットで起きる(止まるのは、そのセットのあいだだけ。実際に起きた回数は、記録が残らないので不明)。依頼先は Opus 5.5 の実装エージェントで、完了レビューのみ。Q-ボンバーの修正は保守 PR として出し、開発者がマージする。エンジンの修正は、そのあとで main に入れる。ルールの区分の作業は main に入ったので、着手できる
 - **工場(software factory)の実装** — 設計は [software-factory-design.md](software-factory-design.md) と [software-factory-elements.md](software-factory-elements.md)(2026-12-01 に大筋で了承。細部は進めながら調整)。実装は Claude Opus 5.5 の実装エージェントが worktree で行い、設計の相談と取り込みは設計側のセッションが行う。新しい挙動は、設定が「切」の状態で main に入れる(main は、ルールの PR のマージで本番に出るため)。利用者に見える画面と文言は、開発者のレビューを通してから出す。
   - 第 1 弾: [2 ベンダーの審査の記録と照合](specs/2026-12-01-factory-dual-judgment.md) は完了し、main に入った(自動確定と「再審査に戻す」は、どちらも設定が「切」)。小粒の積み残し: 戻したあとの統計の数え漏れ、実装記録の API 一覧に `amend-spec` の記載漏れ、遮断を決めた層の表示と判定の一致を縛る総当たりのテスト。開発者が決めることは [decision-log.md](decision-log.md) G-42〜G-44
-  - 第 2 弾: [信号の読み取り、トークンの権限分離、自動無効化の通知](specs/2026-12-01-factory-signals-and-token-scopes.md)(完了レビューのみ)
+  - 第 2 弾: [信号の読み取り、トークンの権限分離、自動無効化の通知](specs/2026-12-01-factory-signals-and-token-scopes.md) は完了し、main に入った(追加の環境変数を設定するまで、挙動は変わらない)。積み残し: 信号の集計の索引と SQL 化、本文を抜いた照合の一覧。裁定は [decision-log.md](decision-log.md) G-52〜G-59
   - 第 1 弾: [ルールの区分の機械判定と、2 つずつのシミュレーション](specs/2026-12-01-factory-rule-classification.md) は完了し、main に入った(道具だけ。マージの可否にはまだ使っていない)。小粒の積み残し: コードの文字列から語彙を拾う処理の穴、対象ではないルールの無効化を別の種類に分ける、main の版を読み込む経路のテスト、`--out` の相対パスと build の前置き。裁定は [decision-log.md](decision-log.md) G-45〜G-51
 - **CX-02 job 27「2択クイズ」** — rule PR #41 の `diff-guard` / `quality` / `rule-tests` は成功したが、
   `simulation` が20分上限でcancelされた。原因は `SimulationApi` が二択クイズの200ms tickを
@@ -28,12 +28,13 @@
   - 試行 2: Claude のクラウド実行で、Node 26 と `pnpm verify` が動くか。非公開リポジトリとコミットステータスに書けるか
   - GitHub Actions 用の認証(権限を絞った個人用トークンか GitHub App)。既定のトークンでは、後続のワークフローが起動しない
   - 検証環境(Fly の別アプリ)の作成。費用が発生する
-  - パイプライントークンを、Claude のクラウド実行の「ネットワークの秘密」に登録する
+  - 権限を絞ったトークン 2 つ(判定の記録用、読み取り用)と、自動無効化の通知先を、本番サーバーの秘密として設定する。手順と注意は [runbooks/production-alerting.md](runbooks/production-alerting.md)。設定を誤るとサーバーが起動しないので、直後に `/health` を確かめる
+  - 判定の記録用のトークンを、Claude のクラウド実行の「ネットワークの秘密」に登録する(全権限のトークンは渡さない)
 - **E16/E17 の実 Push 受入(デスクトップ / iOS)** — VAPID 本番設定(WP-T2)は完了。実 Push・夜間抑止・ログアウト解除の受入記録が runbook 指定先にない。出典: [runbooks/E16-E17-notifications.md](runbooks/E16-E17-notifications.md) §7 / [epics/E17-web-push.md](epics/E17-web-push.md) §7
 - **E15 の実 Google 通し受入** — 本番 OAuth は稼働しているが、実セット完走後の登録導線・最終文言を一つずつ確認した記録がない。出典: [runbooks/E15-google-oauth.md](runbooks/E15-google-oauth.md) §7 / [production-e2e-test-plan-2026-08-02.md](production-e2e-test-plan-2026-08-02.md)
 - **⚠ 上 2 件の前提: runbook の文言が G-26 改称前のまま** — [runbooks/E15-google-oauth.md](runbooks/E15-google-oauth.md) 内の旧語彙(「Googleでつなぐ」語族)全箇所と [runbooks/E16-E17-notifications.md](runbooks/E16-E17-notifications.md) L58。実装は「Googleでログイン」。**受入は「最終文言の確認」を含むため、runbook を先に直さないと実行できない**
 - **CX-04 の revert リハーサル** — 即時 disable → 復帰 → 恒久 revert PR → CD → 起動時同期の一周が未実施(revert ブランチ・PR の痕跡なし)。出典: [runbooks/E07-rule-rollback.md](runbooks/E07-rule-rollback.md)
-- **CX-04 の開発者通知経路** — `auto_incident` の自動 disable が診断ログ止まりで、監視済みアラート or 永続 outbox に未接続。既存の [runbooks/production-alerting.md](runbooks/production-alerting.md) は CI/CD 失敗と `/health` 外形監視のみが対象。出典: [archive/impl-progress.md](archive/impl-progress.md)「E7 CX-04」節(仮定 E7-CX04-P2-2 の完了レビュー変更)
+- **CX-04 の開発者通知経路** — 実装は済んだ(ルールが例外で自動的に無効になると、Discord に通知する。[specs/2026-12-01-factory-signals-and-token-scopes.md](specs/2026-12-01-factory-signals-and-token-scopes.md))。本番で通知先(`RULE_ALERT_DISCORD_WEBHOOK_URL`)を設定するまでは、これまでどおり診断ログだけである。設定は開発者が行う。手順: [runbooks/production-alerting.md](runbooks/production-alerting.md)
 - **実機のノッチ / セーフエリア確認** — ブラウザでは `env(safe-area-inset-*)` が 0 になるため実機必須。本番 URL 公開後は実施可能。出典: [epics/E04-design.md](epics/E04-design.md) §(d) / [release-checklist-2026-08-02.md](release-checklist-2026-08-02.md) §0 #11
 
 ## 人間判断待ち
