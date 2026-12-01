@@ -1,6 +1,6 @@
 # 工場: 開発者への確認を push 型にする(承認の窓口)
 
-- 日付: 2026-12-01 / 状態: 完了(再々レビューの指摘に対応済み、再レビュー待ち)
+- 日付: 2026-12-01 / 状態: 完了(完了レビュー PASS / APPROVED、2026-12-01。3 回の再レビューを経た。定期タスクの登録は、設計側のセッションが行う)
 - 関連: [decision-log.md](../decision-log.md) G-63・G-65、[software-factory-elements.md](../software-factory-elements.md) 要素 10・要素 12、[2026-12-01-factory-lessons-ledger.md](2026-12-01-factory-lessons-ledger.md)
 - 依頼先: Claude Opus 5.5 の実装エージェント / レビュー: 完了レビューのみ
 
