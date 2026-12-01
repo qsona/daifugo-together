@@ -1,0 +1,4 @@
+interface:
+  display_name: 'Record Rule Feedback'
+  short_description: 'Record developer feedback on rules in the lessons ledger'
+  default_prompt: 'Use $rule-feedback to import new developer comments on rule PRs into docs/lessons/.'
