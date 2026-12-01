@@ -146,7 +146,10 @@ export interface ReconciliationDetail {
 }
 
 export interface ReconciliationStats {
-  /** 提案ごとの最新の照合だけを数える。 */
+  /**
+   * 提案ごとの最新の照合だけを数える。再審査に戻したあと照合し直す前に確定された
+   * 提案は数えない (confirmedWithoutReconciliation に入る)。
+   */
   proposals: number;
   byOutcome: Record<
     ReconciliationOutcome,
@@ -166,7 +169,9 @@ export interface ReconciliationStats {
   mismatchRate: number | null;
   /**
    * 最初の Claude の記録以降に確定されたのに、照合の行がない提案の数。
-   * Claude の判定が届く前に確定された分。Claude の記録がなければ since は null。
+   * Claude の判定が届く前に確定された分。再審査に戻したあと、照合し直す前に
+   * 確定された提案もここに数える (byOutcome と proposals には入れない)。
+   * Claude の記録がなければ since は null。
    */
   confirmedWithoutReconciliation: { since: number | null; count: number };
 }
@@ -849,10 +854,29 @@ export class DualJudgementService {
       ]),
     ) as ReconciliationStats['byOutcome'];
     const latest = this.#dual.latestReconciliationPerProposal();
+    // 再審査に戻したあと、照合し直す前に確定された提案 (N-1)。いまの回には照合が
+    // ないので、結果ごとの集計から外し、照合なしの確定に数える。
+    let confirmedAfterReopen = 0;
     for (const reconciliation of latest) {
+      const { resolution, reopenedAfter } = this.#resolution(reconciliation);
+      if (reopenedAfter) {
+        const reopening = this.#pipeline.latestReopening(
+          reconciliation.proposalId,
+        );
+        if (
+          reopening &&
+          this.#pipeline.firstConfirmationBetween(
+            reconciliation.proposalId,
+            reopening.judgementWatermark,
+            null,
+          )
+        ) {
+          confirmedAfterReopen += 1;
+          continue;
+        }
+      }
       const bucket = byOutcome[reconciliation.outcome];
       bucket.total += 1;
-      const { resolution, reopenedAfter } = this.#resolution(reconciliation);
       // 再審査に戻した提案を、戻す前の確定で「確定済み」と数えない。
       if (reopenedAfter) bucket.reopened += 1;
       else if (!resolution) bucket.unresolved += 1;
@@ -863,15 +887,18 @@ export class DualJudgementService {
       }
     }
     const since = this.#dual.firstSideJudgementAt();
+    const counted = latest.length - confirmedAfterReopen;
     return {
-      proposals: latest.length,
+      proposals: counted,
       byOutcome,
-      mismatchRate:
-        latest.length === 0 ? null : byOutcome.mismatch.total / latest.length,
+      mismatchRate: counted === 0 ? null : byOutcome.mismatch.total / counted,
       confirmedWithoutReconciliation: {
         since,
         count:
-          since === null ? 0 : this.#dual.confirmedWithoutReconciliation(since),
+          (since === null
+            ? 0
+            : this.#dual.confirmedWithoutReconciliation(since)) +
+          confirmedAfterReopen,
       },
     };
   }

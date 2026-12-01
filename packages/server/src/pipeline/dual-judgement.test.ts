@@ -1036,3 +1036,77 @@ describe('完了レビューの指摘への対応', () => {
     ).toThrow('Invalid setting value');
   });
 });
+
+describe('信号の PRD で直した積み残し', () => {
+  it('N-1: 再審査に戻したあと、Claude の再記録より先に開発者が確定したら、「再審査に戻した」に残さず照合なしの確定に数える', async () => {
+    const { proposal, pipeline, dual, codex } = await setup();
+    const { recorded } = codex(reject());
+    dual.recordSide(proposal.id, claude(reject()));
+    if (recorded?.status !== 'recorded') throw new Error('codex not recorded');
+    pipeline.confirmCxRejection(proposal.id, {
+      judgementId: recorded.judgement.id,
+      actor: 'developer',
+    });
+    dual.reopen(proposal.id, { actor: 'developer', reason: '誤り' });
+    expect(dual.stats()).toMatchObject({
+      proposals: 1,
+      byOutcome: { match_reject: { total: 1, reopened: 1 } },
+      confirmedWithoutReconciliation: { count: 0 },
+    });
+
+    // Codex だけ再判定し、Claude の再記録より先に開発者が確定する。
+    const rejudged = pipeline.recordAi(
+      proposal.id,
+      approve({ runId: 'codex-run-2' }),
+    );
+    if (rejudged.status !== 'recorded') throw new Error('not recorded');
+    expect(
+      pipeline.approveSpec(proposal.id, {
+        judgementId: rejudged.judgement.id,
+        actor: 'developer',
+        spec: spec(),
+        scaffoldMeta,
+      }),
+    ).toMatchObject({ status: 'confirmed' });
+
+    const stats = dual.stats();
+    expect(stats.proposals).toBe(0);
+    expect(stats.byOutcome.match_reject).toEqual({
+      total: 0,
+      autoConfirmed: 0,
+      resolvedApprove: 0,
+      resolvedReject: 0,
+      unresolved: 0,
+      reopened: 0,
+    });
+    expect(stats.mismatchRate).toBeNull();
+    expect(stats.confirmedWithoutReconciliation).toEqual({
+      since: expect.any(Number),
+      count: 1,
+    });
+    // 照合の一覧は、戻す前の照合を「戻した」として残す (行は消さない)。
+    expect(dual.list('match_reject')).toMatchObject([{ reopenedAfter: true }]);
+  });
+
+  it('N-1: 再審査に戻したあと、両側が再判定して照合し直したら、新しい照合で数える', async () => {
+    const { proposal, pipeline, dual, codex } = await setup();
+    const { recorded } = codex(reject());
+    dual.recordSide(proposal.id, claude(reject()));
+    if (recorded?.status !== 'recorded') throw new Error('codex not recorded');
+    pipeline.confirmCxRejection(proposal.id, {
+      judgementId: recorded.judgement.id,
+      actor: 'developer',
+    });
+    dual.reopen(proposal.id, { actor: 'developer', reason: '誤り' });
+    pipeline.recordAi(proposal.id, approve({ runId: 'codex-run-2' }));
+    dual.recordSide(proposal.id, claude(approve(), { runId: 'claude-run-2' }));
+    expect(dual.stats()).toMatchObject({
+      proposals: 1,
+      byOutcome: {
+        match_reject: { total: 0 },
+        match_approve: { total: 1, unresolved: 1 },
+      },
+      confirmedWithoutReconciliation: { count: 0 },
+    });
+  });
+});
