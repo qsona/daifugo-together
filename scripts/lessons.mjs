@@ -47,7 +47,12 @@ export const ENFORCEMENT_METHODS = Object.freeze([
   'prompt',
   'review-checklist',
 ]);
-export const SOURCE_KINDS = Object.freeze(['pr-comment', 'rule-feedback']);
+export const SOURCE_KINDS = Object.freeze([
+  'pr-comment',
+  'rule-feedback',
+  // 確認の窓口(docs/review-inbox/)で、開発者が答えに書いた指摘。
+  'review-inbox',
+]);
 export const LESSON_SECTIONS = Object.freeze([
   '元の指摘',
   '一般化した文',
@@ -67,6 +72,7 @@ export const PIPELINE_MESSAGES = Object.freeze([
 
 const LESSON_ID = /^L-\d{8}-[0-9a-f]{6}$/;
 const COMMENT_KEY = /^github:(issue-comment|review-comment|review):([1-9]\d*)$/;
+const INBOX_REQUEST_ID = /^R-\d{8}-[0-9a-f]{6}$/;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
 // ---------------------------------------------------------------------------
@@ -192,6 +198,21 @@ export function validateLedger(ledger) {
       }
     } else if (f.source_comment) {
       fail('source_comment is only for source_kind: pr-comment');
+    }
+    if (f.source_kind === 'review-inbox') {
+      if (!INBOX_REQUEST_ID.test(f.source ?? '')) {
+        fail(`source must be a review inbox request id: ${f.source}`);
+      } else {
+        const part = f.source_part ?? '1';
+        if (!/^[1-9]\d*$/.test(part)) fail(`invalid source_part: ${part}`);
+        const sourceKey = `${f.source}#${part}`;
+        if (lessonSources.has(sourceKey)) {
+          fail(
+            `${sourceKey} is already recorded in ${lessonSources.get(sourceKey)}`,
+          );
+        }
+        lessonSources.set(sourceKey, file);
+      }
     }
     for (const field of ['corrects', 'withdrawn_by']) {
       if (f[field] && !lessonIds.has(f[field])) {

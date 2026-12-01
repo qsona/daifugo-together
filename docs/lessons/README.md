@@ -14,7 +14,7 @@
   node scripts/lessons.mjs list --status recorded,active
   ```
 
-台帳への記入は、`/rule-feedback`(Claude Code)または `$rule-feedback`(Codex)の手順で行う。手順は `.claude/skills/rule-feedback/SKILL.md` にある。
+台帳への記入は、`/rule-feedback`(Claude Code)または `$rule-feedback`(Codex)の手順で行う。手順は `.claude/skills/rule-feedback/SKILL.md` にある。確認の窓口(`docs/review-inbox/`)の定期タスクも、開発者の答えに指摘があれば、同じ手順で記入する。
 
 ## 1 件の形
 
@@ -27,10 +27,10 @@
 | `status`         | 必須                     | 状態。下の表                                                                                    |
 | `stage`          | 必須                     | 原因の段階。下の表                                                                              |
 | `enforcement`    | 必須                     | 守らせる方法として選んだもの。下の表                                                            |
-| `source_kind`    | 必須                     | `pr-comment`(ルールの PR へのコメント)か `rule-feedback`(`/rule-feedback` で直接書いた)        |
-| `source`         | 必須                     | 出どころ。PR のコメントなら、そのコメントの URL                                                 |
+| `source_kind`    | 必須                     | `pr-comment`(ルールの PR へのコメント)、`rule-feedback`(`/rule-feedback` で直接書いた)、`review-inbox`(確認の窓口で、開発者が答えに書いた) |
+| `source`         | 必須                     | 出どころ。PR のコメントなら、そのコメントの URL。`review-inbox` なら、窓口の依頼の番号(`R-YYYYMMDD-xxxxxx`) |
 | `source_comment` | `pr-comment` のとき必須  | コメントのキー(`github:issue-comment:<id>` / `github:review-comment:<id>` / `github:review:<id>`) |
-| `source_part`    | 任意                     | 1 件のコメントから複数の教訓を取ったときの通し番号(既定は 1)                                  |
+| `source_part`    | 任意                     | 1 件のコメント(または窓口の 1 件の答え)から複数の教訓を取ったときの通し番号(既定は 1)        |
 | `target`         | 必須                     | 対象。ルール ID、提案 ID、PR 番号(`PR #34` の形)など                                          |
 | `corrects`       | 任意                     | この教訓が訂正する、前の教訓の番号                                                              |
 | `withdrawn_by`   | 取り下げのとき、どちらか | 取り下げた理由になった、新しい教訓の番号                                                        |

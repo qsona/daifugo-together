@@ -17,6 +17,7 @@ description: 開発者のルールへの指摘を、教訓の台帳(docs/lessons
 - 呼び方は 2 つある。
   - **1 件を記録する。** `/rule-feedback <対象> <指摘>`。対象はルール ID(`r0021-starting-gun`)、提案 ID、PR 番号(`PR #34`)、または訂正したい教訓の番号(`L-20261201-xxxxxx`)。指摘は 1 行。
   - **PR のコメントを取り込む。** `/rule-feedback` だけ、または `/rule-feedback pr-comments`。
+- 例外として、確認の窓口の定期タスク(`docs/review-inbox/runbook-details.md`)は、開発者の答えに指摘が含まれるとき、この手順の §4〜§8 で記録する。そのときは、窓口の手順書の決まり(一般化は開発者がそのセッションで書いた文章だけから行う、既存の教訓を取り下げない)もあわせて守る。
 
 ## 2. 信頼できない入力の扱い(必ず守る)
 
@@ -130,6 +131,7 @@ node scripts/lessons.mjs candidates
    ```
 
    - `/rule-feedback` で直接受けた指摘は、`source_kind: rule-feedback` にし、`source` に `/rule-feedback(Claude Code)` か `$rule-feedback(Codex)` と日付を書く。`source_comment` は書かない。
+   - 確認の窓口で開発者が答えに書いた指摘は、`source_kind: review-inbox` にし、`source` に窓口の依頼の番号(`R-YYYYMMDD-xxxxxx`)を書く。`source_comment` は書かない。窓口の `lesson-check`(PR のコメントを教訓にするかの確認)で記録するときは、PR のコメントと同じく `source_kind: pr-comment` にする(`docs/review-inbox/lesson-check.md`)。
    - 日付は、`date` も「出どころ」の日付も、日本時間で書く。PR のコメントの日時は UTC で返るので、候補の表示にある「日本時間の日付」を使う(例: `2026-08-03T19:33:22Z` は 2026-08-04)。
    - 原文に `---` や `##` が入っていても、各行を `> ` で引用すれば台帳の形は崩れない。原文を書き換えたり要約したりしない。
 

@@ -688,3 +688,59 @@ describe('完了レビューの Minor への対応', () => {
     expect(text).not.toContain('\u202e');
   });
 });
+
+describe('確認の窓口から記録した教訓', () => {
+  const INBOX_FIELDS = {
+    id: 'L-20261201-abc123',
+    date: '2026-12-01',
+    status: 'recorded',
+    stage: 'display-text',
+    enforcement: 'review-checklist',
+    source_kind: 'review-inbox',
+    source: 'R-20261201-9255dc',
+    target: 'r0001-example',
+  };
+
+  it('source_kind: review-inbox は、source に窓口の依頼の番号を持つ', () => {
+    const ok = ledgerDir({ 'L-20261201-abc123.md': LESSON(INBOX_FIELDS) });
+    expect(validateLedger(readLedger(ok))).toEqual([]);
+
+    const bad = ledgerDir({
+      'L-20261201-abc123.md': LESSON({
+        ...INBOX_FIELDS,
+        source: 'https://example.com/x',
+      }),
+    });
+    expect(validateLedger(readLedger(bad)).join('\n')).toMatch(
+      /source must be a review inbox request id/,
+    );
+  });
+
+  it('窓口の答えから取った教訓には source_comment を書かず、同じ答えの同じ通し番号を二度記録しない', () => {
+    const withComment = ledgerDir({
+      'L-20261201-abc123.md': LESSON({
+        ...INBOX_FIELDS,
+        source_comment: 'github:issue-comment:11',
+      }),
+    });
+    expect(validateLedger(readLedger(withComment)).join('\n')).toMatch(
+      /source_comment is only for source_kind: pr-comment/,
+    );
+
+    const twice = ledgerDir({
+      'L-20261201-abc123.md': LESSON(INBOX_FIELDS),
+      'L-20261201-def456.md': LESSON({
+        ...INBOX_FIELDS,
+        id: 'L-20261201-def456',
+      }),
+      'L-20261201-aaa111.md': LESSON({
+        ...INBOX_FIELDS,
+        id: 'L-20261201-aaa111',
+        source_part: '2',
+      }),
+    });
+    const errors = validateLedger(readLedger(twice));
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toMatch(/R-20261201-9255dc#1 is already recorded/);
+  });
+});
