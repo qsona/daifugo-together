@@ -109,7 +109,12 @@ export interface ClaudeCallResult {
 }
 
 export interface ClaudeCaller {
-  call(prompt: string, system: string): Promise<ClaudeCallResult>;
+  /** timeoutMs を渡すと、呼び出しの既定の上限より短いときだけ、そちらを使う。 */
+  call(
+    prompt: string,
+    system: string,
+    timeoutMs?: number,
+  ): Promise<ClaudeCallResult>;
 }
 
 type JsonObject = Record<string, unknown>;
@@ -189,16 +194,29 @@ export class ClaudeCliCaller implements ClaudeCaller {
     for (const child of this.#children) child.kill('SIGKILL');
   }
 
-  async call(prompt: string, system: string): Promise<ClaudeCallResult> {
+  async call(
+    prompt: string,
+    system: string,
+    timeoutMs?: number,
+  ): Promise<ClaudeCallResult> {
+    const limit =
+      timeoutMs === undefined
+        ? this.#timeoutMs
+        : Math.max(1, Math.min(this.#timeoutMs, timeoutMs));
     const cwd = await mkdtemp(join(this.#tmpRoot, 'daifugo-claude-judge-'));
     try {
-      return await this.#run(prompt, system, cwd);
+      return await this.#run(prompt, system, cwd, limit);
     } finally {
       await rm(cwd, { recursive: true, force: true });
     }
   }
 
-  #run(prompt: string, system: string, cwd: string): Promise<ClaudeCallResult> {
+  #run(
+    prompt: string,
+    system: string,
+    cwd: string,
+    timeoutMs: number,
+  ): Promise<ClaudeCallResult> {
     return new Promise((resolve, reject) => {
       const child = spawn(this.#bin, claudeArguments(this.#model, system), {
         cwd,
@@ -220,7 +238,7 @@ export class ClaudeCliCaller implements ClaudeCaller {
         child.kill('SIGKILL');
         reject(new FactoryError(kind));
       };
-      const timer = setTimeout(() => fail('claude-timeout'), this.#timeoutMs);
+      const timer = setTimeout(() => fail('claude-timeout'), timeoutMs);
       const handle = (line: string) => {
         if (settled || line.trim() === '') return;
         let event: JsonObject | null;
@@ -362,7 +380,15 @@ export async function judgeWithClaude(
   item: PendingSideJudgement,
   caller: ClaudeCaller,
   now: () => number = Date.now,
+  deadline = Number.POSITIVE_INFINITY,
 ): Promise<ClaudeSideJudgement> {
+  /** 1 回の実行の時間の上限までの残り。尽きていれば、呼ばずに止める。 */
+  const remaining = (): number | undefined => {
+    if (deadline === Number.POSITIVE_INFINITY) return undefined;
+    const left = deadline - now();
+    if (left <= 0) throw new FactoryError('budget-exceeded');
+    return left;
+  };
   const e6Started = now();
   const e6Call = await caller.call(
     buildInjectionJudgePrompt({
@@ -371,6 +397,7 @@ export async function judgeWithClaude(
       signals: signalLabels(item.signals),
     }),
     E6_SYSTEM_PROMPT,
+    remaining(),
   );
   let l3: Omit<LocalL3Result, 'model' | 'latencyMs'>;
   try {
@@ -410,6 +437,7 @@ export async function judgeWithClaude(
       existingRules: item.existingRules,
     }),
     CX01_SYSTEM_PROMPT,
+    remaining(),
   );
   let cx01: AiJudgementResult;
   try {

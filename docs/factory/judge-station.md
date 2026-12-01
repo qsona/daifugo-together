@@ -45,7 +45,9 @@ REQUESTED 2
 | `tools-present` | `claude -p` の init に道具か MCP サーバーがあった、またはモデルが道具を使おうとした。その審査は記録していない |
 | `tools-unknown` | 最初の出力が init でない、または init に道具の一覧がない。記録していない |
 | `claude-auth` | `claude` がログインしていない(下の「準備」) |
-| `claude-missing` / `claude-timeout` / `claude-exit` / `claude-error` | `claude` がない、3 分を超えた、異常終了、エラーの結果 |
+| `claude-missing` / `claude-timeout` / `claude-exit` / `claude-error` | `claude` がない、3 分(または 1 回の実行の残り時間)を超えた、異常終了、エラーの結果 |
+| `budget-exceeded` | 1 回の実行の時間の上限に達したので、CX-01 を呼ばなかった(記録していない。次の実行が続ける) |
+| `server-without-current` | 照合の一覧が `current` を返さない(この変更より古い版のサーバー)。依頼を足さずに止まる |
 | `invalid-output` | モデルの出力が、Codex の側と同じ検査に通らなかった |
 | `codex-missing` / `codex-timeout` / `codex-exit` / `codex-failed` | Codex の側の失敗(既存の `judge` の失敗を分類したもの) |
 | `admin-api-<番号>` / `network` | 管理 API の失敗 |
@@ -54,7 +56,7 @@ REQUESTED 2
 ## 時間
 
 - 1 回の実行で扱う提案は 3 件まで(`--limit`)。8 分(`FACTORY_JUDGE_BUDGET_MS`、既定 480000)を過ぎたら新しい審査を始めず、`deferred` にして次の実行に回す。そのあと、依頼を足す工程は続ける。
-- Codex の側は、提案 1 件の子プロセスを 5 分で止める。Claude の側は、`claude -p` の 1 回を 3 分で止める。
+- Codex の側は、提案 1 件の子プロセスを 5 分で止める。Claude の側は、`claude -p` の 1 回を 3 分で止める。どちらも、1 回の実行の残り時間がそれより短ければ、残り時間で止める。
 - 定期タスクの実行の道具のタイムアウトは、既定で 2 分である。上の手順で `600000` を指定する。それでも途中で止められた場合: コマンドが SIGTERM・SIGINT・SIGHUP を受け取れば、子プロセスを止めてロックを外す。受け取れずに止まった場合(実行の道具が、`run-cli.mjs` の下の子プロセスまで止めるかは未確認)でも、ロックは pid がいなければ次の実行が取り除く。審査の記録は提案ごとに済んでいるので、残りは次の実行が続ける。
 
 ## 許可
@@ -80,7 +82,7 @@ claude -p --model <CLAUDE_JUDGE_MODEL、既定 opus> --system-prompt <固定の�
 
 ## 準備(開発者)
 
-- この Mac の `claude` が、自分のログインを持っていること。2026-12-02 の確認では、Claude アプリの中のセッションから呼んだ `claude` は `claude auth status` が `loggedIn: false` で、`claude -p` は `Failed to authenticate` で終わった。子プロセスにはアプリの認証の環境変数を渡さないので、ターミナルで `claude auth login` を一度済ませる。ログインのあと、子プロセスの環境変数(上の 6 つ)だけで認証が通るかは未確認。
+- この Mac の `claude` が、子プロセスの環境変数(上の 6 つ)だけで認証できること。2026-12-02 の確認では、Claude アプリの中のセッションから呼んだ `claude` は、環境変数を引き継いでも 6 つだけにしても、`claude auth status` が `"loggedIn": false`、`claude -p` の結果が `Failed to authenticate: OAuth session expired and could not be refreshed` だった。原因は確かめていない(保存されたログインの期限切れに見えるが、未確認)。動かす前に、ターミナルで `claude auth status` と、テスト用の文章での `claude -p` が通ることを確かめる。
 - Codex の側は、既存の `judge` と同じ準備(ChatGPT アプリ同梱の Codex、ログイン)。
 - リポジトリの根の `.env.local` に `ADMIN_PIPELINE_TOKEN` と `DAIFUGO_ADMIN_URL`([e6-local-screening.md](../runbooks/e6-local-screening.md))。
 - 定期タスクの登録は、設計側のセッションが行う。

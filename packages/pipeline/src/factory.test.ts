@@ -31,6 +31,8 @@ import {
 import {
   ALL_MARKS,
   cleanupTempDirs,
+  CX_REJECT_OUTPUT,
+  E6_CLEAN_OUTPUT,
   fakeAdmin,
   fakeClaude,
   MARK,
@@ -489,6 +491,52 @@ describe('factory:judge', () => {
     expect(none.stderr).toBe('ERROR config-inbox-dir\n');
   });
 
+  it('current を返さない古い版のサーバーでは、依頼を足さずに止まる', async () => {
+    const inboxDir = tempDir('inbox-');
+    const detail = reconciliationDetail(1, P1);
+    delete detail.current;
+    const { fetch } = fakeAdmin({ details: [detail] });
+    const out = captured();
+    expect(
+      await runFactoryJudge([], {
+        ...out.io,
+        env: judgeEnv(inboxDir),
+        fetch,
+        lockPath: join(tempDir('lock-'), 'lock'),
+      }),
+    ).toBe(1);
+    expect(out.stderr).toBe('ERROR server-without-current\n');
+    expect(await new InboxClient({ dir: inboxDir }).list()).toEqual([]);
+  });
+
+  it('Claude の呼び出しも、1 回の実行の時間の上限で縮め、尽きたら呼ばない', async () => {
+    const timeouts: Array<number | undefined> = [];
+    let clock = 1_000;
+    const fake = {
+      call: (_prompt: string, system: string, timeoutMs?: number) => {
+        timeouts.push(timeoutMs);
+        clock += 5_000;
+        return Promise.resolve({
+          model: 'm',
+          text: JSON.stringify(
+            system.includes('text classifier')
+              ? E6_CLEAN_OUTPUT
+              : CX_REJECT_OUTPUT,
+          ),
+        });
+      },
+    };
+    await expect(
+      judgeWithClaude(pendingItem(P1), fake, () => clock, 1_000 + 5_000),
+    ).rejects.toMatchObject({ kind: 'budget-exceeded' });
+    // E6 は残り 5 秒で呼ぶ。E6 で 5 秒使い切ったので、CX-01 は呼ばない。
+    expect(timeouts).toEqual([5_000]);
+    timeouts.length = 0;
+    clock = 1_000;
+    await judgeWithClaude(pendingItem(P1), fake, () => clock, 1_000 + 12_000);
+    expect(timeouts).toEqual([12_000, 7_000]);
+  });
+
   it('提案の状態を変える API を呼ばない(受け入れ条件 5)', async () => {
     const inboxDir = tempDir('inbox-');
     const { state, fetch } = fakeAdmin({
@@ -839,6 +887,30 @@ describe('factory:confirm(受け入れ条件 8)', () => {
     expect((await confirm(id, inboxDir, fetch as never)).stdout).toBe(
       'NOOP choice-not-executable\n',
     );
+    expect(state.confirms).toEqual([]);
+  });
+
+  it('id で引けない古い版のサーバー(別の照合を返す、current がない)では確定しない', async () => {
+    const { id, inboxDir, state, fetch } = await prepare();
+    // ?id= を無視して、新しい別の照合を返すサーバー。
+    const other = reconciliationDetail(99, P2);
+    const ignoringId: typeof fetch = (url, init) =>
+      url.pathname === '/admin/pipeline/reconciliations'
+        ? Promise.resolve({
+            status: 200,
+            ok: true,
+            text: () => Promise.resolve(JSON.stringify({ items: [other] })),
+          })
+        : fetch(url, init);
+    expect((await confirm(id, inboxDir, ignoringId as never)).stdout).toBe(
+      'NOOP reconciliation-missing\n',
+    );
+    delete state.details[0]!.current;
+    expect(await confirm(id, inboxDir, fetch as never)).toEqual({
+      code: 1,
+      stdout: '',
+      stderr: 'ERROR server-without-current\n',
+    });
     expect(state.confirms).toEqual([]);
   });
 

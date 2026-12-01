@@ -86,8 +86,13 @@ export async function runFactoryConfirm(
       return noop('text-only-answer');
     if (choice === 'proceed') return noop('proceed-is-handled-by-design');
     const detail = await admin.reconciliation(reconciliationId);
-    if (!detail || detail.reconciliation.proposalId === undefined) {
+    // id で引けない古い版のサーバーは、別の照合を返しうる。番号が違えば何もしない。
+    if (!detail || detail.reconciliation.id !== reconciliationId) {
       return noop('reconciliation-missing');
+    }
+    if (typeof detail.current !== 'boolean') {
+      io.stderr('ERROR server-without-current\n');
+      return 1;
     }
     if (detail.proposal?.status !== 'screening') return noop('not-screening');
     if (detail.current !== true) return noop('stale-reconciliation');

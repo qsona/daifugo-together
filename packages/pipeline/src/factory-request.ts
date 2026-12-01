@@ -169,6 +169,10 @@ function claudeOption(detail: ReconciliationDetail): PlannedOption | null {
     cx01.verdict !== 'reject' ||
     !cx01.rejectCategory ||
     !cx01.reasonForUser ||
+    // confirmCxRejection が上書きとして受け付ける範囲 (1000 字まで、空白だけでない)。
+    // 外れると Codex の理由で確定されてしまうので、選択肢に出さない。
+    cx01.reasonForUser.trim() === '' ||
+    cx01.reasonForUser.length > 1_000 ||
     detail.codex.check?.finalVerdict !== 'pass' ||
     !codexJudgement ||
     codexJudgement.id !== detail.reconciliation.codexJudgementId

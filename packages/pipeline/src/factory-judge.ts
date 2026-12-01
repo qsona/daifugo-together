@@ -402,7 +402,12 @@ async function runLocked(context: {
       if (context.deadline - now() <= 0) row.claude = 'deferred';
       else {
         try {
-          const judged = await judgeWithClaude(pending, claude, now);
+          const judged = await judgeWithClaude(
+            pending,
+            claude,
+            now,
+            context.deadline,
+          );
           const status = await admin.recordSide(proposalId, {
             ...judged.body,
             runId: createRunId(),
@@ -421,7 +426,12 @@ async function runLocked(context: {
   }
 
   // 2. 依頼にしていない、いまの照合を、窓口に足す。
-  const reconciliations = (await admin.reconciliations(RECONCILIATION_SCAN))
+  const scanned = await admin.reconciliations(RECONCILIATION_SCAN);
+  // current を返さない古い版のサーバーでは、依頼にしてよいかを決められない。
+  if (scanned.some((detail) => typeof detail.current !== 'boolean')) {
+    throw new FactoryError('server-without-current');
+  }
+  const reconciliations = scanned
     .filter(
       (detail) =>
         detail.current === true && detail.proposal?.status === 'screening',
