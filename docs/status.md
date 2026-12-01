@@ -5,6 +5,9 @@
 
 ## 進行中
 
+- **工場(software factory)の実装** — 設計は [software-factory-design.md](software-factory-design.md) と [software-factory-elements.md](software-factory-elements.md)(2026-12-01 に大筋で了承。細部は進めながら調整)。実装は Claude Opus 5.5 の実装エージェントが worktree で行い、設計の相談と取り込みは設計側のセッションが行う。新しい挙動は、設定が「切」の状態で main に入れる(main は、ルールの PR のマージで本番に出るため)。利用者に見える画面と文言は、開発者のレビューを通してから出す。
+  - 第 1 弾: [2 ベンダーの審査の記録と照合](specs/2026-12-01-factory-dual-judgment.md)(完了レビューのみ)
+  - 第 1 弾: [ルールの区分の機械判定と、2 つずつのシミュレーション](specs/2026-12-01-factory-rule-classification.md)(完了レビューのみ)
 - **CX-02 job 27「2択クイズ」** — rule PR #41 の `diff-guard` / `quality` / `rule-tests` は成功したが、
   `simulation` が20分上限でcancelされた。原因は `SimulationApi` が二択クイズの200ms tickを
   MCTS内で逐次再生していたこと。phase境界へのfast-forwardをroot `main`で実装・検証中で、
@@ -18,6 +21,12 @@
 
 ## 外部ゲート・受入待ち
 
+- **工場: 開発者にしかできない準備(2026-12-01)** — どれも、工場を実際に動かす前に要る。コードの実装は、これらを待たずに進める。
+  - 試行 1: Codex アプリの定期実行で、`$implement-rule` が許可待ちで止まらずに完走するか。PC を開いたときに、未実行分が実行されるか
+  - 試行 2: Claude のクラウド実行で、Node 26 と `pnpm verify` が動くか。非公開リポジトリとコミットステータスに書けるか
+  - GitHub Actions 用の認証(権限を絞った個人用トークンか GitHub App)。既定のトークンでは、後続のワークフローが起動しない
+  - 検証環境(Fly の別アプリ)の作成。費用が発生する
+  - パイプライントークンを、Claude のクラウド実行の「ネットワークの秘密」に登録する
 - **E16/E17 の実 Push 受入(デスクトップ / iOS)** — VAPID 本番設定(WP-T2)は完了。実 Push・夜間抑止・ログアウト解除の受入記録が runbook 指定先にない。出典: [runbooks/E16-E17-notifications.md](runbooks/E16-E17-notifications.md) §7 / [epics/E17-web-push.md](epics/E17-web-push.md) §7
 - **E15 の実 Google 通し受入** — 本番 OAuth は稼働しているが、実セット完走後の登録導線・最終文言を一つずつ確認した記録がない。出典: [runbooks/E15-google-oauth.md](runbooks/E15-google-oauth.md) §7 / [production-e2e-test-plan-2026-08-02.md](production-e2e-test-plan-2026-08-02.md)
 - **⚠ 上 2 件の前提: runbook の文言が G-26 改称前のまま** — [runbooks/E15-google-oauth.md](runbooks/E15-google-oauth.md) 内の旧語彙(「Googleでつなぐ」語族)全箇所と [runbooks/E16-E17-notifications.md](runbooks/E16-E17-notifications.md) L58。実装は「Googleでログイン」。**受入は「最終文言の確認」を含むため、runbook を先に直さないと実行できない**
@@ -27,6 +36,8 @@
 
 ## 人間判断待ち
 
+- **低評価の割合によるルールの淘汰の扱い(プロダクトの議論)** — 既存の機能として本番で動いている(`elimination_*` の設定。これまでに外れたルールはない)。工場の設計には入れないと決まった(2026-12-01)。残すか、止めるか、別の形にするかは未決。出典: [software-factory-elements.md](software-factory-elements.md) 要素 7
+- **2026-09-09 から確定を待っている提案 1 件** — AI の判定は要確認で、エンジン拡張が要る。開発者の確定待ち
 - **決定台帳の未決・保留項目** — [decision-log.md](decision-log.md) の未決(B-2 / B-4 / B-5 / B-7 / C-11 / D-1〜D-5)と保留(B-6 / B-12 / C-8 / C-9 / C-12 / C-13)を参照。**台帳が正で、ここでは二重管理しない**。うち D-1〜D-3 は設計初期値のまま実装済みで正式承認待ち、B-7 は TS-03 実測で較正済みだが台帳が未更新
 - **Epic 間連絡(decision-log E 節)の「未反映」15 件** — 大半は台帳側で追跡する。個別に注意が要るのは **E-14(ルール名 12 文字 vs C-3 の 40 文字。実装は 40 文字で確定済みで、裁定記録がないまま実装が先行)** と **E-13(DS-02 受け入れ条件 2 の最終クローズ。E1/E3 は完了済みなので逸脱チェック手順の再適用が宙に浮いている)**、**E-16(`playerRetired` の席バッジ・告知の設計)**
 - **E4「詰まっている点」の残り 2 件** — 7 = 上記 E-13 と同一、11 = 実機のノッチ確認(外部ゲート節と同一項目)
