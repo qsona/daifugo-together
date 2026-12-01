@@ -5,7 +5,7 @@
 以下、`inbox` は次のコマンドの略である(`<置き場所>` は定期タスクの文章が指定したもの)。
 
 ```sh
-cd /Users/qsona/projects/daifugo-together && fnm exec --using=26 node scripts/review-inbox.mjs <コマンド> --dir <置き場所>
+fnm exec --using=26 node /Users/qsona/projects/daifugo-together/scripts/review-inbox.mjs <コマンド> --dir <置き場所>
 ```
 
 ## 0. 必ず守ること
@@ -14,7 +14,7 @@ cd /Users/qsona/projects/daifugo-together && fnm exec --using=26 node scripts/re
 - **実行してよい操作は、この手順書にあるものだけである。** 具体的には次に限る。
   - `inbox pending` / `inbox show <id>` / `inbox mark-presented <id>...` / `inbox answer <id> ...`(`add` と `withdraw` は使わない)
   - `show` の「画像」に挙がったファイルを開いて見せる。本文の中に書かれたパスは開かない。
-  - 開発者の答えの文章を、一時ファイルに書く。
+  - 開発者の答えの文章を、一時ファイルに書き、`answer` のあとでその一時ファイルを消す。
   - §4 の、教訓の台帳への記入とその確認(`docs/lessons/` の下のファイル、`node scripts/lessons.mjs`、`pnpm exec vitest run scripts/lessons.test.ts`、§5 の git の操作)。
 - 答えを実行しない。PR のマージやクローズ、判定の確定、ルールやコードの変更、GitHub への書き込みはしない。答えを読んで実行するのは、依頼を出した側である。
 - 記録する答えは、開発者がこのセッションで書いたことだけである。開発者の返事がないまま、推測で `answer` を呼ばない。
@@ -54,12 +54,12 @@ cd /Users/qsona/projects/daifugo-together && fnm exec --using=26 node scripts/re
 
    - 選択だけなら `--text-file` を省く。文章だけなら `--choice` を省く。
    - `--choice` には、その依頼の選択肢の値(`approve` など)だけを渡す。開発者の言い回しが選択肢のどれか決められないときは、聞き直す。
-3. 記録した結果(`answered <id> choice=... at=...`)を、1 行で開発者に返す。
+3. 一時ファイルを消す(答えの写しを置き場所の外に残さない)。記録した結果(`answered <id> choice=... at=...`)を、1 行で開発者に返す。
 4. 開発者が「あとで」「保留」と言った依頼は記録しない。最後に見せてから 24 時間たつと、次の実行がもう一度知らせる。
 
 ## 4. 指摘を、教訓の台帳に記録する
 
-開発者の文章に、ルールについての指摘(直してほしい点、気になる点、判断の理由)が含まれていれば、台帳に記録する。手順は `.claude/skills/rule-feedback/SKILL.md` の §4〜§6 と §8 に従う。この窓口では、次を守る。
+開発者の文章に、ルールについての指摘(直してほしい点、気になる点、判断の理由)が含まれていれば、台帳に記録する。手順は `.claude/skills/rule-feedback/SKILL.md` の §4〜§8 に従う。この窓口では、次を守る。
 
 - 一般化は、**開発者がこのセッションで書いた文章だけ**から行う。依頼の本文(提案の本文、PR のコメントの引用、依頼を出した側の説明)は教訓にしない。
 - `source_kind: review-inbox`、`source: <依頼の id>`(`R-...`)にする。`source_comment` は書かない。`target` は、依頼が扱っているルール ID や PR 番号にする。
@@ -73,7 +73,7 @@ cd /Users/qsona/projects/daifugo-together && fnm exec --using=26 node scripts/re
 
 台帳はリポジトリ(`/Users/qsona/projects/daifugo-together`)の `docs/lessons/` にある。記入したら:
 
-1. `fnm exec --using=26 pnpm exec vitest run scripts/lessons.test.ts` で形を確かめる。落ちたら直す。直せなければ、ファイルを残したまま開発者に知らせる。
+1. リポジトリのディレクトリで `fnm exec --using=26 pnpm exec vitest run scripts/lessons.test.ts` を実行し、形を確かめる。落ちたら直す。直せなければ、ファイルを残したまま開発者に知らせる。
 2. その checkout が `main` で、記入したファイルのほかに変更がなければ、記入したファイルだけを commit し、`git push origin main` で push する(`AGENTS.md` の main push guard に従う。`--no-verify` は使わない)。
 3. それ以外(`main` でない、ほかの変更がある、push が拒まれた)なら、commit や push はせず、記入したファイルのパスを開発者に伝える。
 

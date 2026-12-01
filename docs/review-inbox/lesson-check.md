@@ -55,6 +55,8 @@
      --file /tmp/lesson-check-123.md
    ```
 
+   足したら、本文の一時ファイルは消す。
+
 ## 答えを受けたとき(定期タスクのセッション)
 
 [runbook-details.md](runbook-details.md) の §3 で答えを記録したあとに、次を行う。台帳の形は `.claude/skills/rule-feedback/SKILL.md` §6・§7 に従う。
@@ -66,3 +68,10 @@
 - 記録したら、番号と一般化した文を 2〜3 行で返し、[runbook-details.md](runbook-details.md) §5 で取り込む。
 
 `source_comment` に候補のキーを入れるので、記録したコメントは `candidates` に二度と出ない。
+
+## 答えたのに台帳にないもの(戻し方)
+
+`answer` のあと、台帳に書く前にセッションが切れると、依頼は `answered` のまま二度と出ず、`add` も同じコメントの依頼を拒む(`withdraw` も `answered` を拒む)。そのコメントは `candidates` に残り続ける。
+
+- 見つけ方: `inbox list --status answered --json` の `sourceComment` が、`node scripts/lessons.mjs candidates` にまだ出ているもの。`lesson-check` 以外の依頼で指摘が台帳に入っていないものは、台帳(`source_kind: review-inbox`)の `source` に、その依頼の番号がないもの。
+- 直し方: 設計側のセッションが `inbox show <id> --json` で答えを読み、この文書と runbook-details.md §4 のとおりに記入する。
