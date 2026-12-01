@@ -6,7 +6,7 @@
 ## 進行中
 
 - **工場(software factory)の実装** — 設計は [software-factory-design.md](software-factory-design.md) と [software-factory-elements.md](software-factory-elements.md)(2026-12-01 に大筋で了承。細部は進めながら調整)。実装は Claude Opus 5.5 の実装エージェントが worktree で行い、設計の相談と取り込みは設計側のセッションが行う。新しい挙動は、設定が「切」の状態で main に入れる(main は、ルールの PR のマージで本番に出るため)。利用者に見える画面と文言は、開発者のレビューを通してから出す。
-  - 第 1 弾: [2 ベンダーの審査の記録と照合](specs/2026-12-01-factory-dual-judgment.md)(完了レビューのみ)
+  - 第 1 弾: [2 ベンダーの審査の記録と照合](specs/2026-12-01-factory-dual-judgment.md) は完了し、main に入った(自動確定と「再審査に戻す」は、どちらも設定が「切」)。小粒の積み残し: 戻したあとの統計の数え漏れ、実装記録の API 一覧に `amend-spec` の記載漏れ、遮断を決めた層の表示と判定の一致を縛る総当たりのテスト。開発者が決めることは [decision-log.md](decision-log.md) G-42〜G-44
   - 第 1 弾: [ルールの区分の機械判定と、2 つずつのシミュレーション](specs/2026-12-01-factory-rule-classification.md)(完了レビューのみ)
 - **CX-02 job 27「2択クイズ」** — rule PR #41 の `diff-guard` / `quality` / `rule-tests` は成功したが、
   `simulation` が20分上限でcancelされた。原因は `SimulationApi` が二択クイズの200ms tickを

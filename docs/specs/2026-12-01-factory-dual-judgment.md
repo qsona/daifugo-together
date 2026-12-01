@@ -1,6 +1,6 @@
 # 工場: 2 ベンダーの審査の記録と照合
 
-- 日付: 2026-12-01 / 状態: 実装済み(完了レビュー待ち)
+- 日付: 2026-12-01 / 状態: 完了(完了レビュー PASS / APPROVED、2026-12-01。自動確定と「再審査に戻す」は、どちらも設定が「切」)
 - 関連: [software-factory-elements.md](../software-factory-elements.md) 要素 1・要素 2、[software-factory-design.md](../software-factory-design.md) §6.1、[2026-08-11-judge-extension-flow-design.md](2026-08-11-judge-extension-flow-design.md)、[decision-log.md](../decision-log.md) G-9
 - 依頼先: Claude Opus 5.5 の実装エージェント / レビュー: 完了レビューのみ
 
