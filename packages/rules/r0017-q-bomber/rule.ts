@@ -12,6 +12,7 @@ export const rule: RuleModule = {
     prefecture: '東京都',
     proposalId: '01KZ1F7X5MRKH0T7ENDPGS0W6E',
     contractVersion: 2,
+    engineFeatures: [],
     messages: {
       q_bomber_choice: 'Q-ボンバーで捨てるカードを選んでください',
     },
@@ -68,6 +69,11 @@ export const rule: RuleModule = {
           },
         ];
       });
+      // 手札が残っているのが 1 人だけなら、そのゲームはこの手で終わる。
+      // 同時の選択は 2 件以上の要求を必要とするので、要求を出さない。
+      if (choices.length < 2) {
+        return [];
+      }
       const [first, ...additionalChoices] = choices;
       return first
         ? [

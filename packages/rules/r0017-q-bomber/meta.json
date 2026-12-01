@@ -6,6 +6,7 @@
   "prefecture": "東京都",
   "proposalId": "01KZ1F7X5MRKH0T7ENDPGS0W6E",
   "contractVersion": 2,
+  "engineFeatures": [],
   "messages": {
     "q_bomber_choice": "Q-ボンバーで捨てるカードを選んでください"
   }
