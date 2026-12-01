@@ -546,20 +546,24 @@ export class PipelineJudgementService {
           return { status: 'conflict', error: `card_${card}` };
         }
       }
-      const detail = this.#injection.checkDetailForProposal(proposalId);
-      const reasonForUser =
-        INJECTION_REJECTION_WORDING[
-          injectionRejectionWordingKey(
-            check.finalVerdict,
-            detail?.checkId === check.id ? detail.layers : null,
-            detail
-              ? {
-                  verdict: detail.llmVerdict,
-                  evidenceVerified: detail.llmEvidenceVerified === true,
-                }
-              : null,
-          )
-        ];
+      // カードを出す遮断は、変更前と同じく詳細を読まずに旧文面を使う。
+      let reasonForUser: string = INJECTION_REJECTION_WORDING.safety;
+      if (check.finalVerdict === 'block_soft') {
+        const detail = this.#injection.checkDetailForProposal(proposalId);
+        reasonForUser =
+          INJECTION_REJECTION_WORDING[
+            injectionRejectionWordingKey(
+              check.finalVerdict,
+              detail?.checkId === check.id ? detail.layers : null,
+              detail
+                ? {
+                    verdict: detail.llmVerdict,
+                    evidenceVerified: detail.llmEvidenceVerified === true,
+                  }
+                : null,
+            )
+          ];
+      }
       const transitioned = this.#proposals.transitionProposal(
         proposalId,
         'screening',

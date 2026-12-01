@@ -73,6 +73,7 @@
   1. `check.finalVerdict` が `block_card` なら、層によらず `safety`(旧文面)。カードと文面がずれないようにするため。
   2. `block_soft` なら `detectionBlockingLayer`(`finalizeDetection` と同じ順で、遮断を決めた層を返す)で分ける。`layer0`(見えない文字・長すぎ)→ `retype`、`llm_injection_unverified` / `llm_suspicious` → `rephrase`、`layer2`(URL・コード・長い英数字)→ `format`。
   3. 複数に当たるときは決定表の順(L0 → L1 hard → L3 injection → L3 suspicious → L2)で最初の層。例: L3 が suspicious で URL もある → `rephrase`。見えない文字と URL → `retype`。
+- `block_card` の確定は変更前と同じ経路にした(`checkDetailForProposal` を読まず、旧文面をそのまま使う)。詳細を読むのは `block_soft` のときだけ。
 - `reasonCode`(`inappropriate`)、`rejectCategory`、`rejectSubtype`(`C1`)、`reasonInternal`、カードの発行、通知、状態の遷移は変えていない。DB の変更はない。
 
 ### 置いた仮定
@@ -103,11 +104,16 @@
   3. `PORT=3107 PUBLIC_ORIGIN=http://localhost:3107 DATABASE_PATH=<db> node packages/server/dist/bin.js`
   4. ブラウザで `http://localhost:3107/` を開き、`localStorage.setItem('daifugo.userToken', '<token>')` を実行して `/proposals/mine` を開く。画面を 375×812 にする。
   - スクリーンショット(作業用の一時ディレクトリ。リポジトリには入れていない): `/private/tmp/claude-501/-Users-qsona-projects-daifugo-together/d9824cbf-1f8f-49fa-9c58-f34f4569a5ab/scratchpad/wording/` の `1-format-url.png` / `2-retype-layer0.png` / `3-rephrase-llm.png` / `4-card-safety-unchanged.png`。
-  - 結果: 4 つの文面とも枠(点線の囲み)の中で折り返し、横にはみ出さない(理由の要素の `scrollWidth` = `clientWidth` = 321px、ページの幅 375px)。`retype` / `rephrase` / 旧文面は 2 行、`format` は 3 行。
-  - 気づいた点: `format` は「提案に入れ / られません。」と語の途中で改行し、3 行目が「す。」の 1 文字だけになる。「入力し / 直して」も語の途中で改行する。崩れてはいないが、読みやすさのために `word-break: auto-phrase` などを検討する余地はある(画面の変更は本 PRD の範囲外なので触っていない)。
+  - 観測した値(画像が消えても残るよう文章で記録する): ビューポート 375×812(デバイスピクセル比 2)。ページの横幅 `scrollWidth` は 375px で、横スクロールは出ない。理由の欄(点線の枠)は幅 323px、内側 321px で、4 つとも `scrollWidth` = `clientWidth` = 321px(はみ出しなし)。高さは 2 行のもので 62.8px、3 行のもので 85.2px。
+  - 文面ごとの行数と改行位置(「/」が改行):
+    - URL・コード(`format`): 3 行。「URL・コード・長い英数字の列は、提案に入れ / られません。文章だけに直して再提案できま / す。」。語の途中での改行は「入れ / られません」「できま / す」の 2 か所で、3 行目は「す。」だけになる。
+    - 表現を変えて(`rephrase`): 2 行。「この提案は受け付けられませんでした。表現を / 変えて再提案できます。」。語の途中での改行は「表現を / 変えて」。
+    - 入力し直して(`retype`): 2 行。「この提案は受け付けられませんでした。入力し / 直して再提案できます。」。語の途中での改行は「入力し / 直して」。
+    - 旧文面(`safety`、変えない): 2 行。「安全上の理由により、この提案は受け付けられ / ませんでした。」。語の途中での改行は「受け付けられ / ませんでした」。
+  - 開発者が 2026-12-01 に画面を確認し、了承した。語の途中での改行は、アプリ全体の文章に共通する挙動なので、今回は直さない。
   - 気づいた点: マイ提案の画面は、理由を「見送りの理由: 」の前置きなしで点線の枠に出している(`MyProposalsScreen.tsx` が `ProposalStepper` に `reason` を渡していない)。§1 の「『見送りの理由: 〜』として文面が出る」とは見え方が違うが、文面の中身は同じ。
 
 ### 積み残し・提案
 
-- 長い文面の語の途中での改行(上記)。直すなら画面側の CSS の変更として別に扱う。
+- 長い文面の語の途中での改行は、アプリ全体の文章に共通する挙動なので、今回は直さない(開発者が 2026-12-01 に了承)。
 - すでに却下された提案は旧文面のまま(§4 のとおり)。
