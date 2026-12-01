@@ -28,6 +28,8 @@ export const LESSON_STATUSES = Object.freeze([
   'superseded',
   'withdrawn',
 ]);
+// 教訓を守らせる仕組み(別の PRD)ができるまで、台帳に置ける状態はこの 2 つだけ。
+export const ALLOWED_STATUSES_NOW = Object.freeze(['recorded', 'withdrawn']);
 export const LESSON_STAGES = Object.freeze([
   'judgment-line',
   'spec-interpretation',
@@ -77,13 +79,19 @@ const DATE = /^\d{4}-\d{2}-\d{2}$/;
 export function parseFrontmatter(text) {
   const normalized = text.replace(/\r\n/g, '\n');
   if (!normalized.startsWith('---\n')) return null;
-  const end = normalized.indexOf('\n---\n', 3);
+  // frontmatter だけのファイルは、末尾の改行がなく `\n---` で終わってもよい。
+  let end = normalized.indexOf('\n---\n', 3);
+  if (end < 0 && normalized.endsWith('\n---') && normalized.length > 7) {
+    end = normalized.length - 4;
+  }
   if (end < 0) return null;
   const fields = {};
   for (const line of normalized.slice(4, end).split('\n')) {
     if (line.trim() === '') continue;
     const match = /^([a-z_]+):(?: (.*))?$/.exec(line);
     if (!match) return null;
+    // 同じキーが 2 回あれば、どちらが正か決められないので形の誤りにする。
+    if (Object.hasOwn(fields, match[1])) return null;
     const value = (match[2] ?? '').trim();
     fields[match[1]] = value === '' ? null : value;
   }
@@ -149,8 +157,13 @@ export function validateLedger(ledger) {
       ids.set(f.id, file);
     }
     if (!f.date || !DATE.test(f.date)) fail(`invalid date: ${f.date}`);
-    if (!LESSON_STATUSES.includes(f.status))
+    if (!LESSON_STATUSES.includes(f.status)) {
       fail(`invalid status: ${f.status}`);
+    } else if (!ALLOWED_STATUSES_NOW.includes(f.status)) {
+      fail(
+        `status ${f.status} is not allowed until lessons are enforced (use recorded or withdrawn)`,
+      );
+    }
     if (!LESSON_STAGES.includes(f.stage)) fail(`invalid stage: ${f.stage}`);
     if (!ENFORCEMENT_METHODS.includes(f.enforcement)) {
       fail(`invalid enforcement: ${f.enforcement}`);
@@ -359,10 +372,16 @@ export function collectCandidates({
   return { candidates, stats };
 }
 
-/** 端末を操作する制御文字を落とす(改行とタブは残す)。 */
+/**
+ * 端末を操作する制御文字、表示の向きを変える双方向の制御文字、ゼロ幅文字を
+ * 落とす(改行とタブは残す)。
+ */
 export function stripControlCharacters(text) {
-  // eslint-disable-next-line no-control-regex
-  return text.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, '');
+  return text.replace(
+    // eslint-disable-next-line no-control-regex
+    /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g,
+    '',
+  );
 }
 
 function fenceFor(text) {
@@ -399,7 +418,11 @@ export function formatCandidatesText({ repository, candidates, stats }) {
       `- ブランチ: ${candidate.pull.branch}`,
       `- 対象のルール: ${candidate.rule ?? '(ブランチ名から求められない)'}`,
       `- コメント: ${candidate.url ?? '(URL なし)'}`,
-      `- 日時: ${candidate.createdAt ?? '(不明)'}`,
+      `- 日時: ${
+        candidate.createdAt
+          ? `${candidate.createdAt}(日本時間の日付 ${tokyoDate(new Date(candidate.createdAt))})`
+          : '(不明)'
+      }`,
     );
     if (candidate.path) {
       lines.push(
@@ -437,12 +460,35 @@ export function ghGet(path, { paginate = false } = {}) {
           );
           return;
         }
-        const parsed = JSON.parse(stdout);
-        // --slurp はページごとの配列を配列に包んで返す。
-        resolve(paginate ? parsed.flat() : parsed);
+        try {
+          resolve(parseGhOutput(stdout, { paginate, path }));
+        } catch (parseError) {
+          reject(parseError);
+        }
       },
     );
   });
+}
+
+/**
+ * gh の出力を JSON として読む。失敗したときのエラー文には、出力の断片を
+ * 入れない(コメントの本文が混じりうるため)。
+ */
+export function parseGhOutput(stdout, { paginate = false, path = '' } = {}) {
+  let parsed;
+  try {
+    parsed = JSON.parse(stdout);
+  } catch {
+    throw new Error(`gh api ${path} returned output that is not JSON`);
+  }
+  // --slurp はページごとの配列を配列に包んで返す。
+  if (paginate) {
+    if (!Array.isArray(parsed)) {
+      throw new Error(`gh api ${path} returned an unexpected shape`);
+    }
+    return parsed.flat();
+  }
+  return parsed;
 }
 
 export async function fetchCandidates({
@@ -553,6 +599,14 @@ export function formatLessonList(ledger, statuses = null) {
 // ---------------------------------------------------------------------------
 // CLI
 
+/** `--repo` は OWNER/NAME の形だけを受け付け、`.` と `..` だけの部分は拒む。 */
+export function isValidRepoArgument(repo) {
+  if (typeof repo !== 'string' || !/^[\w.-]+\/[\w.-]+$/.test(repo)) {
+    return false;
+  }
+  return repo.split('/').every((part) => part !== '.' && part !== '..');
+}
+
 function optionValue(args, name) {
   const index = args.indexOf(name);
   return index >= 0 ? args[index + 1] : undefined;
@@ -564,8 +618,8 @@ export async function main(argv = process.argv.slice(2), io = {}) {
   switch (command) {
     case 'candidates': {
       const repo = optionValue(args, '--repo');
-      if (repo !== undefined && !/^[\w.-]+\/[\w.-]+$/.test(repo)) {
-        throw new Error(`invalid --repo: ${repo}`);
+      if (repo !== undefined && !isValidRepoArgument(repo)) {
+        throw new Error('invalid --repo (expected OWNER/NAME)');
       }
       const result = await fetchCandidates({
         ...(io.get ? { get: io.get } : {}),
