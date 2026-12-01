@@ -911,21 +911,24 @@ describe('M-8: setext の見出しで「開発者の答え」を偽装させな�
   });
 });
 
-/** 手順書 §0 の許可の一覧(開発者が設定にそのまま足す文字列)。 */
-const ALLOW_RULES = [
-  'Bash(fnm exec --using=26 node /Users/qsona/projects/daifugo-together/scripts/review-inbox.mjs pending --claim --dir /Users/qsona/dev-state/daifugo-together/inbox/)',
-  'Bash(fnm exec --using=26 node /Users/qsona/projects/daifugo-together/scripts/review-inbox.mjs show --dir /Users/qsona/dev-state/daifugo-together/inbox/:*)',
-  'Bash(fnm exec --using=26 node /Users/qsona/projects/daifugo-together/scripts/review-inbox.mjs answer --dir /Users/qsona/dev-state/daifugo-together/inbox/:*)',
-  'Bash(node /Users/qsona/projects/daifugo-together/scripts/lessons.mjs new-id)',
-  'Bash(node /Users/qsona/projects/daifugo-together/scripts/lessons.mjs candidates --json)',
-  'Bash(fnm exec --using=26 pnpm --dir /Users/qsona/projects/daifugo-together exec vitest run scripts/lessons.test.ts)',
-  'Bash(fnm exec --using=26 node /Users/qsona/projects/daifugo-together/scripts/lessons.mjs publish:*)',
-  'Write(//tmp/review-inbox-answers/*.txt)',
-  'Write(//Users/qsona/projects/daifugo-together/docs/lessons/L-*.md)',
-  'Write(//Users/qsona/projects/daifugo-together/docs/lessons/skipped/github-*.md)',
+const NODE =
+  'fnm exec --using=26 node /Users/qsona/projects/daifugo-together/scripts';
+const INBOX_DIR = '--dir /Users/qsona/dev-state/daifugo-together/inbox/';
+/** (a) 無人で動く部分。そのタスクの「常に許可」にするのは、これだけ。 */
+const UNATTENDED = [
+  `${NODE}/review-inbox.mjs pending --claim ${INBOX_DIR}`,
+  `${NODE}/review-inbox.mjs show ${INBOX_DIR} <id>`,
+];
+/** (b) 開発者がその場にいるときにだけ動く部分。「常に許可」にしない。 */
+const ATTENDED = [
+  `${NODE}/review-inbox.mjs answer ${INBOX_DIR} <id>`,
+  'node /Users/qsona/projects/daifugo-together/scripts/lessons.mjs new-id',
+  'node /Users/qsona/projects/daifugo-together/scripts/lessons.mjs candidates --json',
+  'fnm exec --using=26 pnpm --dir /Users/qsona/projects/daifugo-together exec vitest run scripts/lessons.test.ts',
+  `${NODE}/lessons.mjs publish --id <教訓の番号>`,
 ];
 
-describe('手順書(I-1・I-2・M-4・M-6・M-7・M-9・N-2)', () => {
+describe('手順書(I-1・I-2・M-4・M-6・M-7・M-9・N-2・A-2)', () => {
   const read = (path: string) =>
     readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
   const details = read('docs/review-inbox/runbook-details.md');
@@ -934,9 +937,35 @@ describe('手順書(I-1・I-2・M-4・M-6・M-7・M-9・N-2)', () => {
     read('.agents/skills/rule-feedback/SKILL.md'),
   ];
 
-  it('N-2: 許可の一覧を、設定に書く文字列の形で並べ、前方一致で通る範囲を書いている', () => {
-    for (const rule of ALLOW_RULES) expect(details).toContain(rule);
-    expect(details).toContain('前方一致で通るもの');
+  it('A-2: 許可を (a) 無人で動く部分と (b) 開発者がいるときだけの部分に分け、(a) だけを定期タスクの「常に許可」にすると書いている', () => {
+    const section = details.slice(
+      details.indexOf('### 許可の扱い'),
+      details.indexOf('## 1. 通知する'),
+    );
+    const partA = section.slice(
+      section.indexOf('**(a)'),
+      section.indexOf('**(b)'),
+    );
+    const partB = section.slice(section.indexOf('**(b)'));
+    for (const command of UNATTENDED) expect(partA).toContain(command);
+    for (const command of ATTENDED) {
+      expect(partB).toContain(command);
+      expect(partA).not.toContain(command);
+    }
+    expect(section).toContain('定期タスクごとの「常に許可」');
+    expect(section).toContain(
+      'この 2 つだけを、そのタスクの「常に許可」にする',
+    );
+    expect(partB).toContain('「常に許可」にしない');
+    expect(section).toContain('設定ファイルには足さない');
+    // 設定ファイルに足す JSON や、前方一致の規則の文字列は載せない。
+    expect(details).not.toContain('permissions.allow');
+    expect(details).not.toContain('Bash(');
+    expect(details).not.toContain('Write(');
+    // publish が取り込むのは新しいファイルだけだと書いている。
+    expect(partB).toContain(
+      'git がまだ追跡していない、新しい台帳のファイルだけ',
+    );
     // 末尾を何でもよい形で許すしかない、rm と git の直接の操作は使わない。
     expect(details).not.toMatch(/`rm /);
     expect(details).not.toContain('git -C');
@@ -1362,5 +1391,157 @@ describe('N-2: lessons.mjs publish(台帳の取り込み)', () => {
         io,
       ),
     ).rejects.toThrow(/must not be given twice/);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// A-1・A-2(再々レビュー)
+
+async function publishCli(
+  fixture: ReturnType<typeof gitFixture>,
+  args: string[],
+  run: (args: string[]) => string = fixture.runner,
+) {
+  let output = '';
+  let code = 0;
+  await lessonsMain(['publish', ...args], {
+    repoRoot: fixture.repo,
+    git: run,
+    stdout: (text: string) => {
+      output += text;
+    },
+    setExitCode: (value: number) => {
+      code = value;
+    },
+  });
+  return { output, code };
+}
+
+const committedFiles = (repo: string) =>
+  git(repo, 'show', '--name-only', '--format=', 'HEAD')
+    .split('\n')
+    .filter((line) => line !== '')
+    .sort();
+
+function writeSkipped(repo: string, commentId: number) {
+  const path = `docs/lessons/skipped/github-issue-comment-${commentId}.md`;
+  writeFileSync(
+    join(repo, path),
+    `---\nsource_comment: github:issue-comment:${commentId}\ndate: 2026-12-01\nreason: 質問への返事\n---\n`,
+  );
+  return path;
+}
+
+describe('A-1: publish の CLI は、渡したパスをすべて取り込む', () => {
+  it('--id なしの 1 件', async () => {
+    const fixture = gitFixture();
+    const skipped = writeSkipped(fixture.repo, 101);
+    const { output, code } = await publishCli(fixture, [skipped]);
+    expect(output).toMatch(/^PUBLISHED [0-9a-f]+\n$/);
+    expect(code).toBe(0);
+    expect(committedFiles(fixture.repo)).toEqual([skipped]);
+  });
+
+  it('--id なしの 2 件', async () => {
+    const fixture = gitFixture();
+    const first = writeSkipped(fixture.repo, 101);
+    const second = writeSkipped(fixture.repo, 102);
+    const { output } = await publishCli(fixture, [first, second]);
+    expect(output).toMatch(/^PUBLISHED /);
+    expect(committedFiles(fixture.repo)).toEqual([first, second].sort());
+  });
+
+  it('--id ありの 1 件(--id はパスの前でも後でもよい)', async () => {
+    const fixture = gitFixture();
+    const { output } = await publishCli(fixture, [
+      fixture.lesson,
+      '--id',
+      fixture.id,
+    ]);
+    expect(output).toMatch(/^PUBLISHED /);
+    expect(committedFiles(fixture.repo)).toEqual([fixture.lesson]);
+  });
+
+  it('--id ありの複数件(教訓 2 件と、教訓にしない記録 1 件)', async () => {
+    const fixture = gitFixture();
+    const secondId = 'L-20261201-def456';
+    const second = `docs/lessons/${secondId}.md`;
+    writeFileSync(join(fixture.repo, second), lessonText(secondId));
+    const skipped = writeSkipped(fixture.repo, 103);
+    const { output } = await publishCli(fixture, [
+      '--id',
+      fixture.id,
+      fixture.lesson,
+      second,
+      skipped,
+    ]);
+    expect(output).toMatch(/^PUBLISHED /);
+    expect(committedFiles(fixture.repo)).toEqual(
+      [fixture.lesson, second, skipped].sort(),
+    );
+    expect(git(fixture.repo, 'log', '-1', '--format=%s')).toBe(
+      `docs: record lesson ${fixture.id} from the review inbox`,
+    );
+  });
+
+  it('commit に入ったパスが渡したパスと一致しなければ、push せず、成功と出さない', async () => {
+    const fixture = gitFixture();
+    const calls: string[] = [];
+    const { output, code } = await publishCli(
+      fixture,
+      ['--id', fixture.id, fixture.lesson],
+      (args) => {
+        calls.push(args[0]!);
+        if (args[0] === 'show') return 'docs/lessons/other.md';
+        return fixture.runner(args);
+      },
+    );
+    expect(output).toMatch(
+      /^COMMITTED_NOT_PUSHED [0-9a-f]+ the commit does not contain exactly the given files; it was not pushed\n$/,
+    );
+    expect(code).toBe(1);
+    expect(calls).not.toContain('push');
+  });
+});
+
+describe('A-2: publish は、すでに git が追跡しているパスを拒む', () => {
+  it('取り込み済みの教訓を書き換えたり取り下げたりしても、取り込まない', async () => {
+    const fixture = gitFixture();
+    const first = await publishCli(fixture, [
+      '--id',
+      fixture.id,
+      fixture.lesson,
+    ]);
+    expect(first.output).toMatch(/^PUBLISHED /);
+    writeFileSync(
+      join(fixture.repo, fixture.lesson),
+      lessonText(fixture.id)
+        .replace('status: recorded', 'status: withdrawn\nwithdrawn_reason: x')
+        .replace('一般化\n', '書き換えた一般化\n'),
+    );
+    const before = fixture.state();
+    const { output, code } = await publishCli(fixture, [
+      '--id',
+      fixture.id,
+      fixture.lesson,
+    ]);
+    expect(output).toBe(`STOPPED already tracked by git: ${fixture.lesson}\n`);
+    expect(code).toBe(1);
+    expect(fixture.state()).toEqual(before);
+    expect(git(fixture.repo, 'diff', '--name-only')).toContain(fixture.lesson);
+  });
+
+  it('新しいファイルと追跡済みのファイルを混ぜても、何も取り込まない', async () => {
+    const fixture = gitFixture();
+    const first = writeSkipped(fixture.repo, 201);
+    await publishCli(fixture, [first]);
+    const second = writeSkipped(fixture.repo, 202);
+    const head = git(fixture.repo, 'rev-parse', 'HEAD');
+    const { output } = await publishCli(fixture, [second, first]);
+    expect(output).toBe(`STOPPED already tracked by git: ${first}\n`);
+    expect(git(fixture.repo, 'rev-parse', 'HEAD')).toBe(head);
+    expect(git(fixture.repo, 'status', '--porcelain', '--', second)).toBe(
+      `?? ${second}`,
+    );
   });
 });

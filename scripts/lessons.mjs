@@ -706,7 +706,7 @@ function defaultGit(repoRoot) {
 /**
  * 台帳のファイルだけを main に commit して push する。条件を満たさなければ、
  * 何も変えずに理由を返す。返り値の `status` は
- * `published` / `stopped` / `push-rejected`。
+ * `published` / `stopped` / `push-rejected` / `commit-mismatch`(commit したが、渡したパスと一致しないので push しなかった)。
  */
 export function publishLessons({
   repoRoot = REPO_ROOT,
@@ -748,6 +748,17 @@ export function publishLessons({
   if (git(['rev-parse', '--abbrev-ref', 'HEAD']) !== 'main') {
     return stop('the checkout is not on main');
   }
+  // 新しいファイルの取り込みだけにする。すでに追跡しているファイル(既存の教訓の
+  // 書き換えや取り下げ)は、窓口からは取り込まない。
+  for (const file of files) {
+    let tracked = true;
+    try {
+      git(['ls-files', '--error-unmatch', '--', file]);
+    } catch {
+      tracked = false;
+    }
+    if (tracked) return stop(`already tracked by git: ${file}`);
+  }
   for (const marker of IN_PROGRESS_MARKERS) {
     const path = git(['rev-parse', '--git-path', marker]);
     if (existsSync(isAbsolute(path) ? path : join(repoRoot, path))) {
@@ -781,6 +792,20 @@ export function publishLessons({
     return stop('git commit failed; the staging was restored');
   }
   const sha = git(['rev-parse', '--short', 'HEAD']);
+  // 渡したパスの集合と、commit に入ったパスの集合が一致することを確かめる。
+  const committed = git(['show', '--name-only', '--format=', 'HEAD'])
+    .split('\n')
+    .filter((line) => line !== '')
+    .sort();
+  const expected = [...files].sort();
+  if (JSON.stringify(committed) !== JSON.stringify(expected)) {
+    return {
+      status: 'commit-mismatch',
+      sha,
+      reason:
+        'the commit does not contain exactly the given files; it was not pushed',
+    };
+  }
   try {
     git(['push', 'origin', 'main']);
   } catch {
@@ -795,7 +820,10 @@ export function publishLessons({
 
 export function formatPublishResult(result) {
   if (result.status === 'published') return `PUBLISHED ${result.sha}\n`;
-  if (result.status === 'push-rejected') {
+  if (
+    result.status === 'push-rejected' ||
+    result.status === 'commit-mismatch'
+  ) {
     return `COMMITTED_NOT_PUSHED ${result.sha} ${result.reason}\n`;
   }
   return `STOPPED ${result.reason}\n`;
@@ -857,9 +885,13 @@ export async function main(argv = process.argv.slice(2), io = {}) {
         throw new PublishError('--id must not be given twice');
       const index = args.indexOf('--id');
       const id = index >= 0 ? args[index + 1] : undefined;
-      const paths = args.filter(
-        (arg, position) => position !== index && position !== index + 1,
-      );
+      // `--id` がなければ、すべての引数がパスである(位置 -1 と 0 を除かない)。
+      const paths =
+        index < 0
+          ? [...args]
+          : args.filter(
+              (arg, position) => position !== index && position !== index + 1,
+            );
       if (index >= 0 && (id === undefined || id.startsWith('--'))) {
         throw new PublishError('--id needs a value');
       }

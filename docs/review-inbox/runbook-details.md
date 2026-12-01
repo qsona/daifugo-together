@@ -27,33 +27,42 @@
 - 記録する答えは、開発者がこのセッションで書いたことだけである。開発者の返事がないまま、推測で `answer` を呼ばない。
 - 置き場所の `README.md`(置き場所の説明)と、`.` で始まるファイル(道具の印とロック)は、依頼ではない。読まなくてよい。
 
-### 許可の一覧(開発者が設定に足す形)
+### 許可の扱い(定期タスクごとの「常に許可」)
 
-無人の実行が許可の確認で止まらないよう、開発者は次を Claude Code の設定の `permissions.allow` に足す。`:*` の付いたものは前方一致で、それ以外は完全一致である。ファイルの規則の `//` は、絶対パスを表す。
+許可は、プロジェクトやユーザーの設定ファイルには足さない。足すと、提案を扱うほかのセッションにも効いてしまうためである。使うのは、**定期タスクごとの「常に許可」**である。定期タスクを一度手で実行し、確認が出たら選ぶ。選んだ許可は、そのタスクの詳細の画面で見直せる。
 
-```json
-[
-  "Bash(fnm exec --using=26 node /Users/qsona/projects/daifugo-together/scripts/review-inbox.mjs pending --claim --dir /Users/qsona/dev-state/daifugo-together/inbox/)",
-  "Bash(fnm exec --using=26 node /Users/qsona/projects/daifugo-together/scripts/review-inbox.mjs show --dir /Users/qsona/dev-state/daifugo-together/inbox/:*)",
-  "Bash(fnm exec --using=26 node /Users/qsona/projects/daifugo-together/scripts/review-inbox.mjs answer --dir /Users/qsona/dev-state/daifugo-together/inbox/:*)",
-  "Bash(node /Users/qsona/projects/daifugo-together/scripts/lessons.mjs new-id)",
-  "Bash(node /Users/qsona/projects/daifugo-together/scripts/lessons.mjs candidates --json)",
-  "Bash(fnm exec --using=26 pnpm --dir /Users/qsona/projects/daifugo-together exec vitest run scripts/lessons.test.ts)",
-  "Bash(fnm exec --using=26 node /Users/qsona/projects/daifugo-together/scripts/lessons.mjs publish:*)",
-  "Write(//tmp/review-inbox-answers/*.txt)",
-  "Write(//Users/qsona/projects/daifugo-together/docs/lessons/L-*.md)",
-  "Write(//Users/qsona/projects/daifugo-together/docs/lessons/skipped/github-*.md)"
-]
-```
+**(a) 無人で動く部分。この 2 つだけを、そのタスクの「常に許可」にする。**
 
-前方一致で通るもの:
+- `fnm exec --using=26 node /Users/qsona/projects/daifugo-together/scripts/review-inbox.mjs pending --claim --dir /Users/qsona/dev-state/daifugo-together/inbox/`
+  - 未処理を返し、返した依頼に「見せた」の記録と、知らせた印を付ける。依頼の中身と答えは変えない。
+- `fnm exec --using=26 node /Users/qsona/projects/daifugo-together/scripts/review-inbox.mjs show --dir /Users/qsona/dev-state/daifugo-together/inbox/ <id>`
+  - 1 件を読むだけで、何も書かない。
+  - 前方一致で許すと、置き場所のあとに続く引数は何でも通る。それでも道具が次を拒むので、読めるのは置き場所の中の依頼だけである。
+    - `--dir` の重複
+    - 知らないオプション
+    - `.`・`..`・空の部分を含む置き場所
+    - `R-YYYYMMDD-xxxxxx` の形でない番号
 
-- `pending --claim …`、`new-id`、`candidates --json`、`vitest run …` は完全一致で、ほかの形は通らない。
-- `show --dir …/inbox/:*`: 置き場所の中の依頼を読むことだけ。道具は、`--dir` を 2 回渡すこと、`.`・`..`・空の部分を含む置き場所、知らないオプション、`R-YYYYMMDD-xxxxxx` の形でない番号を拒む。読むだけで、何も書かない。
-- `answer --dir …/inbox/:*`: 置き場所の中の、まだ答えていない依頼に答えを書くことだけ。上の検査に加えて、`--choice` はその依頼の選択肢だけ、`--text-file` は `/tmp/review-inbox-answers/` の直下の、シンボリックリンクでもハードリンクでもない通常のファイルだけを受け付け、記録できたら、そのファイルを消す。
-- `lessons.mjs publish:*`: 台帳のファイルを `main` に取り込むことだけ。道具は、パスが `docs/lessons/L-*.md` か `docs/lessons/skipped/github-*.md` の通常のファイルであること、台帳の検査を通ること、`main` で途中の操作がなく、リモートとの差がないことを確かめ、git を決まった引数で呼ぶ。
-- `Write(…)`: 答えの一時ファイルと、台帳の新しいファイルの作成だけ(台帳の README やほかのファイルは通らない)。
-- 画像を開くこと(Read)は許可の一覧に入れていない。そのときは確認が出る。
+**(b) 開発者がその場にいるときにだけ動く部分。「常に許可」にしない。**
+
+確認が出たら、その都度、1 回だけの許可で応じる。確認に応じることが、本人が答えたことの確認になる。
+
+- `fnm exec --using=26 node /Users/qsona/projects/daifugo-together/scripts/review-inbox.mjs answer --dir /Users/qsona/dev-state/daifugo-together/inbox/ <id> --choice <選択肢> --text-file /tmp/review-inbox-answers/<id>.txt`
+  - まだ答えていない依頼に、答えを書く。
+- ファイル作成の道具での `/tmp/review-inbox-answers/<id>.txt` の作成
+  - 答えの一時ファイル。記録できたら、`answer` が消す。
+- `node /Users/qsona/projects/daifugo-together/scripts/lessons.mjs new-id`
+- `node /Users/qsona/projects/daifugo-together/scripts/lessons.mjs candidates --json`
+  - GitHub は読み取りだけ。
+- ファイル作成の道具での `docs/lessons/L-….md` と `docs/lessons/skipped/github-….md` の作成
+  - 道具の側では、作成と既存のファイルの書き換えを区別できない。
+  - 書き換えたファイルは、`publish` が取り込まない。
+- `fnm exec --using=26 pnpm --dir /Users/qsona/projects/daifugo-together exec vitest run scripts/lessons.test.ts`
+- `fnm exec --using=26 node /Users/qsona/projects/daifugo-together/scripts/lessons.mjs publish --id <教訓の番号> <記入したファイル>...`
+  - git がまだ追跡していない、新しい台帳のファイルだけを取り込む。
+  - すでに追跡しているファイル(既存の教訓の訂正や取り下げ)を渡すと、何も変えずに止まる。
+
+画像を開くこと(Read)も、確認が出たら、その都度応じる。
 
 ## 1. 通知する
 
@@ -103,11 +112,11 @@
    fnm exec --using=26 node /Users/qsona/projects/daifugo-together/scripts/lessons.mjs publish --id <教訓の番号> <記入したファイル>...
    ```
 
-   道具が、確かめてから記入したファイルだけを commit して push する。git の操作は、道具に任せる(pull、rebase、reset、stash、`--force`、`--no-verify` は使わない)。
+   道具が、確かめてから記入したファイルだけを commit して push する。取り込めるのは、git がまだ追跡していない新しいファイルだけである。git の操作は、道具に任せる(pull、rebase、reset、stash、`--force`、`--no-verify` は使わない)。
 3. 出力の 1 行を、そのまま開発者に伝える。
    - `PUBLISHED <sha>`: 取り込めた。
-   - `STOPPED <理由>`: 何も変えていない(`main` でない、途中の操作がある、リモートより遅れている、push していない commit がある、台帳の検査に通らない、など)。記入したファイルのパスを開発者に伝えて終わる。
-   - `COMMITTED_NOT_PUSHED <sha> <理由>`: commit は残したが、push が拒まれた。そのまま開発者に伝えて終わる。
+   - `STOPPED <理由>`: 何も変えていない(`main` でない、途中の操作がある、リモートより遅れている、push していない commit がある、台帳の検査に通らない、すでに追跡しているファイルを渡した、など)。記入したファイルのパスを開発者に伝えて終わる。
+   - `COMMITTED_NOT_PUSHED <sha> <理由>`: commit は残したが、push していない(push が拒まれた、または commit に入ったファイルが渡したファイルと一致しなかった)。そのまま開発者に伝えて終わる。
 
 ## 6. 終わる
 
