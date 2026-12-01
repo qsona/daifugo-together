@@ -70,7 +70,7 @@
 |---|---|
 | `docs/lessons/README.md` | 台帳の読み方と、1 件の形(frontmatter の項目、値の一覧、4 つの節)。形の正はここ |
 | `docs/lessons/L-YYYYMMDD-xxxxxx.md` | 教訓 1 件 = 1 ファイル。例として PR #34 の指摘 1 件(`L-20261201-0efa15`、状態は `recorded`)を、skill の手順どおりに記入した |
-| `docs/lessons/skipped/` | 「教訓にしない」と決めた PR のコメントの記録(1 件 1 ファイル、名前はコメントのキーから決まる)。いまは空 |
+| `docs/lessons/skipped/` | 「教訓にしない」と決めた PR のコメントの記録(1 件 1 ファイル、名前はコメントのキーから決まる)。まだない(空のディレクトリは git に入らないため)。最初の記録のときに作る。取り出しのスクリプトは、ないときは空として扱う |
 | `scripts/lessons.mjs` | CLI。`candidates [--json] [--repo OWNER/NAME]`(PR のコメントの取り出し)、`new-id`(番号)、`list [--status recorded,active]`(一覧) |
 | `scripts/lessons.test.ts` | 作者の確認、取り込み済みの判定、絞り込み、本文の扱い、台帳の形、リポジトリの台帳全件の検査、2 つの skill の一致(23 件) |
 | `.claude/skills/rule-feedback/SKILL.md` | Claude Code の `/rule-feedback` |
@@ -108,6 +108,8 @@
 ### 検証
 
 すべて Node v26.5.0(`fnm use 26`)で実行した。
+
+- **未確認: skill を、実際に `/rule-feedback`(Claude Code)と `$rule-feedback`(Codex)として呼んで動かす確認はしていない。** 置き場所と形式(frontmatter の `name` / `description`、Codex の `agents/openai.yaml`)を既存の skill(`feature-prd`、`implement-rule`)に合わせ、PR #34 の 1 件は skill の手順を読んでそのとおりに記入した。受け入れ条件 2 に関わるので、レビューか開発者が一度呼んで確かめてほしい。
 
 - `pnpm install --frozen-lockfile` のあと `pnpm verify`: 終了コード 0。format(`All matched files use Prettier code style!`)、lint(`AI boundary OK`)、design lint、typecheck、test(`Test Files 193 passed (193)` / `Tests 1541 passed (1541)`)、build がすべて通った。
 - `pnpm exec vitest run scripts/lessons.test.ts`: `Tests 23 passed (23)`。作業場所は `.claude/worktrees/` の下だが、テストは除外されずに走ることを確かめた。
