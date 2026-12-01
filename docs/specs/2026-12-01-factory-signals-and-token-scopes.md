@@ -88,7 +88,7 @@
 
 ## 8. 実装記録(実装担当が記入)
 
-- 着手時点のコミット:
+- 着手時点のコミット: d68dbb3574955a772dcc44b04834728baa605b1d(`d68dbb3 docs: add the factory PRD for signals, token scopes and auto-disable alerts`)
 
 ### 置いた仮定
 
