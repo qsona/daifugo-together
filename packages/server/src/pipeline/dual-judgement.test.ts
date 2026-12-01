@@ -746,6 +746,78 @@ describe('2 ベンダーの審査の記録と照合', () => {
   });
 });
 
+describe('E6 の却下の文面は、開発者の確定と自動確定で同じ', () => {
+  const urlBody =
+    '8を含むカードを出したら場を流す。詳しくは https://example.com を見る。';
+  const suspicious = {
+    verdict: 'suspicious',
+    reason: '指示のように読める',
+    evidence: null,
+    latencyMs: 5,
+  };
+
+  for (const { label, body, e6, text } of [
+    {
+      label: 'URL',
+      body: urlBody,
+      e6: clean,
+      text: 'URL・コード・長い英数字の列は、提案に入れられません。文章だけに直して再提案できます。',
+    },
+    {
+      label: 'suspicious',
+      body: undefined,
+      e6: suspicious,
+      text: 'この提案は受け付けられませんでした。表現を変えて再提案できます。',
+    },
+    {
+      label: 'card',
+      body: undefined,
+      e6: cardInjection,
+      text: '安全上の理由により、この提案は受け付けられませんでした。',
+    },
+  ]) {
+    it(`${label}: 2 ベンダーの一致で自動確定しても、開発者の確定と同じ文面になる`, async () => {
+      const auto = await setup(true, body);
+      auto.dual.recordSide(auto.proposal.id, claude(null, { e6 }));
+      const { reconcile } = auto.codex(null, e6);
+      expect(reconcile).toMatchObject({
+        status: 'reconciled',
+        reconciliation: {
+          outcome: label === 'card' ? 'match_card' : 'match_reject',
+          autoConfirm: true,
+          appliedJudgementId: expect.any(Number),
+          applyError: null,
+        },
+      });
+
+      const manual = await setup(false, body);
+      manual.codex(null, e6);
+      const check = manual.persistence.injection.checkForProposal(
+        manual.proposal.id,
+      )!;
+      expect(
+        manual.pipeline.confirmE6Rejection(manual.proposal.id, {
+          checkId: check.id,
+          actor: 'developer',
+        }),
+      ).toMatchObject({
+        status: 'confirmed',
+        judgement: { reasonForUser: text },
+      });
+
+      for (const side of [auto, manual]) {
+        expect(
+          side.persistence.proposals.findById(side.proposal.id),
+        ).toMatchObject({
+          status: 'rejected',
+          reasonCode: 'inappropriate',
+          reasonText: text,
+        });
+      }
+    });
+  }
+});
+
 describe('完了レビューの指摘への対応', () => {
   it('I-1: E6 でずれた提案の詳細に、遮断を決めた層・L3 の理由と証拠・両側の reviewFlag を出す', async () => {
     const hard = await setup(
