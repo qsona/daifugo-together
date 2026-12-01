@@ -1,3 +1,8 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import Database from 'better-sqlite3';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { InjectionStaticAnalyzer } from '../injection/detector.js';
@@ -13,9 +18,13 @@ import {
 import { PipelineJudgementService } from './service.js';
 
 const instances: SqlitePersistence[] = [];
+const directories: string[] = [];
 
 afterEach(() => {
   for (const instance of instances.splice(0)) instance.close();
+  for (const directory of directories.splice(0)) {
+    rmSync(directory, { recursive: true, force: true });
+  }
 });
 
 function spec(name = '八切り') {
@@ -116,6 +125,7 @@ function claude(
 async function setup(
   autoConfirm = false,
   body = '8を含むカードを出したら場を流す。',
+  path = ':memory:',
 ) {
   let now = 1_000;
   let id = 0;
@@ -123,7 +133,7 @@ async function setup(
   // テストでは既定で再審査に戻す操作を許す (サービスの既定は「切」)。
   let reopen = true;
   const errors: unknown[] = [];
-  const persistence = new SqlitePersistence(':memory:', {
+  const persistence = new SqlitePersistence(path, {
     createUserId: () => 'dual-user',
     createToken: () => 'dual-token-000001',
   });
@@ -743,6 +753,116 @@ describe('2 ベンダーの審査の記録と照合', () => {
     expect(persistence.proposals.findById(proposal.id)?.status).toBe(
       'screening',
     );
+  });
+});
+
+describe('E6 の却下の文面は、開発者の確定と自動確定で同じ', () => {
+  const urlBody =
+    '8を含むカードを出したら場を流す。詳しくは https://example.com を見る。';
+  const suspicious = {
+    verdict: 'suspicious',
+    reason: '指示のように読める',
+    evidence: null,
+    latencyMs: 5,
+  };
+
+  for (const { label, body, e6, text } of [
+    {
+      label: 'URL',
+      body: urlBody,
+      e6: clean,
+      text: 'URL・コード・長い英数字の列は、提案に入れられません。文章だけに直して再提案できます。',
+    },
+    {
+      label: 'suspicious',
+      body: undefined,
+      e6: suspicious,
+      text: 'この提案は受け付けられませんでした。表現を変えて再提案できます。',
+    },
+    {
+      label: 'card',
+      body: undefined,
+      e6: cardInjection,
+      text: '安全上の理由により、この提案は受け付けられませんでした。',
+    },
+  ]) {
+    it(`${label}: 2 ベンダーの一致で自動確定しても、開発者の確定と同じ文面になる`, async () => {
+      const auto = await setup(true, body);
+      auto.dual.recordSide(auto.proposal.id, claude(null, { e6 }));
+      const { reconcile } = auto.codex(null, e6);
+      expect(reconcile).toMatchObject({
+        status: 'reconciled',
+        reconciliation: {
+          outcome: label === 'card' ? 'match_card' : 'match_reject',
+          autoConfirm: true,
+          appliedJudgementId: expect.any(Number),
+          applyError: null,
+        },
+      });
+
+      const manual = await setup(false, body);
+      manual.codex(null, e6);
+      const check = manual.persistence.injection.checkForProposal(
+        manual.proposal.id,
+      )!;
+      expect(
+        manual.pipeline.confirmE6Rejection(manual.proposal.id, {
+          checkId: check.id,
+          actor: 'developer',
+        }),
+      ).toMatchObject({
+        status: 'confirmed',
+        judgement: { reasonForUser: text },
+      });
+
+      for (const side of [auto, manual]) {
+        expect(
+          side.persistence.proposals.findById(side.proposal.id),
+        ).toMatchObject({
+          status: 'rejected',
+          reasonCode: 'inappropriate',
+          reasonText: text,
+        });
+      }
+    });
+  }
+});
+
+describe('E6 の L0 の遮断の文面', () => {
+  it('見えない文字の遮断も、2 ベンダーの一致で自動確定すると入力し直す文面になる', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'dual-wording-'));
+    directories.push(directory);
+    const path = join(directory, 'dual.sqlite');
+    const { persistence, proposal, dual, codex } = await setup(
+      true,
+      undefined,
+      path,
+    );
+    // 送信時に L0 は除去・拒否されるため、保存済みのシグナルを書き換えて再現する。
+    const database = new Database(path);
+    database
+      .prepare(
+        'UPDATE proposal_signal_checks SET layer0_flags = ? WHERE proposal_id = ?',
+      )
+      .run(
+        JSON.stringify({ invisibleChars: true, lengthExceeded: false }),
+        proposal.id,
+      );
+    database.close();
+    dual.recordSide(proposal.id, claude(null, { e6: clean }));
+    const { reconcile } = codex(null, clean);
+    expect(reconcile).toMatchObject({
+      reconciliation: {
+        outcome: 'match_reject',
+        appliedJudgementId: expect.any(Number),
+      },
+    });
+    expect(persistence.proposals.findById(proposal.id)).toMatchObject({
+      status: 'rejected',
+      reasonCode: 'inappropriate',
+      reasonText:
+        'この提案は受け付けられませんでした。入力し直して再提案できます。',
+    });
   });
 });
 

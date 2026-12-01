@@ -1,4 +1,8 @@
 import { matchPatterns } from '../injection/patterns.js';
+import {
+  INJECTION_REJECTION_WORDING,
+  injectionRejectionWordingKey,
+} from '../injection/rejection-wording.js';
 import type { InjectionRepository } from '../injection/repository.js';
 import type { ProposalRepository } from '../proposal/repository.js';
 import type { NotificationService } from '../notification/service.js';
@@ -542,8 +546,24 @@ export class PipelineJudgementService {
           return { status: 'conflict', error: `card_${card}` };
         }
       }
-      const reasonForUser =
-        '安全上の理由により、この提案は受け付けられませんでした。';
+      // カードを出す遮断は、変更前と同じく詳細を読まずに旧文面を使う。
+      let reasonForUser: string = INJECTION_REJECTION_WORDING.safety;
+      if (check.finalVerdict === 'block_soft') {
+        const detail = this.#injection.checkDetailForProposal(proposalId);
+        reasonForUser =
+          INJECTION_REJECTION_WORDING[
+            injectionRejectionWordingKey(
+              check.finalVerdict,
+              detail?.checkId === check.id ? detail.layers : null,
+              detail
+                ? {
+                    verdict: detail.llmVerdict,
+                    evidenceVerified: detail.llmEvidenceVerified === true,
+                  }
+                : null,
+            )
+          ];
+      }
       const transitioned = this.#proposals.transitionProposal(
         proposalId,
         'screening',

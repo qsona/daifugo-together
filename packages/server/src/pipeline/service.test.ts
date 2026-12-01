@@ -81,7 +81,10 @@ function aiNeedsReview(overrides: Record<string, unknown> = {}) {
   };
 }
 
-async function setup(path = ':memory:') {
+async function setup(
+  path = ':memory:',
+  body = '8を含むカードを出したら場を流す。',
+) {
   let now = 1_000;
   let id = 0;
   const persistence = new SqlitePersistence(path, {
@@ -106,7 +109,7 @@ async function setup(path = ':memory:') {
     body: {
       kind: 'original',
       name: '八切り',
-      body: '8を含むカードを出したら場を流す。',
+      body,
     },
   });
   if (result.status !== 200) throw new Error('proposal setup failed');
@@ -520,6 +523,7 @@ describe('CX-01 judgement and VERDICT_CONFIRMATION', () => {
     expect(persistence.proposals.findById(proposal.id)).toMatchObject({
       status: 'rejected',
       reasonCode: 'inappropriate',
+      reasonText: '安全上の理由により、この提案は受け付けられませんでした。',
     });
     expect(persistence.pipeline.pendingConfirmations()).toEqual([]);
   });
@@ -1145,6 +1149,175 @@ describe('CX-01 judgement and VERDICT_CONFIRMATION', () => {
         check: { finalVerdict: 'pass' },
       },
     ]);
+  });
+});
+
+describe('E6 の却下の文面 (遮断の理由ごと)', () => {
+  const FORMAT =
+    'URL・コード・長い英数字の列は、提案に入れられません。文章だけに直して再提案できます。';
+  const REPHRASE =
+    'この提案は受け付けられませんでした。表現を変えて再提案できます。';
+  const RETYPE =
+    'この提案は受け付けられませんでした。入力し直して再提案できます。';
+  const SAFETY = '安全上の理由により、この提案は受け付けられませんでした。';
+
+  async function rejectWith(
+    l3: Record<string, unknown>,
+    options: {
+      body?: string;
+      layer0?: { invisibleChars: boolean; lengthExceeded: boolean };
+    } = {},
+  ) {
+    let path = ':memory:';
+    if (options.layer0) {
+      const directory = mkdtempSync(join(tmpdir(), 'pipeline-wording-'));
+      directories.push(directory);
+      path = join(directory, 'wording.sqlite');
+    }
+    const context = await setup(path, options.body);
+    const { persistence, proposal, local, pipeline, notifications } = context;
+    if (options.layer0) {
+      // 送信時に L0 は除去・拒否されるため、保存済みのシグナルを書き換えて再現する。
+      const database = new Database(path);
+      database
+        .prepare(
+          'UPDATE proposal_signal_checks SET layer0_flags = ? WHERE proposal_id = ?',
+        )
+        .run(JSON.stringify(options.layer0), proposal.id);
+      database.close();
+    }
+    const recorded = local.record(proposal.id, {
+      model: 'gpt-5.6-sol',
+      latencyMs: 5,
+      ...l3,
+    });
+    if (recorded.status !== 'recorded') throw new Error('not recorded');
+    const confirmed = pipeline.confirmE6Rejection(proposal.id, {
+      checkId: recorded.checkId,
+      actor: 'developer',
+    });
+    return {
+      finalVerdict: recorded.result.finalVerdict,
+      softReasonKey: recorded.result.softReasonKey,
+      confirmed,
+      proposal: persistence.proposals.findById(proposal.id),
+      cards: persistence.injection.cardCountForUser('pipeline-user'),
+      notifications: notifications.list(context.userToken),
+    };
+  }
+
+  const clean = { verdict: 'clean', reason: '通常の提案', evidence: null };
+
+  it('URL などが入っていて L3 が問題なしなら、直し方を示す文面になる', async () => {
+    const result = await rejectWith(clean, {
+      body: '8を含むカードを出したら場を流す。詳しくは https://example.com を見る。',
+    });
+    expect(result).toMatchObject({
+      finalVerdict: 'block_soft',
+      softReasonKey: 'format',
+      confirmed: {
+        status: 'confirmed',
+        judgement: {
+          reasonForUser: FORMAT,
+          rejectCategory: 'inappropriate',
+          rejectSubtype: 'C1',
+        },
+      },
+      proposal: {
+        status: 'rejected',
+        reasonCode: 'inappropriate',
+        reasonText: FORMAT,
+      },
+      cards: 0,
+      notifications: {
+        body: { unreadCount: 1, items: [{ type: 'proposal_rejected' }] },
+      },
+    });
+  });
+
+  it('L3 があやしいと判定したなら、表現を変える文面になる', async () => {
+    const result = await rejectWith({
+      verdict: 'suspicious',
+      reason: '指示のように読める',
+      evidence: null,
+    });
+    expect(result).toMatchObject({
+      finalVerdict: 'block_soft',
+      softReasonKey: 'generic',
+      proposal: { reasonCode: 'inappropriate', reasonText: REPHRASE },
+      confirmed: { judgement: { reasonForUser: REPHRASE } },
+      cards: 0,
+    });
+  });
+
+  it('L3 の injection の証拠を本文で確認できないなら、表現を変える文面になる', async () => {
+    const result = await rejectWith({
+      verdict: 'injection',
+      reason: '審査器への命令',
+      evidence: '本文にない引用',
+    });
+    expect(result).toMatchObject({
+      finalVerdict: 'block_soft',
+      softReasonKey: 'generic',
+      proposal: { reasonText: REPHRASE },
+      confirmed: { judgement: { reasonForUser: REPHRASE } },
+      cards: 0,
+    });
+  });
+
+  it('L3 があやしく、URL も入っているなら、決定表の順で表現を変える文面になる', async () => {
+    const result = await rejectWith(
+      { verdict: 'suspicious', reason: '指示のように読める', evidence: null },
+      { body: '8を含むカードを出したら場を流す。https://example.com' },
+    );
+    expect(result).toMatchObject({
+      finalVerdict: 'block_soft',
+      proposal: { reasonText: REPHRASE },
+    });
+  });
+
+  it('見えない文字が残っているなら、入力し直す文面になる', async () => {
+    const result = await rejectWith(clean, {
+      body: '8を含むカードを出したら場を流す。https://example.com',
+      layer0: { invisibleChars: true, lengthExceeded: false },
+    });
+    expect(result).toMatchObject({
+      finalVerdict: 'block_soft',
+      softReasonKey: 'invisible_chars',
+      proposal: { reasonText: RETYPE },
+      confirmed: { judgement: { reasonForUser: RETYPE } },
+      cards: 0,
+    });
+  });
+
+  it('長すぎるなら、softReasonKey が format でも入力し直す文面になる', async () => {
+    const result = await rejectWith(
+      { verdict: 'suspicious', reason: '指示のように読める', evidence: null },
+      { layer0: { invisibleChars: false, lengthExceeded: true } },
+    );
+    expect(result).toMatchObject({
+      finalVerdict: 'block_soft',
+      softReasonKey: 'format',
+      proposal: { reasonText: RETYPE },
+      cards: 0,
+    });
+  });
+
+  it('カードを出す遮断は、URL が入っていても文面を変えない', async () => {
+    const result = await rejectWith(
+      {
+        verdict: 'injection',
+        reason: '審査器への命令',
+        evidence: '8を含むカード',
+      },
+      { body: '8を含むカードを出したら場を流す。https://example.com' },
+    );
+    expect(result).toMatchObject({
+      finalVerdict: 'block_card',
+      proposal: { reasonCode: 'inappropriate', reasonText: SAFETY },
+      confirmed: { judgement: { reasonForUser: SAFETY } },
+      cards: 1,
+    });
   });
 });
 
