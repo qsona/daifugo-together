@@ -173,9 +173,13 @@ export function classifyRules(
           gamesPerSet: options.gamesPerSet,
           seeds: options.seeds,
         });
-        const basePairs = others
-          .filter((other) => pairStats[other])
-          .map((other) =>
+        // 時間の上限を超えたら、main の版の組み合わせは打ち切る(観測が減ると
+        // 語彙の差が出やすくなり、意味の変更、つまり承認が要る側に倒れる)。
+        const basePairs: SimulationStats[] = [];
+        for (const other of others) {
+          if (!pairStats[other]) continue;
+          if (overBudget()) break;
+          basePairs.push(
             simulateStats({
               modules: order
                 .filter((ruleId) => ruleId === target || ruleId === other)
@@ -187,6 +191,7 @@ export function classifyRules(
               seeds: options.seeds,
             }),
           );
+        }
         baseVocabulary = mergeVocabulary(
           staticVocabulary(base),
           observedVocabulary(target, [
