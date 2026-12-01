@@ -246,6 +246,39 @@ describe('CX-03 simulation runner', () => {
     });
   });
 
+  it('不変条件の違反にならずに無効になったルールを、指標に残す', () => {
+    // messages にない messageKey の選択の要求は却下され、ルールは無効になるが、
+    // 既存の simulationViolations には何も出ない。
+    const silent = module('r0001-silent', {
+      afterPlay(context, _play, input) {
+        const player = context.game.field.current?.by;
+        if (input || !player) return [];
+        return [
+          {
+            type: 'requestChoice',
+            player,
+            choiceId: 'pick',
+            from: { kind: 'hand', player },
+            cards: { kind: 'all' },
+            count: 1,
+            messageKey: 'missing',
+          },
+        ];
+      },
+    });
+    silent.meta = { ...silent.meta, contractVersion: 2 };
+    const [run] = runRuleSimulations({
+      modules: [silent],
+      newRuleId: 'r0001-silent',
+      games: 1,
+      seeds: 1,
+      configurations: ['new-only'],
+    });
+
+    expect(simulationViolations([run!])).toEqual([]);
+    expect(run!.metrics.disabledRuleIds).toEqual(['r0001-silent']);
+  });
+
   it('rule例外を握りつぶさずCI違反として報告する', () => {
     const runs = runRuleSimulations({
       modules: [

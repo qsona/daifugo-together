@@ -115,7 +115,8 @@ pnpm --filter @daifugo/sim start -- --mode invariants --rule r0017-q-bomber --co
     "total": 0,                  // conflict_events と同じ基準の組の数
     "crossRule": 0,              // そのうち 2 本以上が関わった組
     "groups": [ { "hook": "afterPlay", "keyKind": "turnOrder", "ruleIds": ["..."], "adoptedRuleId": "...", "crossRule": true, "count": 1, "resolutions": { "adopted": 1, "deduped": 1 } } ]
-  }
+  },
+  "disabledRuleIds": []          // 実行の途中でエンジンが無効にしたルール
 }
 ```
 
@@ -144,19 +145,19 @@ pnpm rules:classify -- --all --out classification-all.json
   "existing": true,                  // main にあるか。--base-ref なしは null
   "conditions": [                    // 当たった条件をすべて残す(区分は表の上を優先)
     { "category": "conflict", "kind": "invariant-violation", "detail": "...", "withRuleId": "r0009-miyako-ochi" }
-  ],                                 // kind: base-unavailable | vocabulary-changed | new-vocabulary | conflict-resolution | fire-rate-shift | game-length-shift | invariant-violation | timed-out
+  ],                                 // kind: base-unavailable | vocabulary-changed | new-vocabulary | conflict-resolution | fire-rate-shift | game-length-shift | invariant-violation | rule-disabled | timed-out
   "vocabulary": {                    // 使った語彙と、その出どころ(registered | observed | source)
     "hooks": { "afterPlay": ["registered"] },
     "effects": { "clearField": ["observed", "source"], "forceRank": ["observed", "source"] },
     "inputKinds": {}, "miniGames": {}, "engineFeatures": {}
   },
-  "single": { "completedGames": 21, "avgTurnsPerGame": 100.1, "fireRate": 1, "violations": [] },
+  "single": { "completedGames": 21, "avgTurnsPerGame": 100.1, "fireRate": 1, "violations": [], "disabledRuleIds": [] },
   "pairs": [                         // 有効な各ルールとの組み合わせの根拠
     { "withRuleId": "r0002-kaidan", "timedOut": false, "completedGames": 21,
       "avgTurnsPerGame": { "pair": 99.0, "rule": 100.1, "with": 105.2 },
       "fireRate": { "rule": { "pair": 1, "single": 1 }, "with": { "pair": 0, "single": 0 } },
       "conflicts": { "serverDefinition": 0, "crossRule": 0, "crossRuleResolutions": {}, "examples": [] },
-      "violations": [] }
+      "violations": [], "disabledRuleIds": [] }
   ],
   "timing": { "elapsedMs": 55000, "timedOut": false }   // 時刻に依存する値はここだけ
 }
@@ -177,6 +178,7 @@ pnpm rules:classify -- --all --out classification-all.json
 | `meta.engineFeatures` は宣言だが、エンジンが実際に読む登録情報なので、実際の使用として数える | エンジン機能は宣言で有効になり、ほかに使用を知る手段がない | なし |
 | 「意味の変更」は、対象の語彙 5 種(フック・効果・入力の種類・ミニゲーム・エンジン機能)を main の版と比べ、1 つでも増減があれば当たる。main の版も同じ seed の単独と、同じ相手との組み合わせで観測する。main にあるのに読み込めなければ意味の変更とする(安全側) | PRD の条件(フック・効果・エンジン機能)に、入力の種類とミニゲームを足した。どちらも効果の中身なので | 観測は乱数で揺れるが、コードの文字列も足しているので、コードを変えていない限り差は出にくい |
 | main の語彙は、対象以外の、読み込めた全ルール(PR の head にあるもの)から数える | 差分ガードにより、ルールの PR は自分のディレクトリしか変えられない。ほかのルールは main と同じ | 差分ガードが緩むと、head のほかのルールが main と違いうる |
+| 単独の実行の違反と、実行の途中でエンジンがルールを無効にしたこと(単独では無効にならず、組み合わせで初めて無効になったもの、または単独で無効になったもの)も、競合の条件に入れた(安全側) | PRD の表には「単独で壊れる」区分がない。無効になると、それ以降の観測が欠けて、競合や語彙を数え落とす | 外すと、r0006 が定型に戻り、r0017 の組み合わせの根拠が発動の割合だけになる |
 | 時間の上限は対象 1 本あたり 540 秒(PR の検査の 10 分から準備の時間を引いた)。上限を超えて回せなかった組み合わせは「時間切れ」として競合にする。1 回のシミュレーションの途中では止めない | 同期で回るので途中で打ち切れない。1 回は 1 秒前後。無限ループは既存の 1 セット 10,000 手の上限で止まる | 時間切れの判定だけは時計に依存する。決定性の比較からは除いた(時刻に依存する値は `timing` にだけ入れた) |
 | 発動の割合は、`ruleFired` イベントが出たゲームの数で数える(`SimReport.ruleFiredCounts` は使わない) | 1 セット 3 ゲームのとき、割る数(完走したゲームの数)が report にない。`gameEnded` と `ruleFired` から自前で数えた | なし |
 
@@ -192,10 +194,11 @@ pnpm rules:classify -- --all --out classification-all.json
 ### 検証
 
 - Node v26.5.0(fnm の 26.5.0。シェルの既定は v24 だったので PATH を切り替えた)、pnpm 11.17.0
-- `pnpm verify`: `packages/sim/dist` と `packages/rules/dist` を消してから実行し、exit 0(format / lint / design lint / typecheck / test / build)。テストは `Test Files 186 passed (186)` / `Tests 1457 passed (1457)`
+- `pnpm verify`: `packages/sim/dist` と `packages/rules/dist` を消してから実行し、exit 0(format / lint / design lint / typecheck / test / build)。テストは `Test Files 186 passed (186)` / `Tests 1459 passed (1459)`
 - 既存の指定: `--mode invariants --rule r0017-q-bomber --configuration new-only --games 20 --seeds 1` が exit 0。出力のキーは `mode, newRuleId, games, seeds, runs, violations`、`report` のキーも従来どおり(`runs[]` に `metrics` が増えただけ)
 - 意味の変更: r0001 の `rule.ts` に一時的に `reverseTurnOrder` を足してビルドし、`--rule r0001-eight-cut --base-ref HEAD` を回すと `semantic-change`(`effects: +[reverseTurnOrder] -[]`)になった。戻して同じ指定で回すと、`existing: true` で意味の変更には当たらなかった
-- テスト: `packages/sim/src/classify.test.ts`(区分の判定、語彙、決定性、時間切れ、集計)と `runner.test.ts`(pair、指標、選択の要求の観測)を足した
+- テスト: `packages/sim/src/classify.test.ts`(区分の判定、語彙、決定性、時間切れ、無効化、集計)と `runner.test.ts`(pair、指標、選択の要求の観測、無効化の観測)を足した
+- `--mode ai-smoke --rule r0001-eight-cut --with r0005-eleven-back --configuration pair --games 2 --seeds 1`: exit 0、違反 0、AI の着手 82
 
 #### 全ルールの区分(受け入れ条件 5)
 
@@ -205,40 +208,48 @@ main にあるルールは **29 本**だった(PRD の 28 本は書いた時点�
 |---|---|---|
 | 意味の変更 | 0 | 全ルールを新しいとみなしたので当たらない |
 | 新しい語彙 | 6 | r0018 ブラックマーケット(入力 `player`)、r0020 9-リバース(効果 `reverseTurnOrder`)、r0029 リアルボンバー(ミニゲーム `bomb_throw_15`、入力 `miniGameResult`)、r0031 2択クイズ(ミニゲーム `binary_quiz_race`、入力 `miniGameMultiResult`)、r0033 ギロチン時計(フック `afterPass`、入力 `integer`)、r0038 Q解き(効果 `clearSuitBinding`) |
-| 競合 | 6 | r0001、r0007、r0008、r0009、r0017、r0037 |
-| 定型 | 17 | 残り |
+| 競合 | 7 | r0001、r0006、r0007、r0008、r0009、r0017、r0037 |
+| 定型 | 16 | 残り |
 
 組み合わせ(向きによらず 1 回、406 組):
 
 | 条件 | 組の数 |
 |---|---|
 | 2 本が関わる競合の解決が 1 件以上 | **0** |
-| `conflict_events` と同じ基準で 1 件以上 | 1(r0001 × r0009。中身は r0009 の `forceRank` の `condition-unmet` で、1 本の中の解決) |
+| `conflict_events` と同じ基準で 1 件以上 | 1(r0001 × r0009。解決のイベントに関わるのは r0009 の `forceRank` の `condition-unmet` だけだが、r0009 の単独では出ず、r0001 と組んだときだけ出る) |
 | 発動の割合の差 > 0.3 | 5 |
 | ゲームの長さが単独の範囲から 10% 超 | 1 |
 | 不変条件の違反 | 1(r0001 × r0009。後述) |
+| 単独では無効にならないルールが、組み合わせの途中でエンジンに無効にされた | 5(すべて r0017 が無効になった。後述) |
 | 時間切れ | 0 |
 
-基準を変えたときの本数(`summary.alternatives`): `conflict_events` 基準でも同じ(新しい語彙 6 / 競合 6 / 定型 17)。発動の割合と長さを見ず、解決と違反だけで見ると、新しい語彙 6 / 競合 2 / 定型 21。
+単独の実行で違反が出たルール、単独で無効になったルールは 0 本。
 
-**「競合の解決が 1 件でも記録されたら」だけを当てはめると、競合になるのは 0 本**(2 本が関わる基準)。`conflict_events` 基準でも当たるのは r0001 と r0009 の 2 本で、どちらも 1 本の中の解決。いまの 29 本のどの 2 本も、21 ゲームの中で、同じ時点に同じキーの効果を出さなかった。
+基準を変えたときの本数(`summary.alternatives`): `conflict_events` 基準でも同じ(新しい語彙 6 / 競合 7 / 定型 16)。発動の割合と長さを見ず、解決・違反・無効化だけで見ると、新しい語彙 6 / 競合 6 / 定型 17。
 
-競合になった 6 本の根拠:
+**「競合の解決が 1 件でも記録されたら」だけを当てはめると、競合になるのは 0 本**(2 本が関わる基準)。`conflict_events` 基準でも当たるのは r0001 と r0009 の 2 本だけ。いまの 29 本のどの 2 本も、21 ゲームの中で、同じ時点に同じキーの効果を出さなかった。
+
+競合になった 7 本の根拠(新しい語彙が優先されたルールの組み合わせも含む):
 
 | 組み合わせ | 条件 | 内容 |
 |---|---|---|
 | r0001 8切り × r0009 都落ち | 不変条件の違反 | `invalid-effect: r0009-miyako-ochi:afterPlay:condition-unmet` が 2 件。8切りで上がった人が最低順位に固定され、都落ちの `when` つき `forceRank` が条件不成立になる。エンジンとしては仕様どおりの解決だが、既存の `invalidEffectProblems` は `detail.reason` のある `effectRejected` をすべて違反に数える(積み残しを参照) |
+| r0006 2ジョーカーオールマイティ × r0017 Q-ボンバー | 無効化 | r0017 が途中で無効になった |
 | r0007 スペ3返し × r0037 アーサー | 発動の割合 | r0007 が 0 → 0.429 |
-| r0008 しばり × r0017 Q-ボンバー | 発動の割合 | r0017 が 1 → 0.667 |
-| r0017 Q-ボンバー × r0020 9-リバース | 発動の割合 | r0017 が 1 → 0.286(r0020 は新しい語彙が優先) |
-| r0017 Q-ボンバー × r0033 ギロチン時計 | 発動の割合・長さ | r0017 が 1 → 0.667、平均手数 66(単独 75.6 / 81.7) |
+| r0008 しばり × r0017 Q-ボンバー | 無効化・発動の割合 | r0017 が途中で無効になり、1 → 0.667 |
+| r0017 Q-ボンバー × r0020 9-リバース | 無効化・発動の割合 | r0017 が途中で無効になり、1 → 0.286(r0020 は新しい語彙が優先) |
+| r0017 Q-ボンバー × r0033 ギロチン時計 | 無効化・発動の割合・長さ | r0017 が途中で無効になり、1 → 0.667、平均手数 66(単独 75.6 / 81.7)(r0033 は新しい語彙が優先) |
+| r0017 Q-ボンバー × r0037 アーサー | 無効化 | r0017 が途中で無効になった |
 | r0037 アーサー × r0038 Q解き | 発動の割合 | r0038 が 0.524 → 0.143 |
+
+r0017 の無効化の原因: 3 人が上がって 1 人だけ残った局面で Q を出すと、Q-ボンバーは残った 1 人に `requestChoice` を返す。この要求は、選択待ちに入る前の下見(`previewChoice`)の中で却下され、エンジンが `port.disableRule` でルールを無効にする。下見の結果のイベントは捨てられるので、遷移のイベントにも `executionIssues` にも残らず、既存の `simulationViolations` にも出ない。シミュレーションは 1 つの port をすべてのセットで使うので、それ以降の全セットで発動しなくなる。本番では port がセットごとなので、そのセットの残りで発動しなくなると思われる(未確認)。
 
 #### 所要時間(手元の Apple Silicon、Node 26.5.0)
 
-- `--all`(29 本の単独 + 406 組。キャッシュして 1 回ずつ回す): 1 回目 445.6 秒、2 回目 438.2 秒
-- PR 1 本ぶん(自分と他 28 本の単独 + 28 組)の実測の合計: 最大 62.5 秒、平均 57.0 秒、最小 49.5 秒(`timing.perTargetMs`)
-- `--base-ref` を付けると、main の版の単独と 28 組が加わる。r0001 で 78.5 秒(1 セット 1 ゲームの設定で測定)
+- `--all`(29 本の単独 + 406 組。キャッシュして 1 回ずつ回す): 最終版で 484.1 秒と 474.3 秒(無効化の検出を足す前の 2 回は 445.6 秒、438.2 秒)
+- PR 1 本ぶん(自分と他 28 本の単独 + 28 組)の実測の合計: 最大 66.6 秒、平均 59.8 秒、最小 52.1 秒(`timing.perTargetMs`)
+- `--rule <id> --base-ref main`(main の版の単独と 28 組も回す)の実測: r0017 76.5 秒、r0001 86.8 秒、r0029 91.7 秒。どれも `existing: true` で、意味の変更には当たらなかった
+- いずれも 10 分の枠に収まる。GitHub Actions のマシンでの時間は未確認
 - いずれも 10 分の枠に収まる。GitHub Actions のマシンでの時間は未確認
 
 #### しきい値の根拠
@@ -250,7 +261,7 @@ main にあるルールは **29 本**だった(PRD の 28 本は書いた時点�
 | 発動の割合の差 | 0 | 0.143 | 0.714(r0017) | 0.238(r0027) |
 | 平均手数の比の差 | 2.2% | 6.3% | 34.8%(r0017) | 8.5%(r0023) |
 
-外れ値の r0017 Q-ボンバーは、seed `noise:3` の 3 セット目以降、一度も発動しなかった(例外も効果の却下も出ていない。原因は未調査)。これを除いた最大を超える値として、発動の割合 0.3、長さ 10% を置いた。実測の 406 組での感度:
+外れ値の r0017 Q-ボンバーは、seed `noise:3` の 3 セット目以降、一度も発動しなかった。原因は上に書いた無効化で、seed の揺れではない(いまは無効化として別の条件で拾う)。これを除いた最大を超える値として、発動の割合 0.3、長さ 10% を置いた。実測の 406 組での感度:
 
 | 発動の割合の差 > | 0.1 | 0.15 | 0.2 | 0.25 | 0.3 | 0.35 | 0.4 |
 |---|---|---|---|---|---|---|---|
@@ -258,7 +269,9 @@ main にあるルールは **29 本**だった(PRD の 28 本は書いた時点�
 
 | 単独の範囲から外れた割合 > | 0 | 2% | 5% | 10% | 15% |
 |---|---|---|---|---|---|
-| 当たる組の数 | 100 | 36 | 10 | 1 | 0 |
+| 当たる組の数 | 100 | 35 | 7 | 1 | 0 |
+
+(どちらの表も最終版の `--all` の結果。長さは区分の関数と同じ式で、`組の平均手数 < 単独の小さいほう × (1 − x)` または `> 大きいほう × (1 + x)` に当たる組を数えた)
 
 #### SPEC と実際の使用(未決事項 7-1)
 
@@ -266,19 +279,21 @@ main にあるルールは **29 本**だった(PRD の 28 本は書いた時点�
 
 - SPEC にあるが登録していないフック: r0003 の `onGameStart`、r0008 の `afterFieldClear`
 - SPEC にない効果を出している: r0005 と r0008 の `announce`、r0026 の `requestChoice`
-- SPEC にあるが 21 ゲームで観測されず、コードの文字列でも拾えない効果: r0008 の `setMemory`
+- SPEC にあるが 21 ゲームで観測されず、コードの文字列でも拾えない効果: r0008 の `setMemory`。`rule.ts` を確かめると `setMemory` を使っておらず(縛りは履歴から求めている)、SPEC が古い。文字列の拾い漏れではない
 
 未決事項 7-2(効果をルールごとに数えられるか)は、数えるための観測を足した(上記)。7-3(現れなかった入力の種類とミニゲーム)は、登録の情報からは拾えない(フックの登録とエンジン機能の宣言しかない)ので、コードの文字列で補った。
 
 #### 決定性(受け入れ条件 3)
 
-`--all` を 2 回、別々のプロセスで回し、`timing` を除いた JSON を比べた。SHA-256 がどちらも `4ae0f9b1ef7c2c476a1a1151d05b076bb7b70626b554b2574fc3e05325146042` で、バイト単位で一致した(`cmp` で差なし)。区分の関数はモデルも時計も使わない。時計に依存するのは、時間切れ(上限を超えたとき)だけ。
+`--all` を 2 回、別々のプロセスで回し、`timing` を除いた JSON を比べた。最終版で 2 回(484.1 秒、474.3 秒)回し、SHA-256 がどちらも `b0221a61e7013d9f9997598eba4783111850c151740875a96abf77e49bd23c67` で、バイト単位で一致した(`cmp` で差なし)。無効化の検出を足す前の版でも、2 回の結果が一致していた。
+
+また、`--rule r0017-q-bomber --base-ref main` の出力から `settings`・`timing`・`existing` を除いたものは、`--all` の r0017 の結果と一致した(キャッシュを使う `--all` と、PR 1 本の経路が同じ根拠を出す)。区分の関数はモデルも時計も使わない。時計に依存するのは、時間切れ(上限を超えたとき)だけ。
 
 ### 積み残し・提案
 
 - **既存の不変条件 `invalid-effect` の誤検出の疑い。** `simulate.ts` の `invalidEffectProblems` は、`forceRank` の `when` が成り立たなかったとき(`condition-unmet`)も違反に数える。r0001 × r0009 で出た。エンジンの挙動は変えていない。release の全ルールのシミュレーションでも、同じ並びが起きれば落ちうる。判断をお願いしたい
-- **競合の解決は、いまの 29 本ではほぼ起きない。** 「解決が 1 件でも」だけを基準にすると、G2 で競合として承認に回るルールは 0 本になる。発動の割合と長さの変化を入れると 6 本(うち 2 本は上の誤検出の疑いによる)。基準を決める材料として、`--all` の `summary.alternatives` を見てほしい
-- **r0017 Q-ボンバーが、あるセットから発動しなくなる。** 例外や却下は出ていない。原因は未調査。このため r0017 の組み合わせは発動の割合の条件に当たりやすい
-- **不正な `requestChoice` はイベントを出さずに消える。** `messages` にない `messageKey` などの選択の要求は、却下のイベントも出ない(テストを書いていて気づいた)。このとき語彙は観測されず、コードの文字列でしか拾えない
+- **競合の解決は、いまの 29 本ではほぼ起きない。** 「解決が 1 件でも」だけを基準にすると、G2 で競合として承認に回るルールは 0 本になる。発動の割合・長さ・無効化を入れると 7 本(うち 2 本は上の誤検出の疑い、4 本は r0017 の無効化が関わる)。基準を決める材料として、`--all` の `summary.alternatives` を見てほしい
+- **選択の要求の下見で却下されると、ルールが黙って無効になる(エンジンの挙動。変えていない)。** r0017 Q-ボンバーで実際に起きている(原因は上記)。イベントも `executionIssues` も残らないので、既存の CI のシミュレーションと本番のインシデント記録(`onRuleIncident`)のどちらにも出ないと思われる(本番側は未確認)。区分のスクリプトは `port.disabledRuleIds()` を読んで「無効化」として拾う。既存の `simulationViolations` に足すと、いま通るルールの PR が落ちうる(PRD §2 に反する)ので、足していない。判断をお願いしたい
+- r0017 の要求そのもの(1 人しか残っていないときに選択を求める)はルールの不具合とも言える。ルールの修正は、この PRD の範囲外なので手を付けていない
 - 区分の結果をマージに使うこと、`rule-pr.yml` への組み込みはスコープ外なので手を付けていない。組み込むときは、ルールの PR の検査と同じ秘密なしのジョブで `pnpm rules:classify -- --rule <dir> --base-ref origin/main --out ...` を回せばよい(`actions/checkout` は `fetch-depth: 0` か、main の取得が要る)
 - [変更不可] への提案: 受け入れ条件 5 の「28 本」は、いまは 29 本。また、競合の基準が「解決が 1 件でも」だけだと、上のとおり実質的に効かない。発動の割合と長さの条件を基準に含めるかを決めてほしい

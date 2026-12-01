@@ -57,6 +57,7 @@ function stats(
       examples: [],
     },
     violations: [],
+    disabledRuleIds: [],
     metrics: [],
     ...overrides,
   };
@@ -272,6 +273,44 @@ describe('区分の判定', () => {
       withRuleId: 'r0003-slow',
       timedOut: true,
     });
+  });
+
+  it('単独の違反と、組み合わせで初めて無効になったルールは競合', () => {
+    const single = classifyRule(
+      input({
+        single: stats(['r0002-new'], {
+          violations: ['new-only/seed-0: card-conservation: action=3'],
+          disabledRuleIds: ['r0002-new'],
+        }),
+        pairs: {
+          'r0001-old': stats(['r0001-old', 'r0002-new'], {
+            disabledRuleIds: ['r0002-new'],
+          }),
+        },
+      }),
+    );
+    expect(single.category).toBe('conflict');
+    // 単独でも無効になっているので、組み合わせの無効は数えない。
+    expect(single.conditions.map((condition) => condition.kind)).toEqual([
+      'invariant-violation',
+      'rule-disabled',
+    ]);
+
+    const pair = classifyRule(
+      input({
+        pairs: {
+          'r0001-old': stats(['r0001-old', 'r0002-new'], {
+            disabledRuleIds: ['r0001-old'],
+          }),
+        },
+      }),
+    );
+    expect(pair.conditions).toEqual([
+      expect.objectContaining({
+        kind: 'rule-disabled',
+        withRuleId: 'r0001-old',
+      }),
+    ]);
   });
 
   it('main の版から語彙が変わった既存のルールは、ほかの区分より優先して意味の変更', () => {

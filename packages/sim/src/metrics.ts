@@ -62,6 +62,11 @@ export interface RunMetrics {
     crossRule: number;
     groups: ConflictSummary[];
   };
+  /**
+   * 実行の途中でエンジンが無効にしたルール(port.disabledRuleIds)。効果が
+   * 却下されたときに無効になり、例外と違ってイベントが残らないことがある。
+   */
+  disabledRuleIds: string[];
 }
 
 /** 選択の要求から、ルールが受け取る RuleInput の kind を求める。 */
@@ -250,7 +255,10 @@ export function createMetricsCollector(ruleIds: readonly string[]) {
     }
   }
 
-  function finish(report: SimReport): RunMetrics {
+  function finish(
+    report: SimReport,
+    disabledRuleIds: readonly string[] = [],
+  ): RunMetrics {
     const groups = [...conflicts]
       .sort(([leftKey, left], [rightKey, right]) =>
         right.count !== left.count
@@ -290,6 +298,7 @@ export function createMetricsCollector(ruleIds: readonly string[]) {
           .reduce((sum, group) => sum + group.count, 0),
         groups,
       },
+      disabledRuleIds: [...disabledRuleIds].sort(),
     };
   }
 

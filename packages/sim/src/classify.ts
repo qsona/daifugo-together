@@ -242,6 +242,8 @@ export interface SimulationStats {
     }[];
   };
   violations: string[];
+  /** 実行の途中でエンジンが無効にしたルール(seed をまたいだ和)。 */
+  disabledRuleIds: string[];
   metrics: RunMetrics[];
 }
 
@@ -347,6 +349,9 @@ export function simulateStats(options: {
         .map(([, example]) => example),
     },
     violations,
+    disabledRuleIds: [
+      ...new Set(metrics.flatMap((run) => run.disabledRuleIds)),
+    ].sort(),
     metrics,
   };
 }
@@ -362,6 +367,7 @@ export interface ClassificationCondition {
     | 'fire-rate-shift'
     | 'game-length-shift'
     | 'invariant-violation'
+    | 'rule-disabled'
     | 'timed-out';
   detail: string;
   withRuleId?: string;
@@ -378,6 +384,7 @@ export interface PairEvidence {
   };
   conflicts?: SimulationStats['conflicts'];
   violations?: string[];
+  disabledRuleIds?: string[];
 }
 
 export interface RuleClassification {
@@ -393,6 +400,7 @@ export interface RuleClassification {
     avgTurnsPerGame: number;
     fireRate: number;
     violations: string[];
+    disabledRuleIds: string[];
   };
   pairs: PairEvidence[];
 }
@@ -472,6 +480,22 @@ export function classifyRule(input: ClassifyInput): RuleClassification {
     }
   }
 
+  // 単独で壊れるルールは、組み合わせより前に人が見るべきなので、安全側で競合に入れる。
+  if (input.single.violations.length > 0) {
+    conditions.push({
+      category: 'conflict',
+      kind: 'invariant-violation',
+      detail: `単独: ${input.single.violations.slice(0, 3).join(' / ')}`,
+    });
+  }
+  if (input.single.disabledRuleIds.includes(input.ruleId)) {
+    conditions.push({
+      category: 'conflict',
+      kind: 'rule-disabled',
+      detail: '単独の実行の途中で、エンジンがこのルールを無効にした',
+    });
+  }
+
   const pairs: PairEvidence[] = [];
   for (const withRuleId of Object.keys(input.pairs).sort()) {
     const pair = input.pairs[withRuleId];
@@ -507,8 +531,21 @@ export function classifyRule(input: ClassifyInput): RuleClassification {
       },
       conflicts: pair.conflicts,
       violations: pair.violations,
+      disabledRuleIds: pair.disabledRuleIds,
     };
     pairs.push(evidence);
+    // 単独では無効にならなかったのに、組み合わせで無効になったルール。
+    for (const ruleId of pair.disabledRuleIds) {
+      const alone =
+        ruleId === input.ruleId ? input.single : input.singles[withRuleId];
+      if (alone?.disabledRuleIds.includes(ruleId)) continue;
+      conditions.push({
+        category: 'conflict',
+        kind: 'rule-disabled',
+        detail: `組み合わせの実行の途中で、エンジンが ${ruleId} を無効にした`,
+        withRuleId,
+      });
+    }
     if (pair.violations.length > 0) {
       conditions.push({
         category: 'conflict',
@@ -582,6 +619,7 @@ export function classifyRule(input: ClassifyInput): RuleClassification {
       avgTurnsPerGame: round(input.single.avgTurnsPerGame),
       fireRate: round(input.single.fireRates[input.ruleId] ?? 0),
       violations: input.single.violations,
+      disabledRuleIds: input.single.disabledRuleIds,
     },
     pairs,
   };

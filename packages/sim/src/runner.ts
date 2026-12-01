@@ -106,17 +106,22 @@ export function simulateModules(options: {
   const collector = createMetricsCollector(
     options.modules.map((module) => module.meta.ruleId),
   );
+  const port = createInProcessRuleChainPort(options.modules, {
+    onIssue: (issue) => executionIssues.push(issue),
+  });
   const report = simulate({
     games: options.games,
     gamesPerSet: options.gamesPerSet ?? 1,
     seed: options.seed,
     ruleChain: ruleChainEntries(options.modules),
-    port: createInProcessRuleChainPort(options.modules, {
-      onIssue: (issue) => executionIssues.push(issue),
-    }),
+    port,
     observe: collector.observe,
   });
-  return { report, executionIssues, metrics: collector.finish(report) };
+  return {
+    report,
+    executionIssues,
+    metrics: collector.finish(report, port.disabledRuleIds?.() ?? []),
+  };
 }
 
 export function ruleChainEntries(
@@ -589,7 +594,7 @@ export async function runAiRuleSimulations(options: {
           seed: String(seed),
           report,
           executionIssues,
-          metrics: collector.finish(report),
+          metrics: collector.finish(report, port.disabledRuleIds?.() ?? []),
           aiStats: {
             moves,
             meanPlayoutsPerMove: moves === 0 ? 0 : playouts / moves,
