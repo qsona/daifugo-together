@@ -19,6 +19,7 @@
     "ops:dashboard": "pnpm --filter @daifugo/server ops:dashboard",
     "release": "scripts/release.sh",
     "rules:bump-changed": "pnpm --filter @daifugo/rules... build && node scripts/check-rule-version-bumps.mjs --write",
+    "rules:classify": "pnpm --filter @daifugo/sim classify",
     "rules:check-versions": "pnpm --filter @daifugo/rules... build && node scripts/check-rule-version-bumps.mjs",
     "start": "pnpm --filter @daifugo/server start",
     "sync:production-proposals": "pnpm --filter @daifugo/server build && node scripts/sync-production-proposals.mjs",

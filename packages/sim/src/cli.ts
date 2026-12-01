@@ -35,8 +35,10 @@ export function simulationConfigurations(
       return ['new-only'];
     case 'all':
       return ['all'];
+    case 'pair':
+      return ['pair'];
     default:
-      throw new Error('--configuration must be both, new-only, or all');
+      throw new Error('--configuration must be both, new-only, all, or pair');
   }
 }
 
@@ -59,9 +61,13 @@ async function main(): Promise<void> {
   const mode = simulationMode(argument('--mode'));
   const configurations = simulationConfigurations(argument('--configuration'));
   const newRuleId = argument('--rule');
-  if (configurations.includes('new-only') && !newRuleId) {
+  const withRuleId = argument('--with');
+  if (
+    (configurations.includes('new-only') && !newRuleId) ||
+    (configurations.includes('pair') && (!newRuleId || !withRuleId))
+  ) {
     throw new Error(
-      'usage: sim [--mode invariants|ai-smoke] [--rule r0001-slug] [--configuration both|new-only|all] [--games 200] [--seeds 5] [--rules-root packages/rules]; --rule is required for new-only',
+      'usage: sim [--mode invariants|ai-smoke] [--rule r0001-slug] [--configuration both|new-only|all|pair] [--with r0002-slug] [--games 200] [--seeds 5] [--rules-root packages/rules]; --rule is required for new-only and pair, --with is required for pair',
     );
   }
   const rulesRoot = resolve(argument('--rules-root') ?? defaultRulesRoot());
@@ -73,6 +79,7 @@ async function main(): Promise<void> {
   });
   const commonOptions = {
     ...(newRuleId === undefined ? {} : { newRuleId }),
+    ...(withRuleId === undefined ? {} : { withRuleId }),
     games,
     seeds,
     configurations,
@@ -86,7 +93,7 @@ async function main(): Promise<void> {
       : await runAiRuleSimulations({ bundles, ...commonOptions });
   const violations = simulationViolations(runs);
   process.stdout.write(
-    `${JSON.stringify({ mode, ...(newRuleId ? { newRuleId } : {}), games, seeds, runs, violations })}\n`,
+    `${JSON.stringify({ mode, ...(newRuleId ? { newRuleId } : {}), ...(withRuleId ? { withRuleId } : {}), games, seeds, runs, violations })}\n`,
   );
   if (violations.length > 0) process.exitCode = 1;
 }

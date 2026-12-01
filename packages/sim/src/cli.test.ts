@@ -18,8 +18,9 @@ describe('simulation CLI', () => {
     expect(simulationConfigurations(undefined)).toEqual(['new-only', 'all']);
     expect(simulationConfigurations('new-only')).toEqual(['new-only']);
     expect(simulationConfigurations('all')).toEqual(['all']);
+    expect(simulationConfigurations('pair')).toEqual(['pair']);
     expect(() => simulationConfigurations('unknown')).toThrow(
-      '--configuration must be both, new-only, or all',
+      '--configuration must be both, new-only, all, or pair',
     );
   });
 
