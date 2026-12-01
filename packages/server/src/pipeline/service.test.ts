@@ -373,6 +373,19 @@ describe('CX-01 judgement and VERDICT_CONFIRMATION', () => {
       testPoints: [...spec().testPoints, '改訂後の境界条件'],
     };
 
+    // 自動確定と見分けがつかない actor (factory:) は、SPEC の改訂でも受けない (N-2)。
+    for (const actor of ['factory:dual-judgement', ' Factory:me']) {
+      expect(
+        pipeline.amendSpec(proposal.id, {
+          jobId: approved.jobId,
+          judgementId: approved.judgement.id,
+          actor,
+          spec: amendedSpec,
+          scaffoldMeta: scaffoldMeta(),
+        }),
+      ).toEqual({ status: 'invalid', error: 'invalid_spec_amendment' });
+    }
+
     const amended = pipeline.amendSpec(proposal.id, {
       jobId: approved.jobId,
       judgementId: approved.judgement.id,

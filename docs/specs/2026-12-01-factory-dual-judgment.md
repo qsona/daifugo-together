@@ -116,6 +116,10 @@
 
 既存の API(`/admin/pipeline/screening`、`/check`、`/judge`、`/approve-spec`、`/amend-spec`)の入力と応答の形は変えていない。
 
+外から受ける `actor` に `factory:` で始まる名前(大文字小文字と前後の空白は無視)は、`/judge` の確定(`400 invalid_confirmation`)、`approve-spec`(`400 invalid_spec_approval`)、`amend-spec`(`400 invalid_spec_amendment`)、`reopen`(`400 invalid_reopen`)のどれでも拒否する(2026-12-01 追記。[信号の PRD](2026-12-01-factory-signals-and-token-scopes.md) の N-2)。
+
+2026-12-01 追記: `reconciliations/stats` は、再審査に戻したあと照合し直す前に確定された提案を「再審査に戻した」に残さず、結果ごとの集計から外して「照合なしで確定された提案の数」に数える(同じ PRD の N-1)。権限を絞ったトークンでの読み書きは、同じ PRD の入口ごとの権限の表を参照。
+
 #### CLI(`packages/pipeline`)
 
 ```sh

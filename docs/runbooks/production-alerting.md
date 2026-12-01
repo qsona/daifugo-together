@@ -44,3 +44,16 @@ Discord にも障害開始を送る場合は、Better Stack の `Integrations` �
 ## 3. 告知直後
 
 告知後 1〜2 時間は Discord 通知に加えて `fly logs --app daifugo-together` を開き、`uncaught_exception`、`socket_internal_error`、`rule_auto_disabled`、`rule_load_failure`、`ai_fallback`、`ai_turn_summary` を確認する。`ai_turn_summary` では1分ごとのAI手番数、fallback内訳、world数・候補評価数・模擬手数、queue/setup/search/wall time、worker再利用数のP95と最大値を見る。
+
+## 4. ルールの自動無効化の通知
+
+ルールが例外で自動的に無効になったとき(`rule_auto_disabled`)、サーバーが Discord に 1 回だけ通知する。開発者が手で無効にしたときは通知しない。
+
+1. 通知を受けるチャンネルで、§1 と同じ手順で Incoming Webhook を作る。CI の通知と同じチャンネルでもよいが、GitHub の secret `DISCORD_WEBHOOK_URL` とは別に、本番サーバーの secret として設定する。
+2. 本番サーバーの secret `RULE_ALERT_DISCORD_WEBHOOK_URL` に Webhook URL を保存する(`fly secrets set` は開発者が行う。値をコマンド履歴やチャットに残さない)。
+3. 設定後、サーバーのログに `rule_alert_webhook_invalid` が出ていないことを確かめる。`https://discord.com/api/webhooks/...`(または `discordapp.com`)の形でなければ、通知は無効のまま起動する。
+
+- 未設定(空)なら、通知の記録も送信もしない。設定する前に起きた無効化は、あとで設定しても送らない。
+- 無効化と同じトランザクションで「未送信」の記録(表 `rule_disable_alerts`)を残し、コミットのあとで送る。送れなかったものは、起動時と 5 分ごとに送り直す。20 回失敗したら送り直しをやめる(`status = 'failed'`)。失敗はログの `rule_alert_send_failed`(`code` は `http_404`、`timeout`、`network` など。URL は出さない)。
+- 送信が成功してから「送信済み」と記録するまでの間にサーバーが落ちると、再起動のあとでもう一度送る(二重に届くことがある)。
+- 本文は、ルールの ID と名前、理由(例外の種類とフック)、例外の件数、時刻(日本時間)。利用者の情報は含めない。ルールの名前は提案に由来するので、メンションは効かせない(`allowed_mentions` を空にする)。
