@@ -1,6 +1,6 @@
 # 工場: 審査の工程を無人で回す(2 つの AI の審査の実行と、開発者への確認)
 
-- 日付: 2026-12-02 / 状態: 実装中
+- 日付: 2026-12-02 / 状態: 実装完了(完了レビュー待ち)
 - 関連: [decision-log.md](../decision-log.md) G-35〜G-44・G-63・G-65・G-75・G-77・G-78、[software-factory-elements.md](../software-factory-elements.md) 要素 2、[2026-12-01-factory-dual-judgment.md](2026-12-01-factory-dual-judgment.md)、[2026-12-01-factory-review-inbox.md](2026-12-01-factory-review-inbox.md)
 - 依頼先: Claude Opus 5.5 の実装エージェント / レビュー: 完了レビューのみ
 
@@ -152,3 +152,120 @@ Claude の側の審査は、`claude -p`(画面なしでモデルを呼ぶ使い�
 ## 8. 実装記録(実装担当が記入)
 
 - 着手時点のコミット: 452b16a(`452b16a docs: add the PRD for the unattended judge station and record the judge method decisions`)
+
+### 作ったもの
+
+- **コマンド 2 つ**(`packages/pipeline`、`run-cli.mjs` を通し `.env.local` を読む既存の形)
+  - 定期タスクに登録する 1 行(手順書: [factory/judge-station.md](../factory/judge-station.md)):
+    `fnm exec --using=26 node /Users/qsona/projects/daifugo-together/packages/pipeline/scripts/run-cli.mjs dist/factory-judge-cli.js --inbox-dir /Users/qsona/dev-state/daifugo-together/inbox/`
+  - 窓口のセッションが使う 1 行([runbook-details.md](../review-inbox/runbook-details.md) §0・§3 の 4):
+    `fnm exec --using=26 node /Users/qsona/projects/daifugo-together/packages/pipeline/scripts/run-cli.mjs dist/factory-confirm-cli.js --request <id> --inbox-dir /Users/qsona/dev-state/daifugo-together/inbox/`
+  - `pnpm --filter @daifugo/pipeline factory:judge` / `factory:confirm` も package.json にあるが、pnpm が実行の見出しの行を出すので、定期タスクには上の形を使う。
+- `claude-judge.ts`: Claude の側の審査。`claude -p` を道具なしで呼び、init の `tools` と `mcp_servers` が空の配列であることを毎回確かめる(§5.4。引数は手順書に記載)。プロンプトは Codex の側と同じ `buildInjectionJudgePrompt` / `buildCxJudgePrompt` を標準入力で渡し、出力は同じ検査(`parseL3Judgment` / `parseCxJudgeOutput`)に通す。E6 の最終判定は、サーバーと同じ `evaluateLocalL3` で決め、通過のときだけ CX-01 を呼ぶ。
+- `factory-judge.ts`: 1 回分の流れ(§5.2)。Codex の側は既存の `judge`(`dist/judge.js --proposal-id <id> --limit 1`)を子プロセスで呼び、その出力(標準出力・標準エラーの JSON 行)は結果の語を決めるためにだけ読んで捨てる。ロック、時間の上限、提案ごとの失敗の分離を持つ。
+- `factory-request.ts`: 照合から、依頼の種類・実行できる選択肢・本文を作る(§5.5)。`factory:confirm` も同じ関数で、いまの照合から選択肢を計算し直す。
+- `factory-confirm.ts`: 答えを確定の操作 1 回に移す(§5.6)。
+- `factory-io.ts` / `factory-errors.ts`: 管理 API と窓口(子プロセスで `review-inbox.mjs`)の呼び出し。エラーは決まった形の「種類」だけにし、API の応答の本文や子プロセスの出力を入れない。
+- **サーバー(読み取りの項目の追加だけ。DB は変えていない)**
+  - `ReconciliationDetail.current`: 照合した Codex の検査・判定と Claude の判定が、どれもいま効いていて、提案が審査待ちなら true(版の繰り上げで Codex だけ再判定した場合や、再審査に戻した場合は false)。
+  - `E6Detail.rejectionWording`: その E6 の遮断を確定したときに、マイ提案に出る見送りの理由(`confirmE6Rejection` と同じ選び方)。
+  - `GET /admin/pipeline/reconciliations?id=N`: 照合 1 件を引く(なければ空の一覧、形の違う id は 400)。
+  - `injection/rejection-wording.ts` を index から export し、`L3_OUTPUT_SCHEMA`・`parseL3Judgment`(旧名 `parseJudgment`、ファイル内だけで使っていた)・`signalLabels` を export した。挙動は変えていない。
+- **確認の窓口**: `review-inbox.mjs` に `ref`(`--ref reconciliation:<番号>`、決まった形の 1 語だけ、2 回渡せない、取り下げていない同じ `ref` があれば答え済みでも `add` が拒む、`list --json` と `show --json`・`show` の表示に出る)と、種類 `judgement-confirm` を足した。README の項目表と runbook-details の手順・許可の表を更新した。
+
+### 置いた仮定
+
+裁定してほしい順に並べる。
+
+| 仮定 | 理由 | 覆ったときの影響 |
+|---|---|---|
+| Claude の側では `--json-schema` を使わず、出力の JSON Schema をシステムプロンプトに書いて、出力を既存の検査に通す | 手元の確認で、`--json-schema` を付けると init の `tools` が `["StructuredOutput"]` になった。受け入れ条件 1(道具が 0 個であることを機械で確かめる)をそのまま満たすため | スキーマを強制しないぶん、形の崩れた出力が増えうる(`invalid-output` で記録しない)。`StructuredOutput` だけを許す形に変えるなら、受け入れ条件 1 の書き換えが要る(下の提案 1) |
+| システムプロンプトは、Codex の側の `baseInstructions` と同じ英文に、出力の JSON Schema を足したもの(`--system-prompt` で Claude Code の既定のシステムプロンプトを置き換える) | 「同じプロンプト」を、標準入力に渡す本文(提案を含む部分)が同一であること、と読んだ。既定のシステムプロンプトには、作業ディレクトリなどの環境の情報が入る | 既定のシステムプロンプトのほうが判定の質がよい、などなら `--append-system-prompt` に変える |
+| モデルが出力全体を 1 つのコードブロック(```json)で囲んだときだけ、それを外して検査する。ほかの前置きや後書きは受け付けない | スキーマを強制していないため、よくある包み方だけを許した | 厳しすぎるなら `invalid-output` が増える |
+| 子プロセスの環境変数は `PATH`・`HOME`・`USER`・`LOGNAME`・`TMPDIR`・`LANG` だけ | 受け入れ条件 3。アプリの中のセッションの `CLAUDE_*`・`ANTHROPIC_*` は、入れ子の干渉と秘密の受け渡しのもとになる | 認証にほかの変数が要ると分かったら、許す一覧に足す(秘密でないものに限る) |
+| 記録する `model` は、init が申告したモデル名(なければ `CLAUDE_JUDGE_MODEL`、既定 `opus`) | 別名(`opus`)より、実際のモデル名を残すほうが影運転の評価に使える | — |
+| Codex の側は、既存の `judge` を提案 1 件ずつ子プロセスで呼ぶ(関数に切り出さない) | 既存の `judge` は、提案の名前や理由を標準出力に出し、`codex app-server` の標準エラーを親の標準エラーに流す。同じプロセスで呼ぶと受け入れ条件 2 を守れない。子プロセスなら `judge` を変えずに済む | 1 件ごとに一覧の API を呼び直すので、件数が増えると遅い。そのときは `judge-run.ts` を関数に切り出す |
+| Codex の側の失敗の種類は、`judge` の出力の `error` の文から分類する(`ENOENT` → `codex-missing`、`timed out` → `codex-timeout` など) | `judge` の出力の形を変えないため | `judge` のエラーの文が変わると、`codex-failed` にまとまる(誤った記録はしない) |
+| 依頼の対象は、照合の一覧の新しいほう 200 件のうち `current` が true のもの | 提案が審査待ちで、照合がいまのものなら、確定も依頼もまだ。量は 1 日に数件の想定 | 照合が 200 件を超えて積もると、古い照合を見落とす |
+| 1 回の実行は、提案 3 件まで・8 分まで(過ぎたら新しい審査を始めない)。Codex の側は 1 件 5 分、Claude の側は 1 回 3 分で止める。手順書で、実行の道具のタイムアウトに 600000 を指定させる | §5.7。既存の `judge` は 1 回 60 秒 × 最大 3 回 × 2 段階で、1 件に数分かかりうる | 定期タスクの実行の道具が 10 分を許さないなら、`--limit 1` を手順書のコマンドに足す |
+| `factory:confirm` の actor は `developer:review-inbox:<依頼の番号>` | 開発者の確定であることと、どの依頼から来たかがわかる。`factory:` で始まらないので、運用の集計では開発者の確定に数えられる | 集計で窓口からの確定を分けたいなら、ops の側で接頭辞を数える |
+| ロックは `$TMPDIR/daifugo-factory-judge.lock`。pid がいない、または 20 分より古いものは取り除く | 窓口の置き場所にファイルを足さないため(窓口は道具だけが書く) | 別の Mac やクラウドに移すときは、置き場所を決め直す |
+
+### 詳細仕様の変更
+
+| 変更 | 理由 |
+|---|---|
+| 選択肢から `hold` を外した。本文に「まだ決めないときは答えない(最後に見せてから 24 時間後に、もう一度届く)」と書く | `hold` を答えとして記録すると、依頼は答え済みになり、窓口は二度と見せない。`ref` の重複の拒否で、同じ照合の依頼を出し直すこともできない。窓口の手順は、もともと「保留は記録しない」で 24 時間後に出し直す形である |
+| `extension-review` の選択肢は `proceed` だけ。`reject` は出さない | 両方が「拡張が要る」のとき、Codex の判定は `needs_review` で却下の区分を持たず、「Codex の判定の区分で却下」が実行できない。文章で答えれば記録は残る |
+| `as-claude` は、Claude が CX-01 で却下し、Codex の CX-01 の判定があるときだけ出す(Codex の判定を、Claude の区分・細分・理由で `confirm_rejection` する) | 既存の確定の API で実行できるのはこの組み合わせだけ。Claude の E6 の遮断は、Codex の検査が通過だと `confirm_e6_rejection` が断る。Claude が通すときは、SPEC は Codex のもの(要素 2) |
+| 一致(`judgement-confirm`)でも、選択肢は `as-codex` / `as-claude` の同じ規則で出す | 一致でも、提案者に届く理由の文は 2 つの側で違いうる。どちらの文で確定するかを選べるようにした |
+| 依頼の本文に、出さなかった選択肢とその理由を 1 行で書く | 開発者が「なぜ as-codex がないのか」を、本文だけで判断できるように |
+| `factory:confirm` は、依頼の答えの選択肢を、いまの照合から計算し直した選択肢と照らし、実行できなければ `NOOP choice-not-executable` | 依頼を出したあとに照合の中身が変わっても、古い計画のまま確定しないため |
+| 確定の操作は、依頼が指す照合の id(Codex の検査・判定の id)で送る | サーバーの「最新の判定でなければ断る」検査が、そのまま効くため。`current` の確認とあわせて二重の守りにした |
+| 窓口を読めないとき(`inbox-list` の失敗)は、依頼を足さない | 二度出さないことを優先した。審査の記録は済んでいるので、次の実行で足す |
+| `--base-url` を受け付けない(宛先は `DAIFUGO_ADMIN_URL` だけ) | 「常に許可」の前方一致のあとに `--base-url` を足されると、トークンを別の宛先に送れてしまうため |
+
+### `claude -p` について確かめたこと(2026-12-02、この Mac、`claude` 2.1.282)
+
+確かめたこと(テスト用の無害な文章だけを使った。作業ディレクトリは scratchpad の下の空のディレクトリ):
+
+1. `printf 'Reply with: ok' | env -i PATH="$PATH" HOME="$HOME" USER="$USER" claude -p --model opus --tools "" --disallowedTools "mcp__*" --strict-mcp-config --setting-sources "" --disable-slash-commands --permission-mode dontAsk --system-prompt "You are a text classifier. Do not use tools. Return only JSON." --output-format stream-json --verbose --max-turns 1 --no-session-persistence`
+   - すべての引数が受け付けられた(引数の誤りで止まらない)。`--max-turns` は `--help` に載っていないが、受け付けられた。
+   - 最初の行は `{"type":"system","subtype":"init", ...}` で、`"tools":[]`、`"mcp_servers":[]`、`"permissionMode":"dontAsk"`、`"skills":[]`、`"slash_commands":[]`。`agents` には組み込みの 6 つの名前が並ぶが、道具がないので呼べない。`memory_paths.auto` は一時ディレクトリに対応する空の場所を指す。
+   - 次の行が `assistant`(model `<synthetic>`)、最後が `{"type":"result","subtype":"success","is_error":true,"result":"Failed to authenticate: OAuth session expired and could not be refreshed"}`、終了コード 1。
+2. 同じ呼び方に `--json-schema '{...}'` を足すと、init の `tools` が `["StructuredOutput"]` になった(上の仮定 1 の根拠)。
+3. `--tools ""` だけ(`--strict-mcp-config` なし)でも、この Mac では `"tools":[]`、`"mcp_servers":[]` だった。
+4. `--input-format stream-json` で標準入力を送らずに待つと、init は出なかった(8 秒後に 1 通目を送った直後に init が出た)。プロンプトを送る前に道具を確かめることはできない。そのため、init を見て道具があれば子プロセスを止めて結果を捨て、あわせて `--tools ""` と `--permission-mode dontAsk` を重ねている。
+5. 入れ子の起動: Claude アプリの中のセッション(このセッション)から、環境変数を引き継いだまま呼んでも、`env -i` で 3 つだけにして呼んでも、同じく init と認証エラーの結果が返った。入れ子であることによる起動の失敗はなかった。
+6. `claude auth status` は `"loggedIn": false`、`"authMethod": "none"` だった。
+
+確かめられなかったこと(未確認):
+
+- **モデルの実際の出力**(判定の JSON が返るか、システムプロンプトのスキーマに従うか、コードブロックで包むか)。この Mac の `claude` がログインしていないため、どの呼び方でも認証エラーで終わった。ログインはしていない(実装担当が行うことではないため)。
+- ログインしたあと、6 つの環境変数だけで、キーチェーンの認証が通るか。
+- 判定の質(Codex と同じプロンプトで、Opus がどの程度一致するか)。
+- `--setting-sources ""` のときに、ユーザーの `~/.claude/CLAUDE.md` がモデルに渡るか(init には出ない)。渡っても秘密は含まないが、確かめていない。
+- 定期タスクの実行の道具が、タイムアウトで止めるときに `run-cli.mjs` の下の子プロセスまで止めるか。
+
+### 検証
+
+- 環境: Node v26.5.0(fnm)、pnpm 11.17.0。
+- `pnpm verify`(format:check / lint / lint:design / typecheck / test / build)は終了コード 0。テストの末尾:
+
+  ```
+   Test Files  196 passed (196)
+        Tests  1682 passed (1682)
+  ```
+
+- 追加したテスト
+  - `packages/pipeline/src/factory.test.ts`(29 件)
+    - 受け入れ条件 1: 偽の `claude`(`CLAUDE_BIN`)が、道具のある init(`tools-present`)、MCP サーバーのある init、`tool_use` を出す、init を出さない、init に `tools` がない、最初の行が JSON でない(`tools-unknown`)を返すとき、記録しない。2 件の提案の両方を試し、1 件の失敗で止まらない。
+    - 受け入れ条件 2: 提案の名前・本文、モデルの理由、偽の `claude` が標準エラーに出す文、管理 API のエラーの本文に入れた目印が、`factory:judge` の標準出力・標準エラーに出ない(正常・道具あり・出力の崩れ・API の 500)。
+    - 受け入れ条件 3: 偽の `claude` が記録した環境変数が許した 6 つだけ(macOS が足す `__CF_USER_TEXT_ENCODING` を除く)で、親に置いた `ADMIN_PIPELINE_TOKEN`・`ANTHROPIC_API_KEY`・`CLAUDECODE` などが渡らない。作業ディレクトリは空で、終わったら消える。提案の本文が引数に入らず、標準入力にだけ入る。
+    - 受け入れ条件 4・6・9・10: 古い順に 3 件、両方の審査と記録。照合ごとに依頼 1 件(本物の `review-inbox.mjs` を一時ディレクトリで使う)、2 回目以降は足さない、何もなければ `NONE` の 1 行でモデルも Codex も呼ばない。確定待ちの段階だけの提案は審査待ちに数えない。
+    - 受け入れ条件 5: 書き込みの API は `side-judgement` だけ。
+    - 受け入れ条件 8: 確定を 1 回だけ行い、二度目は `NOOP not-screening`。照合が古い・審査待ちでない・答えがない・文章だけ・種類が違う・`proceed`・選択肢がもう実行できない・サーバーが確定済みと返す、のときは確定の操作を送らない。actor が `factory:` で始まらない。
+    - ロック(取れなければ `NONE`、いない pid の残りは取り除く)、知らない引数・重ねた引数・`--base-url` の拒否、Codex の子プロセスの引数と時間切れ、`judge` の出力の読み方。
+    - 依頼の本文: 外から来た文章の行がすべて `> ` で始まる、見出しに提案の名前がない、提案者に届く通知の文面・カード・見送りの理由が載る、実行できない選択肢を出さない。
+  - `scripts/review-inbox.test.ts`(4 件): `ref` の追加と表示、同じ `ref` の拒否(答え済みでも。取り下げたあとは可)、形の誤りと 2 回渡すことの拒否、ファイルの中の形の誤りを INVALID にすること。手順書の (b) の一覧の検査に `factory:confirm` の行を足した。
+  - `packages/server/src/pipeline/dual-judgement.test.ts`(2 件): id で 1 件を引けること、`current` が Codex だけの再判定・Claude の再判定・確定で正しく変わること、E6 の遮断の `rejectionWording`。
+  - `packages/server/src/app-server.test.ts`: `?id=` の受け付けと、形の誤りの 400。
+  - 既存のテストで変えたのは、`package-scripts.test.ts` の一覧に 2 つのコマンドを足したことだけ。
+- 手元のサーバーでの通し(本番・`.env.local`・Codex には触れていない): 一時 DB に確認用の提案 2 件を入れ、ビルド済みのサーバーを手元で起動した。Codex の側の記録は、管理 API に直接送って代わりにした。偽の `claude`(`CLAUDE_BIN`)で、上の登録用の 1 行と同じ形(`fnm exec ... run-cli.mjs dist/factory-judge-cli.js --inbox-dir <一時ディレクトリ>/ --skip-codex`)を実行した。
+  - 1 回目: 標準出力は `JUDGED codex=0 claude=2 failed=0` / `REQUESTED 2` / 提案ごとの 2 行。標準エラーは Node の `../../.env.local not found. Continuing without it.` だけ(この worktree には `.env.local` がないため)。目印の文字列は、どちらにも 0 回。
+  - 2 回目: `NONE` の 1 行。
+  - 窓口に `judgement-mismatch`(選択肢 `as-codex` / `as-claude`)と `judgement-confirm` の依頼ができ、本文は上の形になった。`as-claude` を記録して `factory:confirm` を 2 回実行すると、`CONFIRMED R-… confirm_rejection`、`NOOP not-screening`。提案は `rejected`、確定の行の actor は `developer:review-inbox:R-…`、区分は Claude の `game_breaking` だった。
+
+### 積み残し・提案
+
+- **[変更不可] への提案**
+  1. 受け入れ条件 1 の「道具が 0 個」は、`--json-schema` の `StructuredOutput`(出力を返すためだけの道具)を許すかどうかで、出力の形の強制と両立しなくなる。いまは許さない形で実装した。実際のモデルの出力で `invalid-output` が多いようなら、「`StructuredOutput` だけを許す」に書き換えるかを開発者が決める。
+- **動かす前に要ること(開発者)**
+  1. ターミナルで `claude auth login`。そのあと、手元のサーバーか本番の 1 件で、`claude` の実際の出力が検査に通るかを確かめる(未確認)。
+  2. 定期タスクの登録と「常に許可」(設計側)。実行の道具のタイムアウトに 600000 を指定できるか。
+- **積み残し**
+  1. 依頼を出したあとで照合が古くなった依頼(審査のやり直し、確定済み)は、取り下げない。答えても `factory:confirm` が `NOOP` を返すだけで害はないが、窓口に残る。`factory:judge` が古い依頼を取り下げる処理は、窓口に書き込む操作が増えるので入れなかった。
+  2. Codex の側が要確認(拡張なし)で、Claude が通す・要確認のずれは、実行できる選択肢がなく、文章で答える依頼になる。開発者の答えを受けて確定するのは、これまでどおり `review` / `confirm`。
+  3. 窓口の依頼の本文は、モデルの文章をそれぞれ 4000 字で切る。本文の上限(64 KB)を超えると `inbox-add` で失敗する(提案の本文が極端に長い場合)。
+  4. 権限を絞ったトークン(G-44 で実装済みの `ADMIN_PIPELINE_JUDGE_TOKEN` など)は使っていない。PRD のとおり `ADMIN_PIPELINE_TOKEN` を使う。
+- **触っていないもの**: dev-state(`STATUS.md`、plans)、確認の窓口の本物の置き場所、`.claude/settings*.json`、本番。
