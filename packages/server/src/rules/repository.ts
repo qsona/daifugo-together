@@ -50,6 +50,15 @@ export const RULE_INCIDENT_TYPES = [
 ] as const;
 export type RuleIncidentType = (typeof RULE_INCIDENT_TYPES)[number];
 
+/**
+ * 例外の詳細から、フックの名前だけを取り出す (例: `beforePlay: exception` → `beforePlay`)。
+ * 詳細には、効果の中身 (カードや席の情報) が JSON で入ることがあるので、
+ * サーバーの外へ出すときはフックの名前だけにする。取り出せなければ null。
+ */
+export function incidentHook(detail: string | null): string | null {
+  return /^([A-Za-z][A-Za-z0-9_]{0,63}): /u.exec(detail ?? '')?.[1] ?? null;
+}
+
 export interface StoredRuleIncident {
   id: number;
   ruleId: string;

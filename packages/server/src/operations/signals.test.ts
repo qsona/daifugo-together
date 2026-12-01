@@ -39,6 +39,7 @@ const SECRET_TEXT = [
   '提案の秘密の名前',
   '提案の秘密の本文',
   'user-secret-1',
+  'seat-secret-member',
 ];
 
 function fixture() {
@@ -157,7 +158,7 @@ function fixture() {
     'r0005-a',
     'set-2',
     'invalid_effect',
-    'afterPlay: invalid_effect',
+    'afterPlay: {"reason":"seat-secret-member"}',
     NOW - HOUR,
   );
   incident.run('r0005-a', 'set-0', 'exception', 'old', LONG_AGO);
@@ -244,7 +245,7 @@ describe('工場の信号', () => {
         incidentCount: 4,
         lastIncident: {
           type: 'invalid_effect',
-          detail: 'afterPlay: invalid_effect',
+          hook: 'afterPlay',
           createdAt: NOW - HOUR,
         },
       },

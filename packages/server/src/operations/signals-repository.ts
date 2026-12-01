@@ -1,5 +1,7 @@
 import type Database from 'better-sqlite3';
 
+import { incidentHook } from '../rules/repository.js';
+
 /**
  * 工場が読む信号の集計。返すのは件数・時刻・ルールの ID と公開名だけで、
  * 利用者を特定できる情報 (表示名、メール、user_id、トークン) と提案の本文・名前は
@@ -38,9 +40,6 @@ const RECONCILIATION_OUTCOMES = [
   'match_extension',
   'mismatch',
 ] as const;
-
-/** 自動無効化の一覧で返す、例外の詳細の上限 (フック名と理由の短い文字列)。 */
-const INCIDENT_DETAIL_LIMIT = 200;
 
 export interface QueueSignal {
   count: number;
@@ -88,7 +87,8 @@ export interface FactorySignalSnapshot {
       incidentCount: number;
       lastIncident: {
         type: string;
-        detail: string | null;
+        /** 例外が出たフックの名前。詳細の本文は返さない。 */
+        hook: string | null;
         createdAt: number;
       } | null;
     }>;
@@ -372,7 +372,7 @@ export class SignalsRepository {
         lastIncident: last
           ? {
               type: last.type,
-              detail: last.detail?.slice(0, INCIDENT_DETAIL_LIMIT) ?? null,
+              hook: incidentHook(last.detail),
               createdAt: last.created_at,
             }
           : null,

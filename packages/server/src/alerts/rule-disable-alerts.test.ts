@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { SqlitePersistence } from '../persistence.js';
+import { incidentHook } from '../rules/repository.js';
 import { proposalContentHash } from '../proposal/repository.js';
 import {
   type CodeRuleRegistration,
@@ -159,7 +160,7 @@ describe('自動無効化の通知', () => {
       ruleId: 'r0001-a',
       ruleName: 'ルールA',
       incidentType: 'exception',
-      incidentDetail: 'beforePlay: exception',
+      incidentHook: 'beforePlay',
       incidentCount: 3,
       disabledAt: now,
     });
@@ -356,6 +357,17 @@ describe('自動無効化の通知', () => {
 });
 
 describe('Discord の webhook', () => {
+  it('例外の詳細は、フックの名前だけを残す (効果の中身は外へ出さない)', () => {
+    expect(incidentHook('beforePlay: exception')).toBe('beforePlay');
+    expect(incidentHook('afterPlay: {"reason":"seat-p1","cards":["S1"]}')).toBe(
+      'afterPlay',
+    );
+    expect(incidentHook('active rule release state does not match: x/y')).toBe(
+      null,
+    );
+    expect(incidentHook(null)).toBeNull();
+  });
+
   it('空や Discord 以外の URL は通知先にしない', () => {
     expect(parseDiscordWebhookUrl(undefined)).toBeNull();
     expect(parseDiscordWebhookUrl('')).toBeNull();
@@ -387,7 +399,7 @@ describe('Discord の webhook', () => {
       ruleName: '@everyone `8切り`',
       incidentId: 3,
       incidentType: 'exception',
-      incidentDetail: 'beforePlay: exception',
+      incidentHook: 'beforePlay',
       incidentCount: 3,
       disabledAt: Date.UTC(2026, 11, 1, 3, 4, 5),
       status: 'pending',
@@ -406,7 +418,7 @@ describe('Discord の webhook', () => {
     expect(body.allowed_mentions).toEqual({ parse: [] });
     expect(body.content).toBe(ruleDisableAlertMessage(alert));
     expect(body.content).toContain('r0001-a');
-    expect(body.content).toContain('例外 (beforePlay: exception)');
+    expect(body.content).toContain('理由: 例外 (フック: beforePlay)');
     expect(body.content).toContain('例外の件数: 3');
     expect(body.content).toContain('2026-12-01 12:04:05 JST');
     expect(body.content).not.toContain('`');
@@ -423,7 +435,7 @@ describe('Discord の webhook', () => {
       ruleName: 'n',
       incidentId: 1,
       incidentType: 'exception',
-      incidentDetail: null,
+      incidentHook: null,
       incidentCount: 1,
       disabledAt: 0,
       status: 'pending',

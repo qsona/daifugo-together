@@ -369,24 +369,30 @@ describe('トークンの読み込み', () => {
         undefined,
       ),
     ).toThrow(/require ADMIN_PIPELINE_TOKEN/u);
-    for (const message of [
-      () =>
-        scopedAdminTokensFromEnvironment(
-          { ADMIN_PIPELINE_JUDGE_TOKEN: short },
-          FULL,
-        ),
-      () =>
-        scopedAdminTokensFromEnvironment(
-          { ADMIN_PIPELINE_READ_TOKEN: FULL },
-          FULL,
-        ),
-    ]) {
-      expect(() => message()).toThrow(
-        expect.objectContaining({
-          message: expect.not.stringContaining(short) as unknown as string,
-        }),
-      );
-    }
+    const thrown = (run: () => unknown): string => {
+      try {
+        run();
+      } catch (error) {
+        return error instanceof Error ? error.message : String(error);
+      }
+      throw new Error('expected to throw');
+    };
+    const shortMessage = thrown(() =>
+      scopedAdminTokensFromEnvironment(
+        { ADMIN_PIPELINE_JUDGE_TOKEN: short },
+        FULL,
+      ),
+    );
+    expect(shortMessage).not.toContain(short);
+    expect(shortMessage).not.toContain(FULL);
+    const duplicateMessage = thrown(() =>
+      scopedAdminTokensFromEnvironment(
+        { ADMIN_PIPELINE_JUDGE_TOKEN: JUDGE, ADMIN_PIPELINE_READ_TOKEN: FULL },
+        FULL,
+      ),
+    );
+    expect(duplicateMessage).not.toContain(FULL);
+    expect(duplicateMessage).not.toContain(JUDGE);
   });
 
   it('権限は、一致したトークンの種類で決まる', () => {

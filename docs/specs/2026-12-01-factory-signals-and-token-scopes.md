@@ -163,12 +163,12 @@
 | ルールの数(有効・無効・淘汰)と、無効の理由ごとの数 | 一部既存。`metrics.rules.active` は同じ数え方だが、無効の数はなく、`removed` は `rule_eliminations` から数える。信号では `rules.status` で 3 つを数え、無効の理由ごとの数を足した |
 | 期間内の、ルールごとの例外の件数(種類ごと、セットの数) | 新設 |
 | 日ごと: ルールの例外の件数 | 新設 |
-| いま自動で無効になっているルールの一覧(ID、公開名、無効にした時刻、例外の総数、最後の例外の種類と詳細) | 新設 |
+| いま自動で無効になっているルールの一覧(ID、公開名、無効にした時刻、例外の総数、最後の例外の種類とフックの名前) | 新設 |
 | 日ごと: 2 ベンダーの照合の件数(結果ごと) | 新設 |
 | 2 ベンダーの照合の集計(一致・ずれ・未確定・自動確定・ずれた割合・照合なしの確定) | 既存の `dual stats` をそのまま `reconciliationStats` に入れる |
 | 動いているサーバーの版(`version`、commit の SHA) | 新設 |
 
-- 返さないもの: 表示名、メール、`user_id`、`google_sub`、トークン、提案の名前と本文。テストで、これらの値が応答の JSON に含まれないことを確かめる。ルールの名前は返す(公開済みのルールの名前で、図鑑に出ている)。例外の詳細は `beforePlay: exception` のようなフック名と理由の短い文字列で、200 文字で切る。
+- 返さないもの: 表示名、メール、`user_id`、`google_sub`、トークン、提案の名前と本文。テストで、これらの値が応答の JSON に含まれないことを確かめる。ルールの名前は返す(公開済みのルールの名前で、図鑑に出ている)。例外の詳細(`rule_incidents.detail`)は返さず、フックの名前(`beforePlay` など)だけを返す。詳細を作る経路は 3 つあり(ルールの実行の例外 `rulePortForSet`、読み込みの失敗 `availableRules`、効果の却下 `room/reducer.ts` の `reportRuleIncidents`)、3 つ目は効果の却下の中身(カードや席の情報)を JSON で入れるため。
 
 #### 自動無効化の通知
 
@@ -176,7 +176,7 @@
 - 流れ: `RuleRegistryService.recordIncident` のトランザクションの中で呼ばれる `onAutoDisable` で、表 `rule_disable_alerts` に未送信の行を入れる(outbox)。コミットのあとで送る(`setImmediate`)。送れたら `sent`。失敗したら `pending` のまま、回数と固定の符号(`http_404`、`timeout`、`network` など)を残す。送り直しは、起動時、5 分ごと、次の自動無効化のとき。20 回失敗したら `failed` にして送り直しをやめる。
 - 同じ無効化を 2 回送らない: 行は `(rule_id, disabled_at)` で一意。送信は同時に 1 本だけ走らせる(走っている間に呼ばれたら、終わってからもう 1 周)。`sent` の行は再起動のあとも送らない。
 - 記録の失敗(DB の例外)は `onAutoDisable` の中で握りつぶしてログ `rule_alert_enqueue_failed` に出す。無効化は巻き戻らない。
-- 本文: ルールの ID と名前、理由(例外の種類とフック)、例外の件数(その時点のルールの例外の総数)、時刻(日本時間)。`allowed_mentions: { parse: [] }` でメンションを効かせない(ルールの名前は提案に由来するため)。
+- 本文: ルールの ID と名前、理由(例外の種類とフックの名前)、例外の件数(その時点のルールの例外の総数)、時刻(日本時間)。例外の詳細の本文は、表にも本文にも入れない(上の信号と同じ理由)。`allowed_mentions: { parse: [] }` でメンションを効かせない(ルールの名前は提案に由来するため)。
 - 開発者が手で無効にした場合(`disable`)は、`onAutoDisable` を通らないので通知しない(テストで確かめた)。
 
 #### 2 ベンダーの審査の積み残し
@@ -189,7 +189,7 @@
 
 | 表 | 列 | 用途 |
 |---|---|---|
-| `rule_disable_alerts` | `id`, `rule_id`, `rule_name`, `incident_id`, `incident_type`, `incident_detail`(200 文字まで), `incident_count`, `disabled_at`, `status`(`pending`/`sent`/`failed`), `attempts`, `last_error`(固定の符号), `sent_at`, `created_at`。一意: `(rule_id, disabled_at)`。索引: `(status, id)` | 自動無効化の通知の outbox |
+| `rule_disable_alerts` | `id`, `rule_id`, `rule_name`, `incident_id`, `incident_type`, `incident_hook`(フックの名前だけ), `incident_count`, `disabled_at`, `status`(`pending`/`sent`/`failed`), `attempts`, `last_error`(固定の符号), `sent_at`, `created_at`。一意: `(rule_id, disabled_at)`。索引: `(status, id)` | 自動無効化の通知の outbox |
 
 - 表は起動時に必ず作る(通知先が未設定でも空の表ができる)。行は通知先が設定されているときだけ入る。古い版のサーバーはこの表を読まない。
 
@@ -235,13 +235,13 @@
 
 ```
  Test Files  191 passed (191)
-      Tests  1492 passed (1492)
+      Tests  1493 passed (1493)
 ```
 
 - 追加したテスト:
   - `packages/server/src/admin/token-scopes.test.ts`(7 件): 書き下した権限の表と実装の表の一致、許可の一覧に載っていない入口は全権限だけ、HTTP で全入口 × 5 種のトークン(拒否ではサービスを呼ばない)、追加のトークンを設定しないときは judge / read の値で全入口が 401、環境変数の読み込み(空は存在しない扱い、短い値・重複・全権限なしで起動を止め、文言に値を出さない)、トークンから権限を決める。
-  - `packages/server/src/operations/signals.test.ts`(4 件): 実 SQLite で、日ごとの集計・現在の件数・待ち行列の経過時間・ルールの例外・自動で無効になったルールを確かめ、表示名・トークン・`google_sub`・`user_id`・提案の名前と本文が応答に含まれないこと。`days` の検査。日本時間の日付の区切り。`FLY_IMAGE_REF` からの版の取り出し。
-  - `packages/server/src/alerts/rule-disable-alerts.test.ts`(10 件): 自動無効化で 1 回だけ送る、失敗しても無効化は残り、あとで送り直す、記録の失敗で無効化が巻き戻らない、再起動(同じ DB ファイルを開き直す)をまたいで送信済みは送らず未送信だけを送る、手で無効にしたときは送らない、同時に 1 本だけ走る、上限の回数で送り直しをやめる、URL の検査、本文(メンションを効かせない・利用者の情報なし・日本時間)、失敗の符号に URL を出さない。
+  - `packages/server/src/operations/signals.test.ts`(4 件): 実 SQLite で、日ごとの集計・現在の件数・待ち行列の経過時間・ルールの例外・自動で無効になったルールを確かめ、表示名・トークン・`google_sub`・`user_id`・提案の名前と本文・例外の詳細の JSON の中身が応答に含まれないこと。`days` の検査。日本時間の日付の区切り。`FLY_IMAGE_REF` からの版の取り出し。
+  - `packages/server/src/alerts/rule-disable-alerts.test.ts`(11 件): 例外の詳細からフックの名前だけを取り出す、自動無効化で 1 回だけ送る、失敗しても無効化は残り、あとで送り直す、記録の失敗で無効化が巻き戻らない、再起動(同じ DB ファイルを開き直す)をまたいで送信済みは送らず未送信だけを送る、手で無効にしたときは送らない、同時に 1 本だけ走る、上限の回数で送り直しをやめる、URL の検査、本文(メンションを効かせない・利用者の情報なし・日本時間)、失敗の符号に URL を出さない。
   - `packages/server/src/pipeline/dual-judgement.test.ts`(2 件): N-1 の再現(先に失敗することを確かめてから直した)と、照合し直したら新しい照合で数えること。
   - `packages/server/src/injection/detector-blocking-layer.test.ts`(2 件): N-3 の総当たり。
   - `packages/server/src/pipeline/service.test.ts`(既存のテストに足した): N-2(`amend-spec` が `factory:` の actor を拒否する)。
@@ -266,4 +266,5 @@
   - 照合の一覧は、読み取りのトークンでは読めない。
   - 通知は、まれに二重に届くことがある(仮定のとおり)。
   - 待ち行列の経過時間は作成からの時間で、その状態に入ってからの時間ではない。
+  - 送信に失敗して `pending` のまま残った通知は、通知先を外して、あとで設定し直すと、そのときに送られる(古い通知が遅れて届く)。気になる場合は、設定し直す前に `rule_disable_alerts` の `pending` の行を確かめる。
 - **触っていないもの**: 依頼の制約により、`docs/status.md`・`docs/decision-log.md`・dev-state(`STATUS.md` と plans)は更新していない。`.github/workflows/`・`scripts/`・`packages/sim` は変えていない。push・main への取り込み・PR の作成はしていない。

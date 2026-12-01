@@ -1,6 +1,10 @@
 import type Database from 'better-sqlite3';
 
-import type { StoredRule, StoredRuleIncident } from '../rules/repository.js';
+import {
+  incidentHook,
+  type StoredRule,
+  type StoredRuleIncident,
+} from '../rules/repository.js';
 
 /**
  * ルールの自動無効化を開発者へ知らせる (CX-04 の残件)。
@@ -22,7 +26,8 @@ export interface StoredRuleDisableAlert {
   ruleName: string;
   incidentId: number;
   incidentType: string;
-  incidentDetail: string | null;
+  /** 例外が出たフックの名前。詳細の本文は残さない。 */
+  incidentHook: string | null;
   incidentCount: number;
   disabledAt: number;
   status: RuleDisableAlertStatus;
@@ -38,7 +43,7 @@ type AlertRow = {
   rule_name: string;
   incident_id: number;
   incident_type: string;
-  incident_detail: string | null;
+  incident_hook: string | null;
   incident_count: number;
   disabled_at: number;
   status: RuleDisableAlertStatus;
@@ -55,7 +60,7 @@ function storedAlert(row: AlertRow): StoredRuleDisableAlert {
     ruleName: row.rule_name,
     incidentId: row.incident_id,
     incidentType: row.incident_type,
-    incidentDetail: row.incident_detail,
+    incidentHook: row.incident_hook,
     incidentCount: row.incident_count,
     disabledAt: row.disabled_at,
     status: row.status,
@@ -79,7 +84,7 @@ export class RuleDisableAlertRepository {
         rule_name TEXT NOT NULL,
         incident_id INTEGER NOT NULL,
         incident_type TEXT NOT NULL,
-        incident_detail TEXT,
+        incident_hook TEXT,
         incident_count INTEGER NOT NULL,
         disabled_at INTEGER NOT NULL,
         status TEXT NOT NULL DEFAULT 'pending'
@@ -114,7 +119,7 @@ export class RuleDisableAlertRepository {
     const inserted = this.#sqlite
       .prepare(
         `INSERT OR IGNORE INTO rule_disable_alerts (
-           rule_id, rule_name, incident_id, incident_type, incident_detail,
+           rule_id, rule_name, incident_id, incident_type, incident_hook,
            incident_count, disabled_at, created_at
          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       )
@@ -123,7 +128,7 @@ export class RuleDisableAlertRepository {
         input.rule.name,
         input.incident.id,
         input.incident.type,
-        input.incident.detail?.slice(0, 200) ?? null,
+        incidentHook(input.incident.detail),
         count,
         input.rule.updatedAt,
         input.now,
@@ -234,13 +239,11 @@ const INCIDENT_TYPE_LABELS: Record<string, string> = {
 export function ruleDisableAlertMessage(alert: StoredRuleDisableAlert): string {
   const name = alert.ruleName.replace(/[`\r\n]/gu, ' ').slice(0, 100);
   const type = INCIDENT_TYPE_LABELS[alert.incidentType] ?? alert.incidentType;
-  const detail = alert.incidentDetail
-    ? ` (${alert.incidentDetail.replace(/[`\r\n]/gu, ' ').slice(0, 200)})`
-    : '';
+  const hook = alert.incidentHook ? ` (フック: ${alert.incidentHook})` : '';
   return [
     '**ルールが自動で無効になりました**',
     `ルール: ${alert.ruleId} ${name}`,
-    `理由: ${type}${detail}`,
+    `理由: ${type}${hook}`,
     `例外の件数: ${String(alert.incidentCount)}`,
     `時刻: ${jstTimestamp(alert.disabledAt)}`,
   ].join('\n');
