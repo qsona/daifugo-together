@@ -9,6 +9,7 @@
 - **注入検査で遮断された提案の文面を、理由ごとに分ける** — [PRD](specs/2026-12-01-injection-block-wording.md)。文面は開発者が決めた(2026-12-01)。依頼先は Opus 5.5 の実装エージェントで、完了レビューのみ。main に入れる前に、マイ提案の画面(375×812)を開発者に見せる
 - **工場(software factory)の実装** — 設計は [software-factory-design.md](software-factory-design.md) と [software-factory-elements.md](software-factory-elements.md)(2026-12-01 に大筋で了承。細部は進めながら調整)。実装は Claude Opus 5.5 の実装エージェントが worktree で行い、設計の相談と取り込みは設計側のセッションが行う。新しい挙動は、設定が「切」の状態で main に入れる(main は、ルールの PR のマージで本番に出るため)。利用者に見える画面と文言は、開発者のレビューを通してから出す。
   - 第 1 弾: [2 ベンダーの審査の記録と照合](specs/2026-12-01-factory-dual-judgment.md) は完了し、main に入った(自動確定と「再審査に戻す」は、どちらも設定が「切」)。小粒の積み残し: 戻したあとの統計の数え漏れ、実装記録の API 一覧に `amend-spec` の記載漏れ、遮断を決めた層の表示と判定の一致を縛る総当たりのテスト。開発者が決めることは [decision-log.md](decision-log.md) G-42〜G-44
+  - 第 3 弾: [開発者の指摘をためる(教訓の台帳と `/rule-feedback`)](specs/2026-12-01-factory-lessons-ledger.md)(完了レビューのみ)。指摘を受け取って台帳に残すところまで。守らせる部分は、あとの PRD
   - 第 2 弾: [信号の読み取り、トークンの権限分離、自動無効化の通知](specs/2026-12-01-factory-signals-and-token-scopes.md) は完了し、main に入った(追加の環境変数を設定するまで、挙動は変わらない)。積み残し: 信号の集計の索引と SQL 化、本文を抜いた照合の一覧。裁定は [decision-log.md](decision-log.md) G-52〜G-59
   - 第 1 弾: [ルールの区分の機械判定と、2 つずつのシミュレーション](specs/2026-12-01-factory-rule-classification.md) は完了し、main に入った(道具だけ。マージの可否にはまだ使っていない)。小粒の積み残し: コードの文字列から語彙を拾う処理の穴、対象ではないルールの無効化を別の種類に分ける、main の版を読み込む経路のテスト、`--out` の相対パスと build の前置き。裁定は [decision-log.md](decision-log.md) G-45〜G-51
 - **CX-02 job 27「2択クイズ」** — rule PR #41 の `diff-guard` / `quality` / `rule-tests` は成功したが、
