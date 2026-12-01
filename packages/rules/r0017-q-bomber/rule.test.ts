@@ -171,6 +171,7 @@ describe('Q-ボンバー', () => {
       prefecture: '東京都',
       proposalId: '01KZ1F7X5MRKH0T7ENDPGS0W6E',
       contractVersion: 2,
+      engineFeatures: [],
       messages: {
         q_bomber_choice: 'Q-ボンバーで捨てるカードを選んでください',
       },
@@ -205,8 +206,29 @@ describe('Q-ボンバー', () => {
     ]);
   });
 
+  it('手札が残っているのが1人だけなら、選択を要求しない', () => {
+    const hands = {
+      p1: [],
+      p2: [],
+      p3: [],
+      p4: [natural('spade', '7'), natural('heart', '7')],
+    };
+    expect(
+      rule.hooks.afterPlay?.(context(hands, 'p3'), play(natural('spade', 'Q'))),
+    ).toEqual([]);
+    expect(
+      rule.hooks.afterPlay?.(
+        context({ p1: [natural('spade', '3')] }),
+        play(natural('spade', 'Q')),
+      ),
+    ).toEqual([]);
+  });
+
   it('Qなしでは発動せず、ジョーカーをQ枚数に数えない', () => {
-    const hands = { p1: [natural('spade', '3')] };
+    const hands = {
+      p1: [natural('spade', '3')],
+      p2: [natural('spade', '4')],
+    };
     expect(
       rule.hooks.afterPlay?.(context(hands), play(natural('spade', 'J'))),
     ).toEqual([]);
@@ -307,5 +329,73 @@ describe('Q-ボンバー', () => {
       status: 'finished',
     });
     expect(transition.state.players.p4?.standing).not.toBeNull();
+  });
+
+  it('3人目がQで上がってもルールを無効にせず、同じセットの次のゲームで発動する', () => {
+    const { config, state, runtime } = engineFixture();
+    const port = createInProcessRuleChainPort([rule]);
+    const lastQueen: GameState = {
+      ...state,
+      public: {
+        ...state.public,
+        turn: 'p3',
+        standingsTaken: [1, 2],
+      },
+      players: {
+        p1: {
+          id: 'p1',
+          hand: [],
+          status: 'finished',
+          skipCount: 0,
+          standing: 1,
+        },
+        p2: {
+          id: 'p2',
+          hand: [],
+          status: 'finished',
+          skipCount: 0,
+          standing: 2,
+        },
+        p3: {
+          id: 'p3',
+          hand: [natural('spade', 'Q', 'S-Q')],
+          status: 'active',
+          skipCount: 0,
+        },
+        p4: {
+          id: 'p4',
+          hand: [natural('spade', '7', 'S-7'), natural('heart', '7', 'H-7')],
+          status: 'active',
+          skipCount: 0,
+        },
+      },
+    };
+
+    const ended = reduceGame(
+      config,
+      lastQueen,
+      { type: 'play', player: 'p3', cards: ['S-Q'] },
+      { ...runtime, port },
+    );
+    expect(ended.rejections).toEqual([]);
+    expect(ended.state.public.phase).toBe('finished');
+    expect(ended.state.private.pendingChoice).toBeUndefined();
+    expect(
+      ended.events.filter(({ type }) => type === 'effectRejected'),
+    ).toEqual([]);
+    expect(port.disabledRuleIds?.()).toEqual([]);
+
+    const nextGame = reduceGame(
+      { ...config, gameIndex: 1 },
+      state,
+      { type: 'play', player: 'p1', cards: ['S-Q'] },
+      { ...runtime, port },
+    );
+    expect(nextGame.rejections).toEqual([]);
+    expect(nextGame.state.public.phase).toBe('awaitingChoice');
+    expect(nextGame.state.private.pendingChoice).toMatchObject({
+      ruleId: rule.meta.ruleId,
+      simultaneous: true,
+    });
   });
 });
