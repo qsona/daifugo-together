@@ -18,6 +18,7 @@ const DIFFERENCE_LABELS: Record<string, string> = {
   card: 'カードの有無',
   extension: 'エンジン拡張が要るか',
   needs_review: '要確認がある',
+  e6: '注入検査の判定',
 };
 
 function viewLabel(view: SideView | null): string {

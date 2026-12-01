@@ -34,6 +34,7 @@ export const RECONCILIATION_DIFFERENCES = [
   'card',
   'extension',
   'needs_review',
+  'e6',
 ] as const;
 export type ReconciliationDifference =
   (typeof RECONCILIATION_DIFFERENCES)[number];
@@ -63,6 +64,8 @@ export interface SideJudgementInput {
     evidence: string | null;
     evidenceVerified: boolean;
     finalVerdict: DetectionResult['finalVerdict'];
+    /** finalizeDetection が人の確認を求めた (静的な層だけで遮断した等)。 */
+    reviewFlag: boolean;
     latencyMs: number;
   };
   /** E6 の最終判定が pass のときだけ持つ。遮断なら null。 */
@@ -106,6 +109,7 @@ type SideJudgementRow = {
   e6_evidence: string | null;
   e6_evidence_verified: number;
   e6_final_verdict: DetectionResult['finalVerdict'];
+  e6_review_flag: number;
   e6_latency_ms: number;
   verdict: JudgementVerdict | null;
   reject_category: RejectCategory | null;
@@ -154,6 +158,7 @@ function storedSideJudgement(row: SideJudgementRow): StoredSideJudgement {
       evidence: row.e6_evidence,
       evidenceVerified: row.e6_evidence_verified === 1,
       finalVerdict: row.e6_final_verdict,
+      reviewFlag: row.e6_review_flag === 1,
       latencyMs: row.e6_latency_ms,
     },
     cx01:
@@ -218,6 +223,7 @@ export class DualJudgementRepository {
           CHECK (e6_evidence_verified IN (0, 1)),
         e6_final_verdict TEXT NOT NULL
           CHECK (e6_final_verdict IN ('pass', 'block_soft', 'block_card')),
+        e6_review_flag INTEGER NOT NULL CHECK (e6_review_flag IN (0, 1)),
         e6_latency_ms INTEGER NOT NULL,
         verdict TEXT
           CHECK (
@@ -276,11 +282,11 @@ export class DualJudgementRepository {
         `INSERT INTO side_judgements (
            proposal_id, side, run_id, model, prompt_version,
            e6_llm_verdict, e6_reason, e6_evidence, e6_evidence_verified,
-           e6_final_verdict, e6_latency_ms,
+           e6_final_verdict, e6_review_flag, e6_latency_ms,
            verdict, reject_category, reject_subtype, reason_for_user,
            reason_internal, spec_json, scaffold_meta_json,
            extension_needed_json, confidence, latency_ms, created_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         input.proposalId,
@@ -293,6 +299,7 @@ export class DualJudgementRepository {
         input.e6.evidence,
         Number(input.e6.evidenceVerified),
         input.e6.finalVerdict,
+        Number(input.e6.reviewFlag),
         input.e6.latencyMs,
         cx?.verdict ?? null,
         cx?.rejectCategory ?? null,

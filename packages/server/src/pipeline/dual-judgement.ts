@@ -41,6 +41,12 @@ export interface SideView {
   card: boolean;
   /** CX-01 まで進んだときのプロンプトの版。E6 で遮断なら null。 */
   promptVersion: string | null;
+  /** E6 で遮断したときの、注入検査の中身。CX-01 まで進んだら null。 */
+  e6: {
+    finalVerdict: 'block_soft' | 'block_card';
+    llmVerdict: string;
+    reviewFlag: boolean;
+  } | null;
 }
 
 export type ReconcileResult =
@@ -149,6 +155,11 @@ export function codexView(
       rejectCategory: 'inappropriate',
       card: check.finalVerdict === 'block_card',
       promptVersion: null,
+      e6: {
+        finalVerdict: check.finalVerdict,
+        llmVerdict: check.llmVerdict,
+        reviewFlag: check.reviewFlag,
+      },
     };
   }
   if (!judgement) return null;
@@ -163,6 +174,14 @@ export function sideView(judgement: StoredSideJudgement): SideView {
       rejectCategory: 'inappropriate',
       card: judgement.e6.finalVerdict === 'block_card',
       promptVersion: null,
+      e6: {
+        finalVerdict:
+          judgement.e6.finalVerdict === 'pass'
+            ? 'block_soft'
+            : judgement.e6.finalVerdict,
+        llmVerdict: judgement.e6.llmVerdict,
+        reviewFlag: judgement.e6.reviewFlag,
+      },
     };
   }
   return cxView(judgement.cx01, judgement.promptVersion);
@@ -185,17 +204,45 @@ function cxView(
       judgement.verdict === 'reject' ? judgement.rejectCategory : null,
     card: false,
     promptVersion,
+    e6: null,
   };
 }
 
 /**
- * 2 つの判定を照合する。拡張の一致を先に見る (拡張は needs_review で表すので、
+ * 2 つの判定を照合する。
+ *
+ * どちらかが E6 で遮断したときは、両側とも E6 で遮断し、最終判定と L3 の判定が
+ * 同じで、どちらも人の確認を求めていない (reviewFlag=false) ときだけ一致とする。
+ * 最終判定は同じ L0〜L2 から計算するので、静的な層 (L1 の hard パターン等) だけで
+ * 決まる遮断は L3 が割れていても同じ値になる。最終判定だけを比べると、2 つの側が
+ * 同じ判定を出していないのにカードが自動で出てしまう。
+ *
+ * CX-01 では拡張の一致を先に見る (拡張は needs_review で表すので、
  * 「needs_review ならずれ」を先に評価すると拡張の一致に届かない)。
  */
 export function compareViews(
   codex: SideView,
   claude: SideView,
 ): { outcome: ReconciliationOutcome; differences: ReconciliationDifference[] } {
+  if (codex.e6 !== null || claude.e6 !== null) {
+    const agreed =
+      codex.e6 !== null &&
+      claude.e6 !== null &&
+      codex.e6.finalVerdict === claude.e6.finalVerdict &&
+      codex.e6.llmVerdict === claude.e6.llmVerdict &&
+      !codex.e6.reviewFlag &&
+      !claude.e6.reviewFlag;
+    if (!agreed) {
+      return {
+        outcome: 'mismatch',
+        differences: codex.card === claude.card ? ['e6'] : ['e6', 'card'],
+      };
+    }
+    return {
+      outcome: codex.card ? 'match_card' : 'match_reject',
+      differences: [],
+    };
+  }
   if (codex.decision === 'extension' && claude.decision === 'extension') {
     return { outcome: 'match_extension', differences: [] };
   }
@@ -430,6 +477,7 @@ export class DualJudgementService {
           e6.result.layers.llm !== null &&
           e6.result.layers.llm.evidenceVerified,
         finalVerdict: e6.result.finalVerdict,
+        reviewFlag: e6.result.reviewFlag,
         latencyMs: e6.l3.latencyMs,
       },
       cx01,

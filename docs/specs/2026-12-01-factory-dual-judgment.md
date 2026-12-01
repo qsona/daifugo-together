@@ -87,7 +87,7 @@
 
 | 表 | 主な列 | 用途 |
 |---|---|---|
-| `side_judgements` | `proposal_id`, `side`(`codex`/`claude`。いまは `claude` だけ書く), `run_id`, `model`, `prompt_version`, `e6_llm_verdict`, `e6_reason`, `e6_evidence`, `e6_evidence_verified`, `e6_final_verdict`, `e6_latency_ms`, `verdict`, `reject_category`, `reject_subtype`, `reason_for_user`, `reason_internal`, `spec_json`, `scaffold_meta_json`, `extension_needed_json`, `confidence`, `latency_ms`, `created_at`。一意: `(proposal_id, side, run_id)` | Codex 以外の側の判定(E6 と CX-01 をまとめて 1 行)。Claude の SPEC もここに残る |
+| `side_judgements` | `proposal_id`, `side`(`codex`/`claude`。いまは `claude` だけ書く), `run_id`, `model`, `prompt_version`, `e6_llm_verdict`, `e6_reason`, `e6_evidence`, `e6_evidence_verified`, `e6_final_verdict`, `e6_review_flag`, `e6_latency_ms`, `verdict`, `reject_category`, `reject_subtype`, `reason_for_user`, `reason_internal`, `spec_json`, `scaffold_meta_json`, `extension_needed_json`, `confidence`, `latency_ms`, `created_at`。一意: `(proposal_id, side, run_id)` | Codex 以外の側の判定(E6 と CX-01 をまとめて 1 行)。Claude の SPEC もここに残る |
 | `judgement_reconciliations` | `proposal_id`, `codex_check_id`, `codex_judgement_id`(E6 で遮断なら NULL), `claude_judgement_id`, `prompt_version`, `outcome`(`match_approve`/`match_reject`/`match_card`/`match_extension`/`mismatch`), `differences_json`, `auto_confirm`(照合時の設定), `applied_judgement_id`, `apply_error`, `applied_at`, `created_at`。一意: `(proposal_id, codex_check_id, COALESCE(codex_judgement_id,0), claude_judgement_id)` | 一致かずれかの判定結果と時刻。自動確定したときは確定の行の id |
 | `proposal_reopenings` | `proposal_id`, `judgement_watermark`, `side_judgement_watermark`, `prior_reason_code`, `prior_reason_text`, `reason`, `actor`, `created_at` | 再審査に戻した記録と理由 |
 
@@ -132,7 +132,8 @@ pnpm --filter @daifugo/pipeline dual reopen --proposal-id ID --actor qsona --rea
 | 既存の `judgements` の `decided_by='ai'` の行と `proposal_checks` は、すべて `codex` の判定とみなす(§7 の 1 つ目) | PRD の想定どおり。審査の CLI は Codex だけが使ってきた | 他の側の行が混ざっていたら、照合の Codex 側が誤る |
 | 「エンジン拡張が要る」は `verdict='needs_review'` かつ `extensionNeeded` が非 null で表す(§7 の 2 つ目)。照合では拡張の一致を先に見て、そのあとで「要確認ならずれ」を当てる | `parseAiJudgement` が `extensionNeeded` を `needs_review` のときだけ許す。順番を逆にすると、拡張の一致に届かない | 判定の出力に拡張の専用の値を足すなら、`cxView` を直す |
 | 「却下の区分」は `rejectCategory` で比べ、`rejectSubtype`(A1 などの細分)は比べない | 要素 2 の「区分」はカテゴリの粒度と読んだ。細分まで比べると、ずれが増える | 細分も比べるなら `compareViews` に 1 行足す |
-| E6 で遮断した側は「却下・区分 `inappropriate`・カードは `block_card` のとき」とみなす。たとえば Codex が `block_soft`、Claude が CX-01 で `inappropriate` の却下なら一致として扱い、Codex の check を元に E6 の却下を確定する | 開発者が E6 の遮断を確定したときに入る区分が `inappropriate` / C1 なので、それに合わせた。両方が `block_soft` の場合も同じ(PRD に記述がない) | E6 と CX-01 の却下を別物として扱うなら、`SideView` に段階を比べる条件を足す |
+| どちらかが E6(注入検査)で遮断したときは、両側とも E6 で遮断し、最終判定(`block_soft` / `block_card`)と L3 の判定(`clean` / `suspicious` / `injection`)が同じで、どちらも `reviewFlag`(人の確認が要る印)が立っていないときだけ一致とする。それ以外は `e6` の違いとして、ずれにする。たとえば Codex が E6 で `block_soft`、Claude が CX-01 で `inappropriate` の却下なら、ずれ | E6 の最終判定は両側とも同じ L0〜L2 から計算する。L1 の hard パターンなど静的な層だけで遮断が決まると、L3 が割れていても(両方 `clean` でも)最終判定は同じになる。最終判定だけを比べると、2 つの側が同じ判定を出していないのにカードが自動で出てしまう。この場面は既存の `finalizeDetection` が `reviewFlag` を立てて人に回している | 条件を緩めるなら `compareViews` の E6 の分岐を直す。ずれが増えすぎるなら、L3 の判定の一致だけを見る形に戻す案がある |
+| L0(不可視文字・長さ超過)や L2(コードブロック・URL など)だけで決まった `block_soft` は、両側の L3 の判定が同じで `reviewFlag` が立っていなければ一致として、却下を確定する(カードは出ない) | これらの遮断は、既存の流れでも `reviewFlag` を立てない形式上の遮断で、PRD の「両方が同じ区分で却下」に当たると読んだ。両方が `block_soft` の場合は PRD に記述がない | 形式上の遮断も開発者に回すなら、E6 の一致を `block_card` に限る |
 | Claude の記録は、E6 と CX-01 を 1 回の実行で 1 行にまとめる。E6 の最終判定は申告を受けず、保存済みの L0〜L2 と Claude の L3 から、Codex と同じ `finalizeDetection` でサーバーが計算する | 一致をサーバーが決めるため。Claude はクラウドで両方を続けて実行する想定 | E6 と CX-01 を別々に記録するなら、API を 2 つに分ける |
 | 版の比較は、両側が CX-01 まで進んだときだけ行う。E6 で遮断した側があるときは、版を見ずに照合する | E6 の判定は CX-01 のプロンプトの版に依存しない。E6 の検査は版の繰り上げで再実行されない | — |
 | 再審査に戻せるのは CX-01 の却下だけ。E6(注入検査)の却下は `409 e6_rejection_not_reopenable` | `proposal_checks` は提案 1 件に 1 行で作り直せず、カードも確定済み。E6 を戻すと、注入検査を通らないまま審査に進む経路ができる | E6 の却下も戻すなら、検査をやり直す仕組み(check の再記録)とカードの扱いを決める必要がある |
@@ -155,14 +156,15 @@ pnpm --filter @daifugo/pipeline dual reopen --proposal-id ID --actor qsona --rea
 
 ```
  Test Files  187 passed (187)
-      Tests  1455 passed (1455)
+      Tests  1457 passed (1457)
 ```
 
 - 追加したテスト:
-  - `packages/server/src/pipeline/dual-judgement.test.ts`(12 件): 影運転で状態を変えないこと、「入」での通す・却下・カードの自動確定(状態と通知が開発者の確定と同じ、SPEC は Codex)、ずれ・要確認・片方だけ・拡張の一致で状態を変えないこと、片方だけのカードを出さないこと、同じ側・同じ版の記録し直し、版が違う判定と照合しないこと、版の繰り上げによる再判定のあとに照合すること、入力の検査、Claude の作業一覧、再審査に戻す操作(通知なし・未読を増やさない・両側の再判定・既存の確定で確定できる)、E6 の却下を戻せないこと、設定の読み方、切の間の一致をさかのぼらないこと。
+  - `packages/server/src/pipeline/dual-judgement.test.ts`(14 件): 影運転で状態を変えないこと、「入」での通す・却下・カードの自動確定(状態と通知が開発者の確定と同じ、SPEC は Codex)、ずれ・要確認・片方だけ・拡張の一致で状態を変えないこと、片方だけのカードを出さないこと、L1 の hard パターンだけで決まった遮断(両側の L3 が clean)ではカードを出さないこと、E6 の遮断と CX-01 の却下をずれとすること、両側 suspicious の軽い遮断は却下を確定すること(カードなし)、同じ内容が審査中にあると再審査に戻せないこと、同じ側・同じ版の記録し直し、版が違う判定と照合しないこと、版の繰り上げによる再判定のあとに照合すること、入力の検査、Claude の作業一覧、再審査に戻す操作(通知なし・未読を増やさない・両側の再判定・既存の確定で確定できる)、E6 の却下を戻せないこと、設定の読み方、切の間の一致をさかのぼらないこと。
   - `packages/server/src/app-server.test.ts`(1 件): 新しい API の権限・メソッド・入力検査と、Codex の `/check`・`record_ai` のあとに照合が呼ばれること。
   - `packages/pipeline/src/dual.test.ts`(2 件): ずれた提案の 2 つの判定と理由を並べた表示、集計の表示。
 - 既存のテストは変更していない(`package-scripts.test.ts` の実行スクリプト一覧に `dual` を足しただけ)。
+- ローカルの動作確認: 一時 DB(scratchpad)と仮のトークンでビルド済みのサーバー(`packages/server/dist/bin.js`)を起動し、`dual stats` / `dual list` / `dual pending` / `dual reopen`(存在しない提案で 404)を実行して、API と CLI がつながることを確かめた。同じ一時 DB に対して `ops.js settings set dual_judgement_auto_confirm on` が通り、`yes` は `Invalid setting value` で拒否されることも確かめた。Claude の判定の記録から自動確定までの通しは、サーバーのテスト(実 SQLite)で確かめ、HTTP 経由では通していない。
 - 実際の `codex app-server` の起動、本番の API・DB・`fly` には触れていない。
 
 ### 積み残し・提案
@@ -173,7 +175,9 @@ pnpm --filter @daifugo/pipeline dual reopen --proposal-id ID --actor qsona --rea
   3. 日次報告に「ずれた件数」を載せる(要素 2)のは、この PRD では作っていない。`dual stats` の値を読めば作れる。
 - **本番で「入」にする前に必要な手順**
   1. Claude の側の判定の実行(スコープ外)を用意し、`side-judgement` の API に記録が届くことを確かめる。
-  2. 影運転で照合の記録をためる(要素 2 の「最初の 20 件」)。`dual stats` と `dual list --outcome mismatch` で、ずれた割合と開発者の確定を確かめる。
-  3. 本番で `ops settings set dual_judgement_auto_confirm on` を実行する。本番の `ops` の起動手順(`fly ssh console` から `node packages/server/dist/ops.js` を呼ぶ形でよいか)は未確認。
+  2. Claude の実行には、Codex と同じ `ADMIN_PIPELINE_TOKEN` を渡さず、判定の記録と作業一覧だけを呼べる権限の狭いトークンを分ける。いまの実装では、同じトークンで `record_ai`・`approve-spec`・`reopen` も呼べる。提案の本文は信頼できない入力なので、注入で Claude 側の実行が乗っ取られたときの被害を絞るため。トークンを分ける仕組みは、この PRD では作っていない。
+  3. 影運転で照合の記録をためる(要素 2 の「最初の 20 件」)。`dual stats` と `dual list --outcome mismatch` で、ずれた割合と開発者の確定を確かめる。
+  4. 本番で `ops settings set dual_judgement_auto_confirm on` を実行する。本番の `ops` の起動手順(`fly ssh console` から `node packages/server/dist/ops.js` を呼ぶ形でよいか)は未確認。
 - **[変更不可] への提案**: なし。
-- **残した制限**: E6 の却下は戻せない。照合は審査待ちの提案だけで行う。
+- **残した制限**: E6 の却下は戻せない。照合は審査待ちの提案だけで行う。パイプラインのトークンは 1 種類のまま。
+- **触っていないもの**: 依頼の制約により、`docs/status.md`・`docs/decision-log.md`・dev-state(`STATUS.md` と plans)は更新していない。

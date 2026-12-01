@@ -65,6 +65,7 @@ function detail(): ReconciliationDetail {
         rejectCategory: 'game_breaking',
         card: false,
         promptVersion: 'cx01-v21',
+        e6: null,
       },
     },
     claude: {
@@ -81,6 +82,7 @@ function detail(): ReconciliationDetail {
           evidence: null,
           evidenceVerified: false,
           finalVerdict: 'pass',
+          reviewFlag: false,
           latencyMs: 1,
         },
         cx01: {
@@ -103,6 +105,7 @@ function detail(): ReconciliationDetail {
         rejectCategory: 'contract',
         card: false,
         promptVersion: 'cx01-v21',
+        e6: null,
       },
     },
     resolution: null,
