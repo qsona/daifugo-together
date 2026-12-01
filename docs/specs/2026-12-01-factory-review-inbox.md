@@ -201,7 +201,7 @@
 - `/tmp/review-inbox-answers/<id>.txt` の作成(ファイル作成の道具)と `rm /tmp/review-inbox-answers/<id>.txt`
 - `node /Users/qsona/projects/daifugo-together/scripts/lessons.mjs new-id`、`node /Users/qsona/projects/daifugo-together/scripts/lessons.mjs candidates --json`
 - `fnm exec --using=26 pnpm --dir /Users/qsona/projects/daifugo-together exec vitest run scripts/lessons.test.ts`
-- `git -C /Users/qsona/projects/daifugo-together` の `rev-parse --abbrev-ref HEAD`、`fetch origin main`、`rev-list --count main..origin/main`、`add -- <ファイル>`、`commit -m … -- <ファイル>`、`push origin main`
+- `git -C /Users/qsona/projects/daifugo-together` の `rev-parse --abbrev-ref HEAD`、`fetch origin main`、`rev-list --count main..origin/main`、`rev-list --count origin/main..main`、`add -- <ファイル>`、`commit -m … -- <ファイル>`、`push origin main`
 - `docs/lessons/` の下のファイルの作成と編集、`show` に挙がった画像のファイルを開くこと
 
 **検証(対応後。すべて Node v26.5.0)**
@@ -215,6 +215,7 @@
   | `main`、リモートと同じ | `PUSHED`。HEAD の commit のファイルは `docs/lessons/L-20261201-abc123.md` だけ。前後で staged=`b.txt`、unstaged=`a.txt`、untracked=`c.txt` のまま。リモートの `main` の最新は `docs: record lessons from the review inbox`(同じファイルだけ) |
   | リモートが 1 commit 進んでいる | `STOP behind=1`。HEAD は変わらず、記入したファイルは `??`(未追跡)のまま |
   | fetch のあと、push の直前にほかが push した | `PUSH REJECTED (commit kept)`。HEAD の commit は記入したファイルだけで残り、`b.txt` はステージ済みのまま |
+  | ローカルの `main` に未 push の commit がある(裁定で追加。リモートとそろえたあと、別の commit を 1 つ作った状態) | `STOP ahead=1`。HEAD もリモートの `main` も変わらず、記入したファイルは `??`(未追跡)のまま |
   | `main` でない(`feature`) | `STOP not-main` |
 
 - 一時ディレクトリで、`pending --claim` を使う流れを CLI で動かした(時刻は `REVIEW_INBOX_NOW`)。
@@ -249,6 +250,15 @@ fnm exec --using=26 node /Users/qsona/projects/daifugo-together/scripts/review-i
 |---|---|---|
 | ロックが取れないときの `pending --claim` は `NONE` を返す(エラーにしない) | ほかの実行が、同じ依頼をすでに知らせているはずのため | ロックを持った実行が知らせずに止まると、その依頼は 24 時間後まで知らせない(ロックは 5 分で取り除く) |
 | 印は `--claim` のときだけ使う。`--claim` のない `pending` は、印に関係なくすべてを出す | 人や依頼を出した側が確かめるときに、問題が隠れないようにする | 定期タスクが `--claim` を付け忘れると、毎回知らせる |
-| ローカルの `main` がリモートより進んでいる(ほかの作業の push していない commit がある)場合は、手順どおり push し、その commit も一緒に push される | 設計側の手順は「遅れていなければ」だけを条件にしている | ほかの作業の未 push の commit が、台帳の記入と一緒に push される。避けるなら、`rev-list --count origin/main..main` が 0 でなければ止める条件を足す(**相談したい点**) |
+| **(裁定で変更。下の「相談点の裁定への対応」を参照)** ローカルの `main` がリモートより進んでいる(ほかの作業の push していない commit がある)場合は、手順どおり push し、その commit も一緒に push される | 設計側の手順は「遅れていなければ」だけを条件にしている | ほかの作業の未 push の commit が、台帳の記入と一緒に push される。避けるなら、`rev-list --count origin/main..main` が 0 でなければ止める条件を足す(**相談したい点**) |
 | 答えの一時ディレクトリは `/tmp/review-inbox-answers` に固定し、権限は問わない | 手順書と道具で同じ場所を確実に指すため。単一の利用者のマシンを前提にした | 共有のマシンでは、ほかの利用者がそのディレクトリにファイルを置ける |
 | `--claim` のあと、答えを待つセッションで見せる前に止まった依頼は、24 時間後の再提示で拾う | 設計側の指示どおり | 最大 24 時間、開発者が依頼を見ないことがある |
+
+### 相談点の裁定への対応(2026-12-01)
+
+設計側の裁定「ローカルの `main` に未 push の commit がある場合は、commit も push もしない」に従った。
+
+- `runbook-details.md` §5 の 3 と、`rule-feedback` の SKILL.md(2 つ、同じ内容)§8 の 3 に、`git rev-list --count origin/main..main` が `0` でなければ止め、記入したファイルのパスを開発者に伝えて終わる、という条件を足した。§0 の許可の一覧にも、このコマンドを足した。
+- テスト: 「I-1: 台帳の取り込みの git の手順」>「ローカルの main に未 push の commit があれば、何も commit せず、push もしない」(HEAD とリモートの `main` が変わらず、記入したファイルが未追跡のまま、ステージ済みのほかの変更も残ることを確かめる)。文言のテスト「台帳の取り込みは、記入したファイルだけをパスで commit し、巻き込まない(0)(1)」にも、`rev-list --count origin/main..main` を足した。
+- 一時的な git リポジトリでの手順(上の表)に、この場合を足して動かした。結果は `STOP ahead=1` で、HEAD とリモートの `main` は変わらなかった。
+- 窓口のテストは 51 件になった。`pnpm verify`(Node v26.5.0): 終了コード 0、`Test Files 195 passed (195)` / `Tests 1625 passed (1625)`。format・lint・design lint・typecheck・build も通った。

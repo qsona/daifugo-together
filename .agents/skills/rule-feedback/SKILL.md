@@ -168,6 +168,6 @@ reason: (教訓にしない理由を 1 行。本文の引用はしない)
 
 1. 台帳の検査(`scripts/lessons.test.ts`)だけを走らせる。落ちたら、自分が記入したファイルだけを直す。関係のない理由で落ちたテストは直さない。
 2. checkout が `main` でなければ、commit も push もしない。記入したファイルのパスを開発者に伝えて終わる。
-3. `git fetch origin main` のあと、`git rev-list --count main..origin/main` が `0` でなければ(ローカルの `main` がリモートより遅れていれば)、commit しない。記入したファイルのパスを伝えて終わる。pull、rebase、reset、stash はしない。
+3. `git fetch origin main` のあと、`git rev-list --count main..origin/main` が `0` でなければ(ローカルの `main` がリモートより遅れていれば)、または `git rev-list --count origin/main..main` が `0` でなければ(ローカルの `main` に push していない commit があれば)、commit も push もしない。記入したファイルのパスを伝えて終わる。pull、rebase、reset、stash はしない。
 4. 遅れていなければ、記入したファイルだけを、パスを指定して commit する(`git add -- <記入したファイル>` のあと `git commit -m "…" -- <記入したファイル>`)。`git add -A`、`git add .`、`git commit -a` は使わない。
 5. `git push origin main`。拒まれたら、commit を残したまま、その旨を開発者に伝えて終わる。pull、rebase、reset、`--force`、`--no-verify` は使わない。

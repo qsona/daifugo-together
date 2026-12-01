@@ -891,6 +891,7 @@ describe('手順書(I-1・I-2・M-4・M-6・M-7・M-9)', () => {
       for (const text of [details, skills[index]!]) {
         expect(text).toContain('git fetch origin main');
         expect(text).toContain('rev-list --count main..origin/main');
+        expect(text).toContain('rev-list --count origin/main..main');
         expect(text).toContain('add -- <記入したファイル>');
         expect(text).toContain('-- <記入したファイル>');
         expect(text).toContain(
@@ -942,6 +943,9 @@ function commitLessons(
   git(repo, 'fetch', 'origin', 'main');
   if (git(repo, 'rev-list', '--count', 'main..origin/main') !== '0') {
     return 'behind';
+  }
+  if (git(repo, 'rev-list', '--count', 'origin/main..main') !== '0') {
+    return 'ahead';
   }
   git(repo, 'add', '--', ...files);
   git(
@@ -1013,6 +1017,22 @@ describe('I-1: 台帳の取り込みの git の手順', () => {
     const before = git(repo, 'rev-parse', 'HEAD');
     expect(commitLessons(repo, [lesson])).toBe('behind');
     expect(git(repo, 'rev-parse', 'HEAD')).toBe(before);
+    expect(git(repo, 'status', '--porcelain', '--', lesson)).toBe(
+      `?? ${lesson}`,
+    );
+    expect(git(repo, 'diff', '--cached', '--name-only')).toBe('b.txt');
+  });
+
+  it('ローカルの main に未 push の commit があれば、何も commit せず、push もしない', () => {
+    const { remote, repo, lesson } = gitFixture();
+    writeFileSync(join(repo, 'f.txt'), 'other work\n');
+    git(repo, 'add', 'f.txt');
+    git(repo, 'commit', '-m', 'other unpushed work', '--', 'f.txt');
+    const before = git(repo, 'rev-parse', 'HEAD');
+    const remoteBefore = git(remote, 'rev-parse', 'main');
+    expect(commitLessons(repo, [lesson])).toBe('ahead');
+    expect(git(repo, 'rev-parse', 'HEAD')).toBe(before);
+    expect(git(remote, 'rev-parse', 'main')).toBe(remoteBefore);
     expect(git(repo, 'status', '--porcelain', '--', lesson)).toBe(
       `?? ${lesson}`,
     );

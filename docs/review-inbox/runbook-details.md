@@ -23,7 +23,7 @@ fnm exec --using=26 node /Users/qsona/projects/daifugo-together/scripts/review-i
   | 教訓の番号を出す | `node /Users/qsona/projects/daifugo-together/scripts/lessons.mjs new-id` |
   | `lesson-check` の元のコメントを読む | `node /Users/qsona/projects/daifugo-together/scripts/lessons.mjs candidates --json`(GitHub は読み取りだけ) |
   | 台帳の形を確かめる | `fnm exec --using=26 pnpm --dir /Users/qsona/projects/daifugo-together exec vitest run scripts/lessons.test.ts` |
-  | 台帳の取り込み(§5) | `git -C /Users/qsona/projects/daifugo-together rev-parse --abbrev-ref HEAD`、`git -C /Users/qsona/projects/daifugo-together fetch origin main`、`git -C … rev-list --count main..origin/main`、`git -C … add -- <記入したファイル>`、`git -C … commit -m "…" -- <記入したファイル>`、`git -C … push origin main` |
+  | 台帳の取り込み(§5) | `git -C /Users/qsona/projects/daifugo-together rev-parse --abbrev-ref HEAD`、`git -C /Users/qsona/projects/daifugo-together fetch origin main`、`git -C … rev-list --count main..origin/main`、`git -C … rev-list --count origin/main..main`、`git -C … add -- <記入したファイル>`、`git -C … commit -m "…" -- <記入したファイル>`、`git -C … push origin main` |
   | 台帳に書く | `docs/lessons/` の下のファイルを作る・直す(§4) |
 
   `lessons.mjs` で使ってよいのは `new-id` と `candidates --json` だけ。`inbox` の `add`・`withdraw`・`mark-presented` は使わない。
@@ -89,7 +89,7 @@ fnm exec --using=26 node /Users/qsona/projects/daifugo-together/scripts/review-i
 
    落ちたら、**自分が記入したファイルだけ**を直す。自分の記入と関係のない理由で落ちたテストは直さない。直せなければ、ファイルを残したまま開発者に知らせて終わる。
 2. `git -C <repo> rev-parse --abbrev-ref HEAD` が `main` でなければ、commit も push もしない。記入したファイルのパスを開発者に伝えて終わる。
-3. `git fetch origin main` をする(`git -C <repo> fetch origin main`)。`git -C <repo> rev-list --count main..origin/main` が `0` でなければ(ローカルの `main` がリモートより遅れていれば)、commit しない。記入したファイルのパスを伝えて終わる。pull、rebase、reset、stash はしない。
+3. `git fetch origin main` をする(`git -C <repo> fetch origin main`)。`git -C <repo> rev-list --count main..origin/main` が `0` でなければ(ローカルの `main` がリモートより遅れていれば)、commit しない。`git -C <repo> rev-list --count origin/main..main` が `0` でなければ(ローカルの `main` に、ほかの作業の push していない commit があれば)、commit も push もしない。どちらの場合も、記入したファイルのパスを伝えて終わる。pull、rebase、reset、stash はしない。
 4. 遅れていなければ、**記入したファイルだけを、パスを指定して** commit する。
 
    ```sh
