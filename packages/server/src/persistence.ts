@@ -22,6 +22,8 @@ import {
 import { InjectionRepository } from './injection/repository.js';
 import { EvaluationRepository } from './evaluation/repository.js';
 import { OperationsRepository } from './operations/repository.js';
+import { SignalsRepository } from './operations/signals-repository.js';
+import { RuleDisableAlertRepository } from './alerts/rule-disable-alerts.js';
 import { DualJudgementRepository } from './pipeline/dual-repository.js';
 import { PipelineRepository } from './pipeline/repository.js';
 import type {
@@ -303,6 +305,8 @@ export class SqlitePersistence implements RoomPersistencePort {
   readonly auth: AuthRepository;
   readonly injection: InjectionRepository;
   readonly operations: OperationsRepository;
+  readonly signals: SignalsRepository;
+  readonly ruleDisableAlerts: RuleDisableAlertRepository;
   readonly evaluations: EvaluationRepository;
   readonly pipeline: PipelineRepository;
   readonly dualJudgements: DualJudgementRepository;
@@ -518,6 +522,8 @@ export class SqlitePersistence implements RoomPersistencePort {
     this.evaluations = new EvaluationRepository(this.#sqlite);
     this.operations = new OperationsRepository(this.#sqlite);
     this.admin = new AdminRepository(this.#sqlite, this.operations);
+    this.signals = new SignalsRepository(this.#sqlite);
+    this.ruleDisableAlerts = new RuleDisableAlertRepository(this.#sqlite);
   }
 
   roomManagerOptions(): Pick<RoomManagerOptions, 'persistence'> {

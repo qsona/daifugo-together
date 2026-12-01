@@ -30,6 +30,16 @@ import {
 } from './admin/auth.js';
 import { AdminConsole } from './admin/console.js';
 import { loadAdminTrafficDashboardWithToken } from './operations/dashboard-local.js';
+import { scopedAdminTokensFromEnvironment } from './admin/token-scopes.js';
+import {
+  FactorySignalsService,
+  versionFromImageRef,
+} from './operations/signals.js';
+import {
+  createDiscordWebhookSender,
+  parseDiscordWebhookUrl,
+  RuleDisableAlerter,
+} from './alerts/rule-disable-alerts.js';
 
 function errorFields(error: unknown): Record<string, unknown> {
   return error instanceof Error
@@ -67,6 +77,31 @@ const adminPipelineToken = process.env.ADMIN_PIPELINE_TOKEN;
 if (adminPipelineToken !== undefined && adminPipelineToken.length < 32) {
   throw new Error('ADMIN_PIPELINE_TOKEN must be at least 32 characters');
 }
+// 空なら、その権限のトークンは存在しない (いまと同じ挙動)。
+const adminScopedTokens = scopedAdminTokensFromEnvironment(
+  process.env,
+  adminPipelineToken,
+);
+// 空なら通知しない (行も残さず、外へも送らない)。値はログに出さない。
+const ruleAlertWebhookValue = process.env.RULE_ALERT_DISCORD_WEBHOOK_URL;
+const ruleAlertWebhook = parseDiscordWebhookUrl(ruleAlertWebhookValue);
+if (ruleAlertWebhookValue?.trim() && !ruleAlertWebhook) {
+  writeLog('error', 'rule_alert_webhook_invalid');
+}
+const ruleDisableAlerter = ruleAlertWebhook
+  ? new RuleDisableAlerter(
+      persistence.ruleDisableAlerts,
+      createDiscordWebhookSender(ruleAlertWebhook),
+      { onError: (event, fields) => writeLog('error', event, fields) },
+    )
+  : undefined;
+const flushRuleDisableAlerts = (): void => {
+  void ruleDisableAlerter?.flush().catch(() => undefined);
+};
+const ruleAlertTimer = ruleDisableAlerter
+  ? setInterval(flushRuleDisableAlerts, 5 * 60_000)
+  : undefined;
+ruleAlertTimer?.unref();
 const publicOrigin =
   process.env.PUBLIC_ORIGIN ?? `http://localhost:${String(port)}`;
 const aiTurnLogs = new AiTurnLogAggregator();
@@ -230,6 +265,11 @@ const rules = new RuleRegistryService(persistence.rules, codeRules, {
       ruleId: rule.id,
       incidentId: incident.id,
     });
+    if (ruleDisableAlerter) {
+      // 無効化と同じトランザクションで未送信の行を残し、コミットのあとで送る。
+      ruleDisableAlerter.record(rule, incident);
+      setImmediate(flushRuleDisableAlerts);
+    }
   },
   onLoadFailure: (rule, incident) => {
     writeLog('error', 'rule_load_failure', {
@@ -266,6 +306,8 @@ for (const rule of registrySync.reverted) {
 for (const failure of registrySync.failures) {
   writeLog('error', 'rule_registry_sync_failed', { ...failure });
 }
+// 前回の起動で送れなかった通知を送り直す。
+flushRuleDisableAlerts();
 const adminConsole = createAdminConsole?.(notifications, rules);
 const roomManager = new RoomManager({
   ...persistence.roomManagerOptions(),
@@ -285,6 +327,24 @@ const roomManager = new RoomManager({
     },
   },
 });
+const dualJudgements = new DualJudgementService(
+  persistence.dualJudgements,
+  persistence.pipeline,
+  persistence.proposals,
+  persistence.injection,
+  pipelineJudgements,
+  {
+    // 再デプロイなしで切り替えられるよう、照合のたびに settings を読む。
+    autoConfirmEnabled: () =>
+      persistence.evaluations.dualJudgementAutoConfirm(),
+    reopenEnabled: () => persistence.evaluations.proposalReopenEnabled(),
+    onError: (error, { proposalId }) =>
+      writeLog('error', 'dual_judgement_reconcile_failed', {
+        proposalId,
+        ...errorFields(error),
+      }),
+  },
+);
 const app = createAppServer({
   webDistDir: resolve(process.env.WEB_DIST_DIR ?? 'packages/web/dist'),
   ...(adminConsole ? { adminConsole } : {}),
@@ -310,6 +370,7 @@ const app = createAppServer({
   ),
   ...(adminPipelineToken
     ? {
+        adminScopedTokens,
         adminScreening: {
           token: adminPipelineToken,
           service: new LocalScreeningService(
@@ -320,25 +381,7 @@ const app = createAppServer({
         adminPipeline: {
           token: adminPipelineToken,
           service: pipelineJudgements,
-          dual: new DualJudgementService(
-            persistence.dualJudgements,
-            persistence.pipeline,
-            persistence.proposals,
-            persistence.injection,
-            pipelineJudgements,
-            {
-              // 再デプロイなしで切り替えられるよう、照合のたびに settings を読む。
-              autoConfirmEnabled: () =>
-                persistence.evaluations.dualJudgementAutoConfirm(),
-              reopenEnabled: () =>
-                persistence.evaluations.proposalReopenEnabled(),
-              onError: (error, { proposalId }) =>
-                writeLog('error', 'dual_judgement_reconcile_failed', {
-                  proposalId,
-                  ...errorFields(error),
-                }),
-            },
-          ),
+          dual: dualJudgements,
           jobs: new PipelineJobService(
             persistence.pipeline,
             persistence.proposals,
@@ -349,6 +392,13 @@ const app = createAppServer({
         adminRules: {
           token: adminPipelineToken,
           service: rules,
+        },
+        adminSignals: {
+          token: adminPipelineToken,
+          service: new FactorySignalsService(persistence.signals, {
+            version: versionFromImageRef(process.env.FLY_IMAGE_REF),
+            reconciliationStats: () => dualJudgements.stats(),
+          }),
         },
       }
     : {}),
@@ -411,6 +461,7 @@ const shutdown = async (): Promise<void> => {
     await app.beginDrain();
     await app.close();
     clearInterval(aiTurnLogTimer);
+    if (ruleAlertTimer) clearInterval(ruleAlertTimer);
     flushAiTurnLogs();
     persistence.close();
     writeLog('info', 'server_drain_completed');

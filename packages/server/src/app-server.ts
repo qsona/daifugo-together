@@ -1,4 +1,3 @@
-import { createHash, timingSafeEqual } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { access, stat } from 'node:fs/promises';
 import {
@@ -37,6 +36,13 @@ import type { AuthService } from './auth/service.js';
 import type { NotificationService } from './notification/service.js';
 import type { PushService } from './push/service.js';
 import type { AdminConsole } from './admin/console.js';
+import {
+  resolveAdminTokenScope,
+  scopeAllows,
+  type AdminRoute,
+  type ScopedAdminTokens,
+} from './admin/token-scopes.js';
+import type { FactorySignalsService } from './operations/signals.js';
 
 const RELEASE_REMINDER_MS = 48 * 60 * 60 * 1_000;
 const AUTH_FLOW_COOKIE = '__Host-daifugo-auth-flow';
@@ -119,6 +125,16 @@ export interface AppServerOptions {
       'get' | 'enable' | 'disable' | 'priority' | 'conflicts' | 'snapshot'
     >;
   };
+  /** 工場が読む信号 (個人を特定できる情報を含まない集計)。 */
+  adminSignals?: {
+    token: string;
+    service: Pick<FactorySignalsService, 'signals'>;
+  };
+  /**
+   * 権限を絞ったトークン (admin/token-scopes.ts)。どの入口が通るかは
+   * SCOPED_ROUTE_PERMISSIONS で決まる。省略時は全権限のトークンだけが通る。
+   */
+  adminScopedTokens?: ScopedAdminTokens;
 }
 
 export interface AppServer {
@@ -203,13 +219,6 @@ function bearerToken(request: IncomingMessage): string | null {
   return token.length > 0 ? token : null;
 }
 
-function sameSecret(actual: string | null, expected: string): boolean {
-  if (actual === null) return false;
-  const actualHash = createHash('sha256').update(actual).digest();
-  const expectedHash = createHash('sha256').update(expected).digest();
-  return timingSafeEqual(actualHash, expectedHash);
-}
-
 function clientIp(request: IncomingMessage): string {
   const flyClientIp = request.headers['fly-client-ip'];
   return typeof flyClientIp === 'string'
@@ -286,6 +295,31 @@ export function createAppServer(options: AppServerOptions): AppServer {
       windowMs: 60 * 60_000,
     },
   );
+  /**
+   * Bearer トークンの権限を、入口ごとの許可の一覧 (SCOPED_ROUTE_PERMISSIONS) で確かめる。
+   * 通らなければ応答を書いて false を返す。本文の読み取りやサービスの呼び出しより前に呼ぶ。
+   */
+  const authorizeAdmin = (
+    request: IncomingMessage,
+    response: ServerResponse,
+    route: AdminRoute,
+    fullToken: string,
+  ): boolean => {
+    const scope = resolveAdminTokenScope(
+      bearerToken(request),
+      fullToken,
+      options.adminScopedTokens,
+    );
+    if (scope === null) {
+      writeJson(response, 401, { error: 'unauthorized' });
+      return false;
+    }
+    if (!scopeAllows(scope, route)) {
+      writeJson(response, 403, { error: 'forbidden' });
+      return false;
+    }
+    return true;
+  };
   const handleAuth = async (
     request: IncomingMessage,
     response: ServerResponse,
@@ -451,8 +485,20 @@ export function createAppServer(options: AppServerOptions): AppServer {
       writeJson(response, 503, { error: 'admin_rules_unavailable' });
       return true;
     }
-    if (!sameSecret(bearerToken(request), options.adminRules.token)) {
-      writeJson(response, 401, { error: 'unauthorized' });
+    const rulesRoute: AdminRoute = isPriority
+      ? 'rules.priority'
+      : isConflicts
+        ? 'rules.conflictEvents'
+        : snapshotMatch
+          ? 'rules.setSnapshot'
+          : match![2] === 'enable'
+            ? 'rules.enable'
+            : match![2] === 'disable'
+              ? 'rules.disable'
+              : 'rules.get';
+    if (
+      !authorizeAdmin(request, response, rulesRoute, options.adminRules.token)
+    ) {
       return true;
     }
     if (isPriority || isConflicts || snapshotMatch) {
@@ -552,6 +598,35 @@ export function createAppServer(options: AppServerOptions): AppServer {
     );
     return true;
   };
+  const handleAdminSignals = (
+    request: IncomingMessage,
+    response: ServerResponse,
+  ): boolean => {
+    const url = new URL(request.url ?? '/', 'http://localhost');
+    if (url.pathname !== '/admin/factory/signals') return false;
+    if (!options.adminSignals) {
+      writeJson(response, 503, { error: 'admin_signals_unavailable' });
+      return true;
+    }
+    if (
+      !authorizeAdmin(
+        request,
+        response,
+        'factory.signals',
+        options.adminSignals.token,
+      )
+    ) {
+      return true;
+    }
+    if (request.method !== 'GET') {
+      response.setHeader('allow', 'GET');
+      writeJson(response, 405, { error: 'method_not_allowed' });
+      return true;
+    }
+    const result = options.adminSignals.service.signals(url.searchParams);
+    writeJson(response, result.status, result.body);
+    return true;
+  };
   const reconcileAfter = <T extends { status: string }>(
     proposalId: string,
     result: T,
@@ -582,8 +657,16 @@ export function createAppServer(options: AppServerOptions): AppServer {
       writeJson(response, 503, { error: 'admin_screening_unavailable' });
       return true;
     }
-    if (!sameSecret(bearerToken(request), configuration.token)) {
-      writeJson(response, 401, { error: 'unauthorized' });
+    const dualRoute: AdminRoute = isPending
+      ? 'pipeline.sideJudgements.pending'
+      : isList
+        ? 'pipeline.reconciliations.list'
+        : isStats
+          ? 'pipeline.reconciliations.stats'
+          : sideMatch
+            ? 'pipeline.sideJudgement.record'
+            : 'pipeline.proposal.reopen';
+    if (!authorizeAdmin(request, response, dualRoute, configuration.token)) {
       return true;
     }
     const dual = configuration.dual;
@@ -724,8 +807,28 @@ export function createAppServer(options: AppServerOptions): AppServer {
       writeJson(response, 503, { error: 'admin_screening_unavailable' });
       return true;
     }
-    if (!sameSecret(bearerToken(request), configuration.token)) {
-      writeJson(response, 401, { error: 'unauthorized' });
+    const screeningRoute: AdminRoute = isListing
+      ? 'pipeline.screening.list'
+      : isNextJob
+        ? 'pipeline.jobs.next'
+        : checkMatch
+          ? 'pipeline.proposal.check'
+          : judgeMatch
+            ? 'pipeline.proposal.judge'
+            : approveSpecMatch
+              ? 'pipeline.proposal.approveSpec'
+              : amendSpecMatch
+                ? 'pipeline.proposal.amendSpec'
+                : jobUpdateMatch
+                  ? 'pipeline.jobs.update'
+                  : jobFailMatch
+                    ? 'pipeline.jobs.fail'
+                    : jobRetryMatch
+                      ? 'pipeline.jobs.retry'
+                      : 'pipeline.jobs.get';
+    if (
+      !authorizeAdmin(request, response, screeningRoute, configuration.token)
+    ) {
       return true;
     }
     if (isListing) {
@@ -1285,6 +1388,9 @@ export function createAppServer(options: AppServerOptions): AppServer {
       options.adminConsole?.handle(request, response) ?? Promise.resolve(false)
     )
       .then((handled) => (handled ? true : handleAuth(request, response)))
+      .then((handled) =>
+        handled ? true : handleAdminSignals(request, response),
+      )
       .then((handled) => (handled ? true : handleAdminRules(request, response)))
       .then((handled) =>
         handled ? true : handleAdminDualJudgement(request, response),
