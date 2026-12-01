@@ -74,7 +74,7 @@
 
 ## 8. 実装記録(実装担当が記入)
 
-- 着手時点のコミット:
+- 着手時点のコミット: a1c1a9e04a1641b70c23bc22a7cf10b7cadab848(`a1c1a9e docs: add the first two factory PRDs and register the work in status`)
 
 ### 置いた仮定
 
