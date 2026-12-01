@@ -204,6 +204,48 @@ describe('CX-03 simulation runner', () => {
     });
   });
 
+  it('選択の要求は解決のイベントが出ないので、選択待ちの状態から入力の種類として数える', () => {
+    const chooser = module('r0001-chooser', {
+      afterPlay(context, play, input) {
+        const player = context.game.field.current?.by;
+        const hand = context.game.players.find(
+          (candidate) => candidate.id === player,
+        )?.hand;
+        if (input || !player || !hand || hand.length === 0) return [];
+        return [
+          {
+            type: 'requestChoice',
+            player,
+            choiceId: 'pick',
+            from: { kind: 'hand', player },
+            cards: { kind: 'all' },
+            count: 1,
+            messageKey: 'pick',
+          },
+        ];
+      },
+    });
+    chooser.meta = {
+      ...chooser.meta,
+      contractVersion: 2,
+      messages: { pick: '捨てるカードを選んでください' },
+    };
+    const [run] = runRuleSimulations({
+      modules: [chooser],
+      newRuleId: 'r0001-chooser',
+      games: 1,
+      seeds: 1,
+      configurations: ['new-only'],
+    });
+    const metrics = run!.metrics.rules['r0001-chooser']!;
+
+    expect(simulationViolations([run!])).toEqual([]);
+    expect(metrics.effects.requestChoice?.realized).toBeGreaterThan(0);
+    expect(metrics.inputKinds).toEqual({
+      cards: metrics.effects.requestChoice!.realized,
+    });
+  });
+
   it('rule例外を握りつぶさずCI違反として報告する', () => {
     const runs = runRuleSimulations({
       modules: [

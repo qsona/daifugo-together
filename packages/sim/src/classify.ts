@@ -68,16 +68,22 @@ export interface ClassificationThresholds {
 
 /**
  * 初期値。根拠は PRD(2026-12-01-factory-rule-classification.md)の実装記録。
- * 同じルールを別の seed で 20 ゲームずつ回したときの揺れ(ゼロ仮説の分布)の
- * 最大値を少し超える値に置いた。
+ * 同じルールを単独で、別々の seed で 21 ゲーム(3 ゲーム × 7 セット)ずつ回したときの
+ * 揺れ(ルールを足さなくても出る差)を 29 本 × 5 seed で測り、1 本の外れ値を除いた
+ * 最大値(発動の割合 0.238、手数 8.5%)を超える値に置いた。
  */
 export const DEFAULT_THRESHOLDS: ClassificationThresholds = {
-  fireRateDelta: 0.35,
-  turnsRatio: 0.25,
+  fireRateDelta: 0.3,
+  turnsRatio: 0.1,
   conflictBasis: 'cross-rule',
 };
 
 export const DEFAULT_GAMES = 20;
+/**
+ * 本番の 1 セットと同じ 3 ゲーム。前のゲームの結果を見るルール(都落ち、下剋上など)は、
+ * 1 ゲームだけのセットでは一度も発動しない。
+ */
+export const DEFAULT_GAMES_PER_SET = 3;
 export const DEFAULT_SEEDS = 1;
 /** PR の検査の枠(10 分)から、準備と後処理の時間を引いたもの。 */
 export const DEFAULT_TIME_BUDGET_MS = 540_000;
@@ -241,7 +247,9 @@ export interface SimulationStats {
 
 export function simulateStats(options: {
   modules: readonly RuleModule[];
+  /** seed 1 つあたりのゲームの数。セットの数は games / gamesPerSet の切り上げ。 */
   games: number;
+  gamesPerSet: number;
   seeds: number;
 }): SimulationStats {
   const ruleIds = options.modules.map((module) => module.meta.ruleId);
@@ -250,7 +258,8 @@ export function simulateStats(options: {
   for (let seed = 0; seed < options.seeds; seed += 1) {
     const run = simulateModules({
       modules: options.modules,
-      games: options.games,
+      games: Math.ceil(options.games / options.gamesPerSet),
+      gamesPerSet: options.gamesPerSet,
       seed: `classify:${String(seed)}`,
     });
     metrics.push(run.metrics);

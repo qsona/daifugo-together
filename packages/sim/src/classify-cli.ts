@@ -9,6 +9,7 @@ import type { RuleModule } from '@daifugo/core';
 import {
   classifyRule,
   DEFAULT_GAMES,
+  DEFAULT_GAMES_PER_SET,
   DEFAULT_SEEDS,
   DEFAULT_THRESHOLDS,
   DEFAULT_TIME_BUDGET_MS,
@@ -41,6 +42,7 @@ export interface ClassificationRunOptions {
   rules: readonly RuleWithSource[];
   targets: readonly string[];
   games: number;
+  gamesPerSet: number;
   seeds: number;
   thresholds: ClassificationThresholds;
   /** 対象 1 本あたりの時間の上限。超えたら、残りの組み合わせは「時間切れ」。 */
@@ -93,6 +95,7 @@ export function classifyRules(
     const stats = simulateStats({
       modules,
       games: options.games,
+      gamesPerSet: options.gamesPerSet,
       seeds: options.seeds,
     });
     durations.set(`${cache === singles ? 's' : 'p'}:${key}`, now() - begin);
@@ -167,6 +170,7 @@ export function classifyRules(
         const baseSingle = simulateStats({
           modules: [base.module],
           games: options.games,
+          gamesPerSet: options.gamesPerSet,
           seeds: options.seeds,
         });
         const basePairs = others
@@ -179,6 +183,7 @@ export function classifyRules(
                   ruleId === target ? base.module : byId.get(ruleId)!.module,
                 ),
               games: options.games,
+              gamesPerSet: options.gamesPerSet,
               seeds: options.seeds,
             }),
           );
@@ -398,7 +403,7 @@ function numberArgument(name: string, fallback: number, integer: boolean) {
 }
 
 const USAGE =
-  'usage: classify (--rule r0001-slug | --all) [--base-ref origin/main] [--games 20] [--seeds 1] [--time-budget-ms 540000] [--fire-rate-delta 0.35] [--turns-ratio 0.25] [--conflict-basis cross-rule|server-definition] [--rules-root packages/rules] [--out result.json]';
+  'usage: classify (--rule r0001-slug | --all) [--base-ref origin/main] [--games 20] [--games-per-set 3] [--seeds 1] [--time-budget-ms 540000] [--fire-rate-delta 0.3] [--turns-ratio 0.1] [--conflict-basis cross-rule|server-definition] [--rules-root packages/rules] [--out result.json]';
 
 async function main(): Promise<void> {
   const ruleId = argument('--rule');
@@ -423,6 +428,11 @@ async function main(): Promise<void> {
     conflictBasis,
   };
   const games = numberArgument('--games', DEFAULT_GAMES, true);
+  const gamesPerSet = numberArgument(
+    '--games-per-set',
+    DEFAULT_GAMES_PER_SET,
+    true,
+  );
   const seeds = numberArgument('--seeds', DEFAULT_SEEDS, true);
   const timeBudgetMs = all
     ? Number.POSITIVE_INFINITY
@@ -446,6 +456,7 @@ async function main(): Promise<void> {
     rules,
     targets,
     games,
+    gamesPerSet,
     seeds,
     thresholds,
     timeBudgetMs,
@@ -453,6 +464,7 @@ async function main(): Promise<void> {
   });
   const settings = {
     games,
+    gamesPerSet,
     seeds,
     seedPrefix: 'classify',
     thresholds,

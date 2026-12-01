@@ -1,7 +1,6 @@
 import type {
-  ChoiceRequestPayload,
-  Effect,
   EngineEvent,
+  PendingChoiceRequest,
   SetTransition,
   SimReport,
 } from '@daifugo/core';
@@ -13,17 +12,24 @@ type ResolutionEvent = Extract<
 
 /** ルール 1 本ぶんの観測値。 */
 export interface RuleRunMetrics {
-  /** そのルールが 1 回以上発動したゲームの数(SimReport.ruleFiredCounts と同じ)。 */
+  /**
+   * そのルールが 1 回以上発動したゲームの数。`gameStarted` から `gameEnded` までに
+   * `ruleFired` が出たゲームを数える(SimReport.ruleFiredCounts とは別に数える。
+   * 実装記録を参照)。
+   */
   firedGames: number;
   /** firedGames / 完走したゲームの数。 */
   fireRate: number;
   /** `ruleFired` イベントの数(1 ゲームの中で何度発動しても数える)。 */
   firings: number;
-  /** ルールが返した効果の種類ごとの件数。realized は採用・重複、notRealized はそれ以外。 */
+  /**
+   * ルールが返した効果の種類ごとの件数。realized は採用・重複、notRealized はそれ以外。
+   * requestChoice は解決のイベントが出ないので、選択待ちになった回数を realized に数える。
+   */
   effects: Record<string, { realized: number; notRealized: number }>;
-  /** requestChoice で求めた入力の種類(RuleInput の kind)ごとの件数。 */
+  /** 選択の要求で求めた入力の種類(ルールが受け取る RuleInput の kind)ごとの件数。 */
   inputKinds: Record<string, number>;
-  /** requestChoice で始めたミニゲームの id ごとの件数。 */
+  /** 選択の要求で始めたミニゲームの id ごとの件数。 */
   miniGames: Record<string, number>;
 }
 
@@ -45,6 +51,7 @@ export interface ConflictSummary {
 }
 
 export interface RunMetrics {
+  /** 終わったゲームの数(`gameEnded` の数。1 セットに複数ゲームあれば、その合計)。 */
   completedGames: number;
   avgTurnsPerGame: number;
   rules: Record<string, RuleRunMetrics>;
@@ -57,21 +64,20 @@ export interface RunMetrics {
   };
 }
 
-function choicePayloads(
-  effect: Extract<Effect, { type: 'requestChoice' }>,
-): ChoiceRequestPayload[] {
-  return [effect, ...(effect.additionalChoices ?? [])];
-}
-
 /** 選択の要求から、ルールが受け取る RuleInput の kind を求める。 */
-export function inputKindOf(payload: ChoiceRequestPayload): string {
-  if ('kind' in payload && payload.kind === 'integer') return 'integer';
-  if ('kind' in payload && payload.kind === 'miniGame') {
-    return payload.miniGame === 'binary_quiz_race'
-      ? 'miniGameMultiResult'
-      : 'miniGameResult';
+export function inputKindOf(request: PendingChoiceRequest): string {
+  switch (request.kind ?? 'cards') {
+    case 'miniGame':
+      return request.miniGame === 'binary_quiz_race'
+        ? 'miniGameMultiResult'
+        : 'miniGameResult';
+    case 'player':
+      return 'player';
+    case 'integer':
+      return 'integer';
+    default:
+      return 'cards';
   }
-  return 'players' in payload ? 'player' : 'cards';
 }
 
 function increment(record: Record<string, number>, key: string, by = 1) {
@@ -98,8 +104,8 @@ function sortedRecord<T>(record: Record<string, T>): Record<string, T> {
 }
 
 /**
- * シミュレーションのイベントから、ルールごとの効果と競合の解決を数える。
- * `onEvents` を SimulateOptions に渡し、終わったら `finish` に SimReport を渡す。
+ * シミュレーションの遷移から、ルールごとの効果・選択の要求・競合の解決を数える。
+ * `observe` を SimulateOptions に渡し、終わったら `finish` に SimReport を渡す。
  */
 export function createMetricsCollector(ruleIds: readonly string[]) {
   const rules = new Map<string, RuleRunMetrics>(
@@ -107,6 +113,8 @@ export function createMetricsCollector(ruleIds: readonly string[]) {
   );
   const conflicts = new Map<string, ConflictSummary>();
   let total = 0;
+  let completedGames = 0;
+  let firedInGame = new Set<string>();
   const ruleOf = (ruleId: string) => {
     let entry = rules.get(ruleId);
     if (!entry) {
@@ -116,10 +124,63 @@ export function createMetricsCollector(ruleIds: readonly string[]) {
     return entry;
   };
 
-  function onEvents(events: readonly SetTransition['events'][number][]) {
+  let lastPendingKey: string | null = null;
+
+  function observePendingChoice(state: SetTransition['state']) {
+    const game = state.currentGame;
+    const pending =
+      state.phase.name === 'gameInProgress'
+        ? game?.private.pendingChoice
+        : undefined;
+    if (!game || !pending) {
+      lastPendingKey = null;
+      return;
+    }
+    const requests = pending.simultaneousChoices ?? [pending];
+    // ミニゲームの進行などで同じ選択待ちが続く間は、1 回だけ数える。
+    const key = JSON.stringify([
+      state.setId,
+      state.results.length,
+      game.public.turnCount,
+      requests.map((request) => [
+        request.ruleId,
+        request.choiceId,
+        request.player,
+      ]),
+    ]);
+    if (key === lastPendingKey) return;
+    lastPendingKey = key;
+    for (const ruleId of new Set(requests.map((request) => request.ruleId))) {
+      (ruleOf(ruleId).effects.requestChoice ??= {
+        realized: 0,
+        notRealized: 0,
+      }).realized += 1;
+    }
+    for (const request of requests) {
+      const metrics = ruleOf(request.ruleId);
+      increment(metrics.inputKinds, inputKindOf(request));
+      if (request.miniGame !== undefined) {
+        increment(metrics.miniGames, request.miniGame);
+      }
+    }
+  }
+
+  function observe(transition: Pick<SetTransition, 'state' | 'events'>) {
+    observePendingChoice(transition.state);
     const resolutions: ResolutionEvent[] = [];
-    for (const event of events) {
+    for (const event of transition.events) {
+      if (event.type === 'gameStarted') {
+        firedInGame = new Set();
+        continue;
+      }
+      if (event.type === 'gameEnded') {
+        completedGames += 1;
+        for (const ruleId of firedInGame) ruleOf(ruleId).firedGames += 1;
+        firedInGame = new Set();
+        continue;
+      }
       if (event.type === 'ruleFired') {
+        firedInGame.add(event.ruleId);
         ruleOf(event.ruleId).firings += 1;
         continue;
       }
@@ -127,19 +188,17 @@ export function createMetricsCollector(ruleIds: readonly string[]) {
         continue;
       }
       const metrics = ruleOf(event.ruleId);
-      const counts = (metrics.effects[event.effect.type] ??= {
-        realized: 0,
-        notRealized: 0,
-      });
-      if (event.type === 'effectApplied') counts.realized += 1;
-      else counts.notRealized += 1;
-      if (event.effect.type === 'requestChoice') {
-        for (const payload of choicePayloads(event.effect)) {
-          increment(metrics.inputKinds, inputKindOf(payload));
-          if ('miniGame' in payload) {
-            increment(metrics.miniGames, payload.miniGame);
-          }
-        }
+      // 受け付けられた requestChoice は選択待ちの状態から数える(二重に数えない)。
+      if (
+        event.effect.type !== 'requestChoice' ||
+        event.type === 'effectRejected'
+      ) {
+        const counts = (metrics.effects[event.effect.type] ??= {
+          realized: 0,
+          notRealized: 0,
+        });
+        if (event.type === 'effectApplied') counts.realized += 1;
+        else counts.notRealized += 1;
       }
       if (event.conflictKey !== null) resolutions.push(event);
     }
@@ -192,10 +251,6 @@ export function createMetricsCollector(ruleIds: readonly string[]) {
   }
 
   function finish(report: SimReport): RunMetrics {
-    const completedGames = report.completed;
-    for (const [ruleId, firedGames] of Object.entries(report.ruleFiredCounts)) {
-      ruleOf(ruleId).firedGames = firedGames;
-    }
     const groups = [...conflicts]
       .sort(([leftKey, left], [rightKey, right]) =>
         right.count !== left.count
@@ -238,5 +293,5 @@ export function createMetricsCollector(ruleIds: readonly string[]) {
     };
   }
 
-  return { onEvents, finish };
+  return { observe, finish };
 }

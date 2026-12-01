@@ -96,8 +96,11 @@ function pairSelection<T>(
  */
 export function simulateModules(options: {
   modules: readonly RuleModule[];
+  /** セットの数(gamesPerSet が 1 ならゲームの数)。 */
   games: number;
   seed: string;
+  /** 1 セットのゲームの数。既定は 1(既存の CI と同じ)。 */
+  gamesPerSet?: number;
 }): Pick<SimulationRun, 'report' | 'executionIssues' | 'metrics'> {
   const executionIssues: RuleExecutionIssue[] = [];
   const collector = createMetricsCollector(
@@ -105,13 +108,13 @@ export function simulateModules(options: {
   );
   const report = simulate({
     games: options.games,
-    gamesPerSet: 1,
+    gamesPerSet: options.gamesPerSet ?? 1,
     seed: options.seed,
     ruleChain: ruleChainEntries(options.modules),
     port: createInProcessRuleChainPort(options.modules, {
       onIssue: (issue) => executionIssues.push(issue),
     }),
-    onEvents: collector.onEvents,
+    observe: collector.observe,
   });
   return { report, executionIssues, metrics: collector.finish(report) };
 }
@@ -398,7 +401,7 @@ export async function runAiRuleSimulations(options: {
         seed: `ai02:${configuration.name}:${String(seed)}`,
         ruleChain,
         port,
-        onEvents: collector.onEvents,
+        observe: collector.observe,
       });
       const trustedPlans = new Map<string, TrustedSimulationRulePlan>();
       const ai = createAiPlayer({
