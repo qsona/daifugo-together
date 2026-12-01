@@ -2,7 +2,7 @@
 // 開発者への確認の窓口(review inbox)を扱う CLI。
 // 手順と依頼の形: docs/review-inbox/README.md
 //
-//   node scripts/review-inbox.mjs pending [--json]
+//   node scripts/review-inbox.mjs pending [--claim] [--json]
 //   node scripts/review-inbox.mjs show <id> [--json]
 //   node scripts/review-inbox.mjs list [--status new,presented] [--json]
 //   node scripts/review-inbox.mjs mark-presented <id> [<id> ...]
@@ -18,14 +18,17 @@
 import { randomBytes } from 'node:crypto';
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   renameSync,
+  rmSync,
   statSync,
   writeFileSync,
 } from 'node:fs';
-import { isAbsolute, join } from 'node:path';
+import { dirname, isAbsolute, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import {
@@ -66,7 +69,14 @@ export const REQUEST_FIELDS = Object.freeze([
   'withdrawn_at',
 ]);
 export const ANSWER_HEADING = '## 開発者の答え';
+const ANSWER_WORDS = '開発者の答え';
 export const REPRESENT_AFTER_MS = 24 * 60 * 60 * 1000;
+/** 形の崩れたファイルとエラーを、もう一度知らせるまでの間隔。 */
+export const RENOTIFY_AFTER_MS = 24 * 60 * 60 * 1000;
+/** 時計のずれとして許す、未来の時刻の幅。 */
+export const CLOCK_SKEW_MS = 5 * 60 * 1000;
+/** これより古いロックは、止まった実行の残りとして取り除く。 */
+export const LOCK_STALE_MS = 5 * 60 * 1000;
 export const MAX_BODY_BYTES = 64 * 1024;
 export const MAX_ANSWER_BYTES = 16 * 1024;
 export const MAX_OPTIONS = 9;
@@ -74,6 +84,10 @@ export const MAX_IMAGES = 9;
 export const ENV_DIR = 'REVIEW_INBOX_DIR';
 /** 一連の流れを手で確かめるための、時刻の差し替え(テスト用)。 */
 export const ENV_NOW = 'REVIEW_INBOX_NOW';
+/** `answer --text-file` が受け付ける、答えの一時ファイルの置き場所。 */
+export const ANSWER_DIR = '/tmp/review-inbox-answers';
+export const LOCK_FILE = '.review-inbox.lock';
+export const NOTICES_FILE = '.review-inbox-notices.json';
 
 export const REQUEST_ID = /^R-\d{8}-[0-9a-f]{6}$/;
 const REQUEST_FILE = /^R-\d{8}-[0-9a-f]{6}\.md$/;
@@ -84,7 +98,10 @@ const COUNT = /^[1-9]\d{0,5}$/;
 const COMMENT_KEY = /^github:(issue-comment|review-comment|review):([1-9]\d*)$/;
 const IMAGE_PATH = /^\/[A-Za-z0-9._/-]+\.(png|jpe?g|gif|webp)$/i;
 // 先頭 0〜3 個の空白のあとの見出し。引用(`> `)の中の見出しは当たらない。
-const ANSWER_HEADING_LINE = /^ {0,3}#{1,6}[ \t]*開発者の答え/;
+const ANSWER_HEADING_LINE = new RegExp(`^ {0,3}#{1,6}[ \\t]*${ANSWER_WORDS}`);
+// setext の見出しの下線(`===` か `---`)。
+const SETEXT_UNDERLINE = /^ {0,3}(=+|-+)[ \t]*$/;
+const LINE_BREAKS = new RegExp('\\r\\n?|[\\u0085\\u2028\\u2029]', 'g');
 
 export class InboxError extends Error {}
 
@@ -94,11 +111,10 @@ export class InboxError extends Error {}
 /**
  * 外から来た文章を、行が `\n` だけで区切られた形にそろえる。
  * CR・CRLF・U+0085・U+2028・U+2029 を改行に変え、そのほかの制御文字・
- * 双方向の制御文字・ゼロ幅文字を落とす(タブは残す)。
+ * 双方向の制御文字・ゼロ幅文字・タグ文字を落とす(タブは残す)。
  */
 export function normalizeText(text) {
-  const unified = text.replace(/\r\n?|[\u0085\u2028\u2029]/g, '\n');
-  return stripControlCharacters(unified);
+  return stripControlCharacters(text.replace(LINE_BREAKS, '\n'));
 }
 
 /** 文章の各行の先頭に `> ` を付ける(空行は `>`)。 */
@@ -110,16 +126,55 @@ export function quoteLines(text) {
     .join('\n');
 }
 
+/**
+ * 「開発者の答え」の見出しの数。ATX(`## 開発者の答え`)に加えて、段落の
+ * 次の行が `===` か `---` の setext の見出しも数える(段落のどこかに
+ * 「開発者の答え」があれば、見出しの文に含まれうるので数える)。
+ */
 export function countAnswerHeadings(body) {
-  return body.split('\n').filter((line) => ANSWER_HEADING_LINE.test(line))
-    .length;
+  let count = 0;
+  let paragraphHasWords = false;
+  for (const line of body.split('\n')) {
+    if (ANSWER_HEADING_LINE.test(line)) {
+      count += 1;
+      paragraphHasWords = false;
+      continue;
+    }
+    if (line.trim() === '' || /^ {0,3}>/.test(line)) {
+      paragraphHasWords = false;
+      continue;
+    }
+    if (SETEXT_UNDERLINE.test(line) && paragraphHasWords) {
+      count += 1;
+      paragraphHasWords = false;
+      continue;
+    }
+    if (line.includes(ANSWER_WORDS)) paragraphHasWords = true;
+  }
+  return count;
 }
 
-/** 本文の最初の見出し(`# ...`)を、1 行・60 文字以内にして返す。 */
+/** 本文の最初の見出し(`# ...`)を、1 行・60 文字以内・タブなしにして返す。 */
 export function headlineOf(body) {
   const first = body.split('\n').find((line) => line.trim() !== '') ?? '';
-  const text = first.replace(/^#+[ \t]*/, '').trim();
+  const text = first
+    .replace(/^#+[ \t]*/, '')
+    .replaceAll('\t', ' ')
+    .trim();
   return [...text].length > 60 ? `${[...text].slice(0, 59).join('')}…` : text;
+}
+
+/**
+ * 時刻が、道具が書く形(ミリ秒つきの UTC)で、実在する時刻で、
+ * 時計のずれの幅を超えて未来でないかを確かめる。
+ */
+export function isValidTimestamp(value, now) {
+  if (typeof value !== 'string' || !TIMESTAMP.test(value)) return false;
+  const time = Date.parse(value);
+  if (Number.isNaN(time) || new Date(time).toISOString() !== value) {
+    return false;
+  }
+  return time <= now.getTime() + CLOCK_SKEW_MS;
 }
 
 // ---------------------------------------------------------------------------
@@ -133,7 +188,7 @@ function splitList(value) {
  * 依頼のファイルを読み、形を検査する。正しければ依頼を、誤りがあれば
  * `{ error }` を返す。frontmatter の値は、すべて決まった形だけを受け付ける。
  */
-export function parseRequest(text, fileName) {
+export function parseRequest(text, fileName, now = new Date()) {
   const parsed = parseFrontmatter(text);
   if (!parsed) return { error: 'frontmatter is missing or malformed' };
   const f = parsed.fields;
@@ -148,7 +203,7 @@ export function parseRequest(text, fileName) {
   }
   if (!REQUEST_KINDS.includes(f.kind)) return bad('kind');
   if (!REQUEST_STATUSES.includes(f.status)) return bad('status');
-  if (!f.created || !TIMESTAMP.test(f.created)) return bad('created');
+  if (!isValidTimestamp(f.created, now)) return bad('created');
   if (!f.requested_by || !SLUG.test(f.requested_by)) return bad('requested_by');
   const options = splitList(f.options);
   if (
@@ -169,7 +224,7 @@ export function parseRequest(text, fileName) {
     return bad('source_comment');
   }
   for (const key of ['presented_at', 'answered_at', 'withdrawn_at']) {
-    if (f[key] && !TIMESTAMP.test(f[key])) return bad(key);
+    if (f[key] && !isValidTimestamp(f[key], now)) return bad(key);
   }
   if (f.presented_count && !COUNT.test(f.presented_count)) {
     return bad('presented_count');
@@ -206,10 +261,8 @@ export function parseRequest(text, fileName) {
   let answerText = null;
   if (f.status === 'answered') {
     const lines = body.split('\n');
-    const at = lines.findIndex((line) => ANSWER_HEADING_LINE.test(line));
-    if (lines[at] !== ANSWER_HEADING) {
-      return { error: 'answer section heading is malformed' };
-    }
+    const at = lines.findIndex((line) => line === ANSWER_HEADING);
+    if (at < 0) return { error: 'answer section heading is malformed' };
     request = lines.slice(0, at).join('\n').replace(/\n+$/, '\n');
     const quoted = lines.slice(at + 1).filter((line) => line !== '');
     if (!quoted.every((line) => line === '>' || line.startsWith('> '))) {
@@ -277,7 +330,7 @@ function fieldsOf(request) {
 }
 
 /** 依頼をファイルの文字列にする。答えがあれば、本文の末尾に引用で足す。 */
-export function serializeRequest(request) {
+export function serializeRequest(request, now = new Date()) {
   let body = request.body;
   if (request.status === 'answered') {
     // 文章のない答え(選択だけ)は、見出しだけを置く。
@@ -288,7 +341,7 @@ export function serializeRequest(request) {
   }
   const text = `${serializeFrontmatter(fieldsOf(request))}${body}`;
   // 書いたものが、そのまま同じ依頼として読めることを確かめてから書く。
-  const check = parseRequest(text, `${request.id}.md`);
+  const check = parseRequest(text, `${request.id}.md`, now);
   if (check.error) {
     throw new InboxError(
       `refusing to write a malformed request: ${check.error}`,
@@ -320,9 +373,17 @@ export function resolveInboxDir(args, env = process.env) {
   return dir;
 }
 
-/** 置き場所の依頼を全件読む。形の誤りは `invalid` に入れる。 */
-export function readInbox(dir) {
-  if (!existsSync(dir) || !statSync(dir).isDirectory()) {
+function inboxExists(dir) {
+  return existsSync(dir) && statSync(dir).isDirectory();
+}
+
+/**
+ * 置き場所の依頼を全件読む。形の誤りは `invalid` に入れる。
+ * 決まった形(`R-….md`)でないファイル名は、データとして表示しないよう伏せる
+ * (`file` は null。`key` は知らせた印のための内部の値で、表示しない)。
+ */
+export function readInbox(dir, now = new Date()) {
+  if (!inboxExists(dir)) {
     throw new InboxError('the inbox directory does not exist');
   }
   const requests = [];
@@ -330,24 +391,35 @@ export function readInbox(dir) {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     if (!entry.isFile() || !entry.name.endsWith('.md')) continue;
     if (entry.name === 'README.md' || entry.name.startsWith('.')) continue;
-    const name = stripControlCharacters(entry.name);
     if (!REQUEST_FILE.test(entry.name)) {
-      invalid.push({ file: name, error: 'unexpected file name' });
+      invalid.push({
+        file: null,
+        error: 'unexpected file name',
+        key: `name:${entry.name}`,
+      });
       continue;
     }
     const result = parseRequest(
       readFileSync(join(dir, entry.name), 'utf8'),
       entry.name,
+      now,
     );
-    if (result.error) invalid.push({ file: name, error: result.error });
-    else requests.push(result.request);
+    if (result.error) {
+      invalid.push({
+        file: entry.name,
+        error: result.error,
+        key: `file:${entry.name}:${result.error}`,
+      });
+    } else {
+      requests.push(result.request);
+    }
   }
   // 環境の言語設定に左右されないよう、文字コードの順で並べる。
   const byCodePoint = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
   requests.sort(
     (a, b) => byCodePoint(a.created, b.created) || byCodePoint(a.id, b.id),
   );
-  invalid.sort((a, b) => byCodePoint(a.file, b.file));
+  invalid.sort((a, b) => byCodePoint(a.key, b.key));
   return { requests, invalid };
 }
 
@@ -358,10 +430,10 @@ function requestPath(dir, id) {
   return join(dir, `${id}.md`);
 }
 
-function loadRequest(dir, id) {
+function loadRequest(dir, id, now) {
   const path = requestPath(dir, id);
   if (!existsSync(path)) throw new InboxError(`no such request: ${id}`);
-  const result = parseRequest(readFileSync(path, 'utf8'), `${id}.md`);
+  const result = parseRequest(readFileSync(path, 'utf8'), `${id}.md`, now);
   if (result.error) {
     throw new InboxError(`request ${id} is malformed: ${result.error}`);
   }
@@ -369,18 +441,19 @@ function loadRequest(dir, id) {
 }
 
 /** 同じディレクトリの一時ファイルに書いてから置き換える(同期と競合しないように)。 */
-function writeRequest(dir, request, { create = false } = {}) {
+function writeAtomically(dir, name, text) {
+  const temp = join(dir, `.${name}.${randomBytes(4).toString('hex')}.tmp`);
+  writeFileSync(temp, text, { flag: 'wx' });
+  renameSync(temp, join(dir, name));
+}
+
+function writeRequest(dir, request, now, { create = false } = {}) {
   const path = requestPath(dir, request.id);
-  const text = serializeRequest(request);
+  const text = serializeRequest(request, now);
   if (create && existsSync(path)) {
     throw new InboxError(`request already exists: ${request.id}`);
   }
-  const temp = join(
-    dir,
-    `.${request.id}.${randomBytes(4).toString('hex')}.tmp`,
-  );
-  writeFileSync(temp, text, { flag: 'wx' });
-  renameSync(temp, path);
+  writeAtomically(dir, `${request.id}.md`, text);
 }
 
 // ---------------------------------------------------------------------------
@@ -393,11 +466,134 @@ export function isPending(request, now) {
 }
 
 export function pendingRequests(dir, now) {
-  const { requests, invalid } = readInbox(dir);
+  const { requests, invalid } = readInbox(dir, now);
   return {
     pending: requests.filter((request) => isPending(request, now)),
     invalid,
   };
+}
+
+function presented(request, now) {
+  return {
+    ...request,
+    status: 'presented',
+    presentedAt: now.toISOString(),
+    presentedCount: request.presentedCount + 1,
+  };
+}
+
+/** 同時に 2 つの `pending --claim` が走らないようにするロック。 */
+function acquireLock(dir, now) {
+  const path = join(dir, LOCK_FILE);
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      writeFileSync(path, `${now.toISOString()}\n`, { flag: 'wx' });
+      return () => rmSync(path, { force: true });
+    } catch (error) {
+      if (error?.code !== 'EEXIST') throw error;
+      const age = Date.now() - statSync(path).mtimeMs;
+      if (age < LOCK_STALE_MS) return null;
+      rmSync(path, { force: true });
+    }
+  }
+  return null;
+}
+
+/** 知らせた印を読む。壊れていれば、印がないものとして扱う。 */
+function readNotices(dir) {
+  try {
+    const value = JSON.parse(readFileSync(join(dir, NOTICES_FILE), 'utf8'));
+    if (value && typeof value === 'object' && !Array.isArray(value)) {
+      return value;
+    }
+  } catch {
+    // 印がない、または壊れている。
+  }
+  return {};
+}
+
+function recentlyNotified(notices, key, now) {
+  const time = Date.parse(notices[key] ?? '');
+  return (
+    !Number.isNaN(time) &&
+    time <= now.getTime() + CLOCK_SKEW_MS &&
+    now.getTime() - time < RENOTIFY_AFTER_MS
+  );
+}
+
+/**
+ * 未処理を返し、返した依頼に「見せた」の記録を付ける(1 回の呼び出しで)。
+ * 形の崩れたファイルとエラーは、置き場所に残した印をもとに、同じものを
+ * 24 時間に 1 回だけ返す。置き場所がなければ、印を残せないので毎回エラーにする。
+ */
+export function claimPending(dir, now) {
+  if (!inboxExists(dir)) {
+    throw new InboxError('the inbox directory does not exist');
+  }
+  const release = acquireLock(dir, now);
+  // ほかの実行が処理中なら、そちらが知らせる。
+  if (!release) return { pending: [], invalid: [] };
+  try {
+    const notices = readNotices(dir);
+    let result;
+    try {
+      result = pendingRequests(dir, now);
+      for (const request of result.pending) {
+        writeRequest(dir, presented(request, now), now);
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      const key = `error:${message}`;
+      if (recentlyNotified(notices, key, now)) {
+        return { pending: [], invalid: [] };
+      }
+      saveNotices(dir, { ...notices, [key]: now.toISOString() });
+      throw error;
+    }
+    const fresh = result.invalid.filter(
+      ({ key }) => !recentlyNotified(notices, key, now),
+    );
+    // いまも続いている問題の印だけを残す(直ったものは消える)。
+    const current = new Set(result.invalid.map(({ key }) => key));
+    const next = {};
+    for (const [key, value] of Object.entries(notices)) {
+      const keep = key.startsWith('error:')
+        ? recentlyNotified(notices, key, now)
+        : current.has(key);
+      if (keep) next[key] = value;
+    }
+    for (const { key } of fresh) next[key] = now.toISOString();
+    if (JSON.stringify(next) !== JSON.stringify(notices)) {
+      saveNotices(dir, next);
+    }
+    return { pending: result.pending, invalid: fresh };
+  } finally {
+    release();
+  }
+}
+
+function saveNotices(dir, notices) {
+  try {
+    writeAtomically(dir, NOTICES_FILE, `${JSON.stringify(notices, null, 2)}\n`);
+  } catch {
+    // 印を残せなくても、知らせることを優先する。
+  }
+}
+
+function invalidLines(invalid) {
+  const lines = [];
+  const hidden = invalid.filter(({ file }) => file === null).length;
+  for (const { file, error } of invalid) {
+    if (file !== null) lines.push(`INVALID\t${file}\t${error}`);
+  }
+  if (hidden > 0) {
+    lines.push(`INVALID\t-\t形の合わない名前のファイル ${hidden} 件`);
+  }
+  return lines;
+}
+
+function publicInvalid(invalid) {
+  return invalid.map(({ file, error }) => ({ file, error }));
 }
 
 export function formatPendingText({ pending, invalid }) {
@@ -412,9 +608,7 @@ export function formatPendingText({ pending, invalid }) {
       `${request.id}\t${request.kind}\t${state}\t${request.headline || '(見出しなし)'}`,
     );
   }
-  for (const { file, error } of invalid) {
-    lines.push(`INVALID\t${file}\t${error}`);
-  }
+  lines.push(...invalidLines(invalid));
   return `${lines.join('\n')}\n`;
 }
 
@@ -479,7 +673,7 @@ export function formatRequestText(request, dir) {
 export function markPresented(dir, ids, now) {
   if (ids.length === 0)
     throw new InboxError('at least one request id is required');
-  const requests = ids.map((id) => loadRequest(dir, id));
+  const requests = ids.map((id) => loadRequest(dir, id, now));
   for (const request of requests) {
     if (request.status !== 'new' && request.status !== 'presented') {
       throw new InboxError(
@@ -488,12 +682,7 @@ export function markPresented(dir, ids, now) {
     }
   }
   for (const request of requests) {
-    writeRequest(dir, {
-      ...request,
-      status: 'presented',
-      presentedAt: now.toISOString(),
-      presentedCount: request.presentedCount + 1,
-    });
+    writeRequest(dir, presented(request, now), now);
   }
   return requests.map((request) => request.id);
 }
@@ -512,8 +701,39 @@ function readTextFile(path, maxBytes, label) {
   return normalizeText(buffer.toString('utf8'));
 }
 
-export function answerRequest(dir, id, { choice, textFile }, now) {
-  const request = loadRequest(dir, id);
+/**
+ * 答えの文章のファイルは、決まった一時ディレクトリの直下にある、
+ * シンボリックリンクでない通常のファイルだけを受け付ける。
+ */
+export function checkAnswerFile(path, answerDir = ANSWER_DIR) {
+  const fail = () =>
+    new InboxError(
+      `--text-file must be a regular file (not a symbolic link) directly under ${answerDir}`,
+    );
+  if (typeof path !== 'string' || !isAbsolute(path)) throw fail();
+  let stats;
+  try {
+    stats = lstatSync(path);
+  } catch {
+    throw fail();
+  }
+  if (!stats.isFile() || stats.isSymbolicLink()) throw fail();
+  try {
+    if (realpathSync(dirname(path)) !== realpathSync(answerDir)) throw fail();
+  } catch (error) {
+    if (error instanceof InboxError) throw error;
+    throw fail();
+  }
+}
+
+export function answerRequest(
+  dir,
+  id,
+  { choice, textFile },
+  now,
+  answerDir = ANSWER_DIR,
+) {
+  const request = loadRequest(dir, id, now);
   if (request.status !== 'new' && request.status !== 'presented') {
     throw new InboxError(
       `request ${id} is ${request.status}; it cannot be answered`,
@@ -534,6 +754,7 @@ export function answerRequest(dir, id, { choice, textFile }, now) {
       );
     }
   }
+  if (textFile !== undefined) checkAnswerFile(textFile, answerDir);
   const text =
     textFile === undefined
       ? ''
@@ -551,22 +772,22 @@ export function answerRequest(dir, id, { choice, textFile }, now) {
     answeredAt: now.toISOString(),
     answerText: text,
   };
-  writeRequest(dir, answered);
+  writeRequest(dir, answered, now);
   return answered;
 }
 
 export function withdrawRequest(dir, id, now) {
-  const request = loadRequest(dir, id);
+  const request = loadRequest(dir, id, now);
   if (request.status !== 'new' && request.status !== 'presented') {
     throw new InboxError(
       `request ${id} is ${request.status}; it cannot be withdrawn`,
     );
   }
-  writeRequest(dir, {
-    ...request,
-    status: 'withdrawn',
-    withdrawnAt: now.toISOString(),
-  });
+  writeRequest(
+    dir,
+    { ...request, status: 'withdrawn', withdrawnAt: now.toISOString() },
+    now,
+  );
 }
 
 export function newRequestId({
@@ -627,12 +848,12 @@ export function addRequest(
   }
   if (countAnswerHeadings(body) > 0) {
     throw new InboxError(
-      `the body must not contain a "${ANSWER_HEADING}" heading; quote outside text with "> "`,
+      `the body must not contain a "${ANSWER_WORDS}" heading (ATX or setext); quote outside text with "> "`,
     );
   }
   mkdirSync(dir, { recursive: true });
   if (sourceComment !== undefined) {
-    const { requests } = readInbox(dir);
+    const { requests } = readInbox(dir, now);
     const open = requests.find(
       (request) =>
         request.sourceComment === sourceComment &&
@@ -666,7 +887,7 @@ export function addRequest(
     body,
     answerText: null,
   };
-  writeRequest(dir, request, { create: true });
+  writeRequest(dir, request, now, { create: true });
   return request;
 }
 
@@ -718,11 +939,11 @@ function resolveNow(io, env) {
 }
 
 const USAGE = `usage: node scripts/review-inbox.mjs <command> [--dir <absolute path>]
-  pending [--json]
+  pending [--claim] [--json]
   show <id> [--json]
   list [--status new,presented,answered,withdrawn] [--json]
   mark-presented <id> [<id> ...]
-  answer <id> [--choice <option>] [--text-file <path>]
+  answer <id> [--choice <option>] [--text-file ${ANSWER_DIR}/<file>]
   add --kind <kind> --requested-by <name> --file <body.md> [--options a,b] [--image <abs path>]... [--source-comment <key>]
   withdraw <id>`;
 
@@ -764,11 +985,16 @@ export function main(argv = process.argv.slice(2), io = {}) {
   const now = resolveNow(io, env);
   switch (command) {
     case 'pending': {
-      const result = pendingRequests(dir, now);
+      const result = args.includes('--claim')
+        ? claimPending(dir, now)
+        : pendingRequests(dir, now);
       out(
         json
           ? `${JSON.stringify(
-              { pending: result.pending.map(toJson), invalid: result.invalid },
+              {
+                pending: result.pending.map(toJson),
+                invalid: publicInvalid(result.invalid),
+              },
               null,
               2,
             )}\n`
@@ -778,7 +1004,7 @@ export function main(argv = process.argv.slice(2), io = {}) {
     }
     case 'show': {
       if (ids.length !== 1) throw new InboxError('show takes one request id');
-      const request = loadRequest(dir, ids[0]);
+      const request = loadRequest(dir, ids[0], now);
       out(
         json
           ? `${JSON.stringify(toJson(request), null, 2)}\n`
@@ -789,13 +1015,17 @@ export function main(argv = process.argv.slice(2), io = {}) {
     case 'list': {
       const status = optionValue(args, '--status');
       const statuses = status ? status.split(',') : null;
-      const { requests, invalid } = readInbox(dir);
+      const { requests, invalid } = readInbox(dir, now);
       const rows = requests.filter(
         (request) => !statuses || statuses.includes(request.status),
       );
       if (json) {
         out(
-          `${JSON.stringify({ requests: rows.map(toJson), invalid }, null, 2)}\n`,
+          `${JSON.stringify(
+            { requests: rows.map(toJson), invalid: publicInvalid(invalid) },
+            null,
+            2,
+          )}\n`,
         );
         return;
       }
@@ -811,9 +1041,7 @@ export function main(argv = process.argv.slice(2), io = {}) {
           ].join('\t'),
         );
       }
-      for (const { file, error } of invalid) {
-        lines.push(`INVALID\t${file}\t${error}`);
-      }
+      lines.push(...invalidLines(invalid));
       out(`${lines.join('\n')}\n`);
       return;
     }
@@ -832,6 +1060,7 @@ export function main(argv = process.argv.slice(2), io = {}) {
           textFile: optionValue(args, '--text-file'),
         },
         now,
+        io.answerDir ?? ANSWER_DIR,
       );
       out(
         `answered ${answered.id} choice=${answered.answerChoice ?? '-'} at=${answered.answeredAt}\n`,

@@ -163,3 +163,11 @@ reason: (教訓にしない理由を 1 行。本文の引用はしない)
 3. 開発者に、何をどう記録したかを 2〜3 行で返す。番号、原因の段階、一般化した文、守らせる方法を含める。違っていれば `/rule-feedback <番号> <訂正>` で直せることを添える。教訓にしなかったコメントがあれば、件数と理由も 1 行で返す。PR のコメントが既存の教訓と矛盾する、または取り下げを求めているように読めたときは、その教訓の番号と、取り下げるかどうかの確認を必ず含める(§6 の 3)。
 
 台帳の変更の commit と `main` への取り込みは、そのセッションの git の決まり(`AGENTS.md`)に従う。この skill は GitHub に書き込まない。
+
+ただし、確認の窓口の定期タスク(`docs/review-inbox/runbook-details.md`)から記入したときは、`AGENTS.md` ではなく次の手順に従う(`main` の作業ツリーには、ほかの作業の変更があるのがふつうなので、それを巻き込まない)。
+
+1. 台帳の検査(`scripts/lessons.test.ts`)だけを走らせる。落ちたら、自分が記入したファイルだけを直す。関係のない理由で落ちたテストは直さない。
+2. checkout が `main` でなければ、commit も push もしない。記入したファイルのパスを開発者に伝えて終わる。
+3. `git fetch origin main` のあと、`git rev-list --count main..origin/main` が `0` でなければ(ローカルの `main` がリモートより遅れていれば)、commit しない。記入したファイルのパスを伝えて終わる。pull、rebase、reset、stash はしない。
+4. 遅れていなければ、記入したファイルだけを、パスを指定して commit する(`git add -- <記入したファイル>` のあと `git commit -m "…" -- <記入したファイル>`)。`git add -A`、`git add .`、`git commit -a` は使わない。
+5. `git push origin main`。拒まれたら、commit を残したまま、その旨を開発者に伝えて終わる。pull、rebase、reset、`--force`、`--no-verify` は使わない。

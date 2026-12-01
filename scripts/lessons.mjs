@@ -394,13 +394,13 @@ export function collectCandidates({
 }
 
 /**
- * 端末を操作する制御文字、表示の向きを変える双方向の制御文字、ゼロ幅文字を
- * 落とす(改行とタブは残す)。
+ * 端末を操作する制御文字、表示の向きを変える双方向の制御文字(U+061C を含む)、
+ * ゼロ幅文字、見えないタグ文字(U+E0000〜U+E007F)を落とす(改行とタブは残す)。
  */
 export function stripControlCharacters(text) {
   return text.replace(
     // eslint-disable-next-line no-control-regex
-    /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g,
+    /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff\u{e0000}-\u{e007f}]/gu,
     '',
   );
 }

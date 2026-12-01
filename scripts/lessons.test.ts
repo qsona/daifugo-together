@@ -744,3 +744,10 @@ describe('確認の窓口から記録した教訓', () => {
     expect(errors[0]).toMatch(/R-20261201-9255dc#1 is already recorded/);
   });
 });
+
+describe('M-2: 表示から見えない文字を落とす', () => {
+  it('候補の本文から、タグ文字と U+061C も落とす', () => {
+    const body = 'x\u{e0049}\u{e0067}y\u061cz';
+    expect(stripControlCharacters(body)).toBe('xyz');
+  });
+});
