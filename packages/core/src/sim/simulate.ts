@@ -129,16 +129,24 @@ function invalidEffectProblems(
   events: readonly SetTransition['events'][number][],
 ): string[] {
   return events.flatMap((event) => {
+    // 本番のインシデントの記録(server の reportRuleIncidents)と同じ条件で
+    // 数える。条件つきの効果の条件が成り立たなかっただけのもの
+    // (condition-unmet)や、競合で負けたものは、違反にしない。
     if (
       event.type !== 'effectRejected' ||
-      !event.detail ||
-      typeof event.detail !== 'object' ||
-      Array.isArray(event.detail) ||
-      typeof event.detail.reason !== 'string'
+      event.resolution !== 'rejected' ||
+      event.detail === undefined
     ) {
       return [];
     }
-    return [`${event.ruleId}:${event.hook}:${event.detail.reason}`];
+    const reason =
+      event.detail !== null &&
+      typeof event.detail === 'object' &&
+      !Array.isArray(event.detail) &&
+      typeof event.detail.reason === 'string'
+        ? event.detail.reason
+        : JSON.stringify(event.detail);
+    return [`${event.ruleId}:${event.hook}:${reason}`];
   });
 }
 

@@ -253,7 +253,10 @@ export function startGame(
     ),
   };
 
-  if (config.ruleChain.some((entry) => entry.contractVersion === 2)) {
+  const choicePreviewed = config.ruleChain.some(
+    (entry) => entry.contractVersion === 2,
+  );
+  if (choicePreviewed) {
     const preview = executeEffectHook(
       config,
       state,
@@ -301,7 +304,15 @@ export function startGame(
     }
   }
 
-  const startedHook = executeEffectHook(config, state, runtime, 'onGameStart');
+  const startedHook = executeEffectHook(
+    config,
+    state,
+    runtime,
+    'onGameStart',
+    undefined,
+    undefined,
+    { choicePreviewed },
+  );
   const completed = completeGameStart(config, startedHook, runtime);
   return { ...completed, events: [gameStarted, ...completed.events] };
 }

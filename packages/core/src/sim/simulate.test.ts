@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import type { RuleChainEntry, RuleModule } from '../rules/contract.js';
+import type { Effect, RuleChainEntry, RuleModule } from '../rules/contract.js';
 import { createInProcessRuleChainPort } from '../rules/in-process.js';
 import { simulate, summarizeFailsafes } from './simulate.js';
 
@@ -92,5 +92,77 @@ describe('E1 simulation harness', () => {
     expect(report.invariantViolations).toEqual([]);
     expect(report.ruleFiredCounts).toEqual({ [ruleEntry.ruleId]: 1 });
     expect(report.avgTurnsPerGame).toBeLessThan(100);
+  });
+
+  it('invalid-effect は却下(rejected)だけを数え、条件が成り立たなかった効果は数えない', () => {
+    const entryOf = (ruleId: string): RuleChainEntry => ({
+      ruleId,
+      name: ruleId,
+      position: 0,
+      priority: { score: 0, activatedAt: 0, ruleId },
+      bundleHash: 'fixture',
+      contractVersion: 1,
+    });
+    const moduleOf = (
+      ruleId: string,
+      afterPlay: NonNullable<RuleModule['hooks']['afterPlay']>,
+    ): RuleModule => ({
+      meta: {
+        ruleId,
+        name: ruleId,
+        description: 'invalid-effect fixture',
+        kind: 'original',
+        proposalId: 'fixture',
+        contractVersion: 1,
+        messages: {},
+      },
+      hooks: { afterPlay },
+    });
+    // p1 が 4 位のときだけ p2 を最下位にする。手番の途中ではほぼ成り立たない。
+    const conditional = moduleOf('r0121-conditional-sim', () => [
+      {
+        type: 'forceRank',
+        player: 'p2',
+        rank: 'lowest',
+        when: { player: 'p1', standing: 4 },
+      },
+    ]);
+    const broken = moduleOf('r0122-broken-sim', () => [
+      { type: 'bogus' } as unknown as Effect,
+    ]);
+
+    let conditionUnmet = 0;
+    const conditionalReport = simulate({
+      games: 2,
+      gamesPerSet: 3,
+      seed: 'invalid-effect-predicate',
+      ruleChain: [entryOf(conditional.meta.ruleId)],
+      port: createInProcessRuleChainPort([conditional]),
+      observe: ({ events }) => {
+        conditionUnmet += events.filter(
+          (event) =>
+            event.type === 'effectRejected' &&
+            event.resolution === 'condition-unmet',
+        ).length;
+      },
+    });
+    expect(conditionUnmet).toBeGreaterThan(0);
+    expect(conditionalReport.invariantViolations).toEqual([]);
+
+    const brokenReport = simulate({
+      games: 1,
+      seed: 'invalid-effect-predicate',
+      ruleChain: [entryOf(broken.meta.ruleId)],
+      port: createInProcessRuleChainPort([broken]),
+    });
+    expect(brokenReport.invariantViolations).toEqual([
+      {
+        game: 0,
+        invariant: 'invalid-effect',
+        detail: expect.stringMatching(
+          /^action=\d+:r0122-broken-sim:afterPlay:invalid-payload$/u,
+        ),
+      },
+    ]);
   });
 });

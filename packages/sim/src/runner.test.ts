@@ -246,9 +246,10 @@ describe('CX-03 simulation runner', () => {
     });
   });
 
-  it('不変条件の違反にならずに無効になったルールを、指標に残す', () => {
-    // messages にない messageKey の選択の要求は却下され、ルールは無効になるが、
-    // 既存の simulationViolations には何も出ない。
+  it('下見で却下される選択の要求を違反として数え、無効になったルールを指標に残す', () => {
+    // 上がった直後の空の手札から選ばせる要求は、選択肢が足りずに却下され、
+    // ルールは無効になる。以前は選択の要求を探す下見の中で却下されて記録が
+    // 残らなかったが、いまは本実行で却下が記録され、invalid-effect の違反になる。
     const silent = module('r0001-silent', {
       afterPlay(context, _play, input) {
         const player = context.game.field.current?.by;
@@ -275,7 +276,11 @@ describe('CX-03 simulation runner', () => {
       configurations: ['new-only'],
     });
 
-    expect(simulationViolations([run!])).toEqual([]);
+    expect(simulationViolations([run!])).toEqual([
+      expect.stringMatching(
+        /^new-only\/seed-0: invalid-effect: action=\d+:r0001-silent:afterPlay:insufficient-choice-options$/u,
+      ),
+    ]);
     expect(run!.metrics.disabledRuleIds).toEqual(['r0001-silent']);
   });
 
