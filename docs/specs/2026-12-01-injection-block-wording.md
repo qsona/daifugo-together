@@ -63,7 +63,7 @@
 
 ## 8. 実装記録(実装担当が記入)
 
-- 着手時点のコミット:
+- 着手時点のコミット: `92b486a`(docs: add the PRD for per-reason wording on injection-blocked proposals)
 
 ### 置いた仮定
 
