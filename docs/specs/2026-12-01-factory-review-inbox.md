@@ -78,7 +78,7 @@
 
 ## 8. 実装記録(実装担当が記入)
 
-- 着手時点のコミット:
+- 着手時点のコミット: `6ff813e`(docs: record the completion review rulings for the lessons ledger)
 
 ### 置いた仮定
 
