@@ -1,6 +1,6 @@
 # 工場: ルールの区分の機械判定と、2 つずつのシミュレーション
 
-- 日付: 2026-12-01 / 状態: 実装完了(完了レビュー待ち)
+- 日付: 2026-12-01 / 状態: 完了(完了レビュー PASS / APPROVED、2026-12-01。受け入れ条件 5 の「28 本」は、実際には 29 本だった)
 - 関連: [software-factory-elements.md](../software-factory-elements.md) 要素 5・要素 11、[software-factory-design.md](../software-factory-design.md) §5.5、[2026-08-29-simulation-suite-split.md](2026-08-29-simulation-suite-split.md)
 - 依頼先: Claude Opus 5.5 の実装エージェント / レビュー: 完了レビューのみ
 
