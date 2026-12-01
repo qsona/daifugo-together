@@ -462,6 +462,8 @@ const shutdown = async (): Promise<void> => {
     await app.close();
     clearInterval(aiTurnLogTimer);
     if (ruleAlertTimer) clearInterval(ruleAlertTimer);
+    // 送信中の通知があれば、DB を閉じる前に少しだけ完了を待つ (二重送信の窓を狭める)。
+    await ruleDisableAlerter?.stop(5_000);
     flushAiTurnLogs();
     persistence.close();
     writeLog('info', 'server_drain_completed');

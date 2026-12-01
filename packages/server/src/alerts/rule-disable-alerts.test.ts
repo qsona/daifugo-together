@@ -1,4 +1,6 @@
 import { mkdtempSync, rmSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -13,6 +15,8 @@ import {
 } from '../rules/service.js';
 import {
   createDiscordWebhookSender,
+  DISCORD_SUPPRESS_EMBEDS,
+  escapeDiscordMarkdown,
   parseDiscordWebhookUrl,
   RuleAlertSendError,
   RuleDisableAlerter,
@@ -326,6 +330,55 @@ describe('自動無効化の通知', () => {
     expect(send).toHaveBeenCalledOnce();
   });
 
+  it('A-1: 停止のときは送信中の 1 件の完了を待って送信済みにし、新しい送信を始めない', async () => {
+    const persistence = open();
+    registerRule(persistence, 'r0001-a', 'ルールA');
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const send = vi.fn<RuleDisableAlertSender>(async () => gate);
+    let now = 10_000;
+    const { alerter, service } = wire(persistence, send, () => now);
+    autoDisable(service);
+    const flushing = alerter.flush();
+    const stopping = alerter.stop(5_000);
+    release();
+    await stopping;
+    await flushing;
+    expect(send).toHaveBeenCalledOnce();
+    expect(persistence.ruleDisableAlerts.pending()).toEqual([]);
+
+    // 停止のあとは送らない (未送信は次の起動で送る)。
+    expect(
+      persistence.rules.transition({
+        ruleId: 'r0001-a',
+        expectedStatuses: ['disabled'],
+        nextStatus: 'active',
+        disabledReason: null,
+        now: 15_000,
+      }).changed,
+    ).toBe(true);
+    now = 20_000;
+    autoDisable(service, 10);
+    await alerter.flush();
+    expect(send).toHaveBeenCalledOnce();
+    expect(persistence.ruleDisableAlerts.pending()).toHaveLength(1);
+  });
+
+  it('A-1: 送信が終わらなければ、待つ時間を過ぎたら停止を続ける', async () => {
+    const persistence = open();
+    registerRule(persistence, 'r0001-a', 'ルールA');
+    const send = vi.fn<RuleDisableAlertSender>(
+      () => new Promise<void>(() => undefined),
+    );
+    const { alerter, service } = wire(persistence, send, () => 10_000);
+    autoDisable(service);
+    void alerter.flush();
+    await alerter.stop(20);
+    expect(persistence.ruleDisableAlerts.pending()).toHaveLength(1);
+  });
+
   it('上限の回数まで失敗したら、送り直しをやめる', async () => {
     const persistence = open();
     registerRule(persistence, 'r0001-a', 'ルールA');
@@ -356,6 +409,27 @@ describe('自動無効化の通知', () => {
   });
 });
 
+function sampleAlert(
+  overrides: Partial<StoredRuleDisableAlert> = {},
+): StoredRuleDisableAlert {
+  return {
+    id: 1,
+    ruleId: 'r0001-a',
+    ruleName: 'ルールA',
+    incidentId: 1,
+    incidentType: 'exception',
+    incidentHook: 'beforePlay',
+    incidentCount: 3,
+    disabledAt: 0,
+    status: 'pending',
+    attempts: 0,
+    lastError: null,
+    sentAt: null,
+    createdAt: 0,
+    ...overrides,
+  };
+}
+
 describe('Discord の webhook', () => {
   it('例外の詳細は、フックの名前だけを残す (効果の中身は外へ出さない)', () => {
     expect(incidentHook('beforePlay: exception')).toBe('beforePlay');
@@ -380,9 +454,101 @@ describe('Discord の webhook', () => {
       parseDiscordWebhookUrl('https://example.com/api/webhooks/1/x'),
     ).toBeNull();
     expect(parseDiscordWebhookUrl('https://discord.com/channels/1')).toBeNull();
+    // M-4: 利用者情報つきと、既定以外のポートは受けない。
+    expect(
+      parseDiscordWebhookUrl('https://user:pw@discord.com/api/webhooks/1/x'),
+    ).toBeNull();
+    expect(
+      parseDiscordWebhookUrl('https://user@discord.com/api/webhooks/1/x'),
+    ).toBeNull();
+    expect(
+      parseDiscordWebhookUrl('https://discord.com:8443/api/webhooks/1/x'),
+    ).toBeNull();
+    expect(
+      parseDiscordWebhookUrl('https://discord.com:443/api/webhooks/1/x')
+        ?.hostname,
+    ).toBe('discord.com');
     expect(
       parseDiscordWebhookUrl('https://discord.com/api/webhooks/1/x')?.hostname,
     ).toBe('discord.com');
+  });
+
+  it('M-4: 転送 (302) を追わず、1 回の送信を 1 リクエストに保つ', async () => {
+    let requests = 0;
+    const server = createServer((request, response) => {
+      requests += 1;
+      request.resume();
+      response.statusCode = 302;
+      response.setHeader('location', request.url ?? '/');
+      response.end();
+    });
+    await new Promise<void>((resolve) =>
+      server.listen(0, '127.0.0.1', resolve),
+    );
+    try {
+      const address = server.address() as AddressInfo;
+      const send = createDiscordWebhookSender(
+        new URL(`http://127.0.0.1:${String(address.port)}/api/webhooks/1/x`),
+      );
+      await expect(send(sampleAlert())).rejects.toMatchObject({
+        code: 'network',
+      });
+      expect(requests).toBe(1);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+    const fetchMock = vi.fn<typeof fetch>(
+      async () => new Response(null, { status: 204 }),
+    );
+    await createDiscordWebhookSender(
+      new URL('https://discord.com/api/webhooks/1/x'),
+      { fetch: fetchMock },
+    )(sampleAlert());
+    expect(fetchMock.mock.calls[0]![1]?.redirect).toBe('error');
+  });
+
+  it('M-3: ルールの名前の Markdown を無害にし、リンクの埋め込みを出さない', async () => {
+    const fetchMock = vi.fn<typeof fetch>(
+      async () => new Response(null, { status: 204 }),
+    );
+    const send = createDiscordWebhookSender(
+      new URL('https://discord.com/api/webhooks/1/x'),
+      { fetch: fetchMock },
+    );
+    const hostile =
+      '**太字** [押して](https://evil.example) ||ネタ|| <@123> <:e:1> # 見出し https://x.example ~~消~~ _斜_\n> 引用';
+    await send(sampleAlert({ ruleName: hostile }));
+    const body = JSON.parse(String(fetchMock.mock.calls[0]![1]?.body)) as {
+      content: string;
+      flags: number;
+    };
+    expect(body.flags).toBe(DISCORD_SUPPRESS_EMBEDS);
+    const nameLine = body.content
+      .split('\n')
+      .find((line) => line.startsWith('ルール:'))!;
+    // 記号はすべてバックスラッシュつきで、改行は空白になる (1 行に収まる)。
+    for (const unescaped of [
+      /(?<!\\)\*\*/u,
+      /(?<!\\)\[/u,
+      /(?<!\\)\(/u,
+      /(?<!\\)\|\|/u,
+      /(?<!\\)</u,
+      /(?<!\\)#/u,
+      /https(?<!\\):/u,
+      /(?<!\\)~~/u,
+      /(?<!\\)_/u,
+      /(?<!\\)>/u,
+    ]) {
+      expect({
+        pattern: String(unescaped),
+        hit: unescaped.test(nameLine),
+      }).toEqual({ pattern: String(unescaped), hit: false });
+    }
+    expect(body.content.split('\n')).toHaveLength(5);
+    expect(escapeDiscordMarkdown('a*b')).toBe('a\\*b');
+    expect(escapeDiscordMarkdown('[x](https://y)')).toBe(
+      '\\[x\\]\\(https\\://y\\)',
+    );
   });
 
   it('メンションを効かせず、利用者の情報を含まない本文を送る', async () => {
@@ -417,11 +583,11 @@ describe('Discord の webhook', () => {
     };
     expect(body.allowed_mentions).toEqual({ parse: [] });
     expect(body.content).toBe(ruleDisableAlertMessage(alert));
-    expect(body.content).toContain('r0001-a');
+    expect(body.content).toContain('r0001\\-a');
     expect(body.content).toContain('理由: 例外 (フック: beforePlay)');
     expect(body.content).toContain('例外の件数: 3');
     expect(body.content).toContain('2026-12-01 12:04:05 JST');
-    expect(body.content).not.toContain('`');
+    expect(body.content).toContain('\\@everyone \\`8切り\\`');
   });
 
   it('失敗は固定の符号だけにして、URL を出さない', async () => {

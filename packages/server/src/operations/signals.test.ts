@@ -244,12 +244,14 @@ describe('工場の信号', () => {
         disabledAt: NOW - HOUR,
         incidentCount: 4,
         lastIncident: {
+          source: 'latest',
           type: 'invalid_effect',
           hook: 'afterPlay',
           createdAt: NOW - HOUR,
         },
       },
     ]);
+    expect(body.ruleDisableAlerts).toEqual({ pending: 0, failed: 0 });
     expect(body.daily).toEqual([
       {
         date: '2026-12-01',
@@ -324,6 +326,67 @@ describe('工場の信号', () => {
       });
     }
     expect(service.signals(new URLSearchParams('days=31')).status).toBe(200);
+  });
+
+  it('M-5・M-9: 引き金になった例外の記録があればそれを返し、未送信と打ち切りの通知の件数を返す', () => {
+    const { persistence, raw } = fixture();
+    // 無効化の引き金は set-2 の exception (最新の例外は invalid_effect)。
+    const trigger = raw
+      .prepare(
+        "SELECT id FROM rule_incidents WHERE set_id = 'set-2' AND type = 'exception'",
+      )
+      .get() as { id: number };
+    const alert = raw.prepare(
+      `INSERT INTO rule_disable_alerts (
+         rule_id, rule_name, incident_id, incident_type, incident_hook,
+         incident_count, disabled_at, status, attempts, created_at
+       ) VALUES (?, '公開ルールA', ?, 'exception', 'beforePlay', 2, ?, ?, ?, ?)`,
+    );
+    alert.run('r0005-a', trigger.id, NOW - HOUR, 'failed', 20, NOW - HOUR);
+    alert.run('r0005-a', trigger.id, NOW - 9 * HOUR, 'pending', 1, NOW);
+    alert.run('r0005-a', trigger.id, NOW - 8 * HOUR, 'pending', 1, NOW);
+    alert.run('r0005-a', trigger.id, NOW - 7 * HOUR, 'sent', 1, NOW);
+    const service = new FactorySignalsService(persistence.signals, {
+      now: () => NOW,
+    });
+    const result = service.signals(new URLSearchParams('days=1'));
+    if (result.status !== 200) throw new Error('signals failed');
+    expect(result.body.rules.autoDisabled[0]?.lastIncident).toEqual({
+      source: 'trigger',
+      type: 'exception',
+      hook: 'beforePlay',
+      createdAt: NOW - 2 * HOUR,
+    });
+    expect(result.body.ruleDisableAlerts).toEqual({ pending: 2, failed: 1 });
+  });
+
+  it('M-1: 30 秒のあいだは結果を使い回し、DB を読まない', () => {
+    const { persistence } = fixture();
+    let now = NOW;
+    const snapshot = vi.spyOn(persistence.signals, 'snapshot');
+    const stats = vi.fn(() => ({
+      proposals: 0,
+      byOutcome: {} as never,
+      mismatchRate: null,
+      confirmedWithoutReconciliation: { since: null, count: 0 },
+    }));
+    const service = new FactorySignalsService(persistence.signals, {
+      now: () => now,
+      reconciliationStats: stats,
+    });
+    const first = service.signals(new URLSearchParams('days=3'));
+    now += 29_999;
+    const second = service.signals(new URLSearchParams('days=3'));
+    expect(second).toEqual(first);
+    expect(snapshot).toHaveBeenCalledOnce();
+    expect(stats).toHaveBeenCalledOnce();
+    // 期間が違えば別に集計する。
+    service.signals(new URLSearchParams('days=1'));
+    expect(snapshot).toHaveBeenCalledTimes(2);
+    now += 1;
+    const third = service.signals(new URLSearchParams('days=3'));
+    expect(snapshot).toHaveBeenCalledTimes(3);
+    if (third.status === 200) expect(third.body.generatedAt).toBe(now);
   });
 
   it('日本時間の日付で区切る', () => {

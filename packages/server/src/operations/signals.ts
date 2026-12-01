@@ -8,6 +8,11 @@ const DAY_MS = 24 * 60 * 60 * 1_000;
 const JST_OFFSET_MS = 9 * 60 * 60 * 1_000;
 export const SIGNAL_DEFAULT_DAYS = 7;
 export const SIGNAL_MAX_DAYS = 31;
+/**
+ * 結果を使い回す時間。集計は全期間の走査と照合 1 件ごとの問い合わせを含み、
+ * ゲームと同じプロセスの SQLite で同期に走るので、続けて呼ばれても DB を読まない。
+ */
+export const SIGNAL_CACHE_MS = 30_000;
 
 export interface FactorySignals extends FactorySignalSnapshot {
   generatedAt: number;
@@ -40,6 +45,8 @@ export class FactorySignalsService {
   readonly #now: () => number;
   readonly #version: string | null;
   readonly #reconciliationStats: (() => ReconciliationStats) | undefined;
+  readonly #cacheMs: number;
+  readonly #cache = new Map<number, { at: number; body: FactorySignals }>();
 
   constructor(
     repository: Pick<SignalsRepository, 'snapshot'>,
@@ -47,12 +54,14 @@ export class FactorySignalsService {
       now?: () => number;
       version?: string | null;
       reconciliationStats?: () => ReconciliationStats;
+      cacheMs?: number;
     } = {},
   ) {
     this.#repository = repository;
     this.#now = options.now ?? Date.now;
     this.#version = options.version ?? null;
     this.#reconciliationStats = options.reconciliationStats;
+    this.#cacheMs = options.cacheMs ?? SIGNAL_CACHE_MS;
   }
 
   /**
@@ -70,18 +79,21 @@ export class FactorySignalsService {
       return { status: 400, body: { error: 'invalid_days' } };
     }
     const now = this.#now();
+    const cached = this.#cache.get(days);
+    if (cached && now >= cached.at && now - cached.at < this.#cacheMs) {
+      return { status: 200, body: cached.body };
+    }
     const startOfToday =
       Math.floor((now + JST_OFFSET_MS) / DAY_MS) * DAY_MS - JST_OFFSET_MS;
     const since = startOfToday - (days - 1) * DAY_MS;
     const until = now + 1;
-    return {
-      status: 200,
-      body: {
-        generatedAt: now,
-        version: this.#version,
-        ...this.#repository.snapshot(since, until, now),
-        reconciliationStats: this.#reconciliationStats?.() ?? null,
-      },
+    const body: FactorySignals = {
+      generatedAt: now,
+      version: this.#version,
+      ...this.#repository.snapshot(since, until, now),
+      reconciliationStats: this.#reconciliationStats?.() ?? null,
     };
+    this.#cache.set(days, { at: now, body });
+    return { status: 200, body };
   }
 }

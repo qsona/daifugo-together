@@ -85,7 +85,13 @@ export interface FactorySignalSnapshot {
       name: string;
       disabledAt: number;
       incidentCount: number;
+      /**
+       * 無効化の引き金になった例外 (source = trigger。通知の記録
+       * rule_disable_alerts に残っているとき)。記録がなければ (通知先が未設定の
+       * あいだの無効化など)、そのルールの最新の例外 (source = latest)。
+       */
       lastIncident: {
+        source: 'trigger' | 'latest';
         type: string;
         /** 例外が出たフックの名前。詳細の本文は返さない。 */
         hook: string | null;
@@ -93,6 +99,8 @@ export interface FactorySignalSnapshot {
       } | null;
     }>;
   };
+  /** 自動無効化の通知の、未送信 (送り直し待ち) と打ち切り (上限まで失敗) の件数。 */
+  ruleDisableAlerts: { pending: number; failed: number };
   daily: SignalDailyRow[];
 }
 
@@ -341,7 +349,10 @@ export class SignalsRepository {
              (SELECT COUNT(*) FROM rule_incidents i WHERE i.rule_id = r.id)
                AS incident_count,
              (SELECT i.id FROM rule_incidents i WHERE i.rule_id = r.id
-               ORDER BY i.created_at DESC, i.id DESC LIMIT 1) AS last_incident_id
+               ORDER BY i.created_at DESC, i.id DESC LIMIT 1) AS last_incident_id,
+             (SELECT a.incident_id FROM rule_disable_alerts a
+               WHERE a.rule_id = r.id AND a.disabled_at = r.updated_at
+               ORDER BY a.id DESC LIMIT 1) AS trigger_incident_id
            FROM rules r
            WHERE r.status = 'disabled' AND r.disabled_reason = 'auto_incident'
            ORDER BY r.updated_at DESC, r.id ASC`,
@@ -352,18 +363,22 @@ export class SignalsRepository {
         updated_at: number;
         incident_count: number;
         last_incident_id: number | null;
+        trigger_incident_id: number | null;
       }>
     ).map((row) => {
-      const last =
-        row.last_incident_id === null
+      const incident = (id: number | null) =>
+        id === null
           ? undefined
           : (this.#sqlite
               .prepare(
                 'SELECT type, detail, created_at FROM rule_incidents WHERE id = ?',
               )
-              .get(row.last_incident_id) as
+              .get(id) as
               | { type: string; detail: string | null; created_at: number }
               | undefined);
+      const trigger = incident(row.trigger_incident_id);
+      const last = trigger ?? incident(row.last_incident_id);
+      const source: 'trigger' | 'latest' = trigger ? 'trigger' : 'latest';
       return {
         ruleId: row.id,
         name: row.name,
@@ -371,6 +386,7 @@ export class SignalsRepository {
         incidentCount: row.incident_count,
         lastIncident: last
           ? {
+              source,
               type: last.type,
               hook: incidentHook(last.detail),
               createdAt: last.created_at,
@@ -378,6 +394,16 @@ export class SignalsRepository {
           : null,
       };
     });
+
+    const ruleDisableAlerts = { pending: 0, failed: 0 };
+    for (const row of this.#sqlite
+      .prepare(
+        `SELECT status, COUNT(*) AS count FROM rule_disable_alerts
+         WHERE status IN ('pending', 'failed') GROUP BY status`,
+      )
+      .all() as Array<{ status: 'pending' | 'failed'; count: number }>) {
+      ruleDisableAlerts[row.status] = row.count;
+    }
 
     return {
       range: { since, until, dates },
@@ -405,6 +431,7 @@ export class SignalsRepository {
         ),
         autoDisabled,
       },
+      ruleDisableAlerts,
       daily: dates.map((date) => daily.get(date)!),
     };
   }

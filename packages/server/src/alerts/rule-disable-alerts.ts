@@ -214,6 +214,10 @@ export function parseDiscordWebhookUrl(value: string | undefined): URL | null {
   }
   if (
     url.protocol !== 'https:' ||
+    // 利用者情報つき (https://user:pw@...) と、既定以外のポートは受けない。
+    url.username !== '' ||
+    url.password !== '' ||
+    url.port !== '' ||
     !DISCORD_HOSTS.has(url.hostname) ||
     !url.pathname.startsWith('/api/webhooks/')
   ) {
@@ -235,19 +239,43 @@ const INCIDENT_TYPE_LABELS: Record<string, string> = {
   load_failure: '読み込みの失敗',
 };
 
+/**
+ * Discord の Markdown として解釈される記号を、バックスラッシュでエスケープする。
+ * リンク (`[x](url)`、`<url>`、`https://` の自動リンク)、太字・斜体・取り消し線、
+ * ネタバレ (`||`)、コード、見出し・引用・箇条書き、メンションや絵文字の形 (`<@1>`、
+ * `<:a:1>`) を、文字のまま表示させる。改行と制御文字は空白にする。
+ */
+export function escapeDiscordMarkdown(value: string): string {
+  return (
+    value
+      // eslint-disable-next-line no-control-regex
+      .replace(/[\u0000-\u001f\u007f]/gu, ' ')
+      .replace(/[\\`*_~|[\]()<>#@:\-!.]/gu, '\\$&')
+  );
+}
+
 /** 開発者向けの通知の本文。利用者を特定できる情報は入れない。 */
 export function ruleDisableAlertMessage(alert: StoredRuleDisableAlert): string {
-  const name = alert.ruleName.replace(/[`\r\n]/gu, ' ').slice(0, 100);
-  const type = INCIDENT_TYPE_LABELS[alert.incidentType] ?? alert.incidentType;
-  const hook = alert.incidentHook ? ` (フック: ${alert.incidentHook})` : '';
+  // 名前は利用者の提案に由来するので、切ってからエスケープする。
+  const name = escapeDiscordMarkdown(alert.ruleName.slice(0, 100));
+  const ruleId = escapeDiscordMarkdown(alert.ruleId);
+  const type = escapeDiscordMarkdown(
+    INCIDENT_TYPE_LABELS[alert.incidentType] ?? alert.incidentType,
+  );
+  const hook = alert.incidentHook
+    ? ` (フック: ${escapeDiscordMarkdown(alert.incidentHook)})`
+    : '';
   return [
     '**ルールが自動で無効になりました**',
-    `ルール: ${alert.ruleId} ${name}`,
+    `ルール: ${ruleId} ${name}`,
     `理由: ${type}${hook}`,
     `例外の件数: ${String(alert.incidentCount)}`,
     `時刻: ${jstTimestamp(alert.disabledAt)}`,
   ].join('\n');
 }
+
+/** Discord のメッセージの flags: SUPPRESS_EMBEDS (1 << 2)。 */
+export const DISCORD_SUPPRESS_EMBEDS = 1 << 2;
 
 export function createDiscordWebhookSender(
   url: URL,
@@ -265,7 +293,11 @@ export function createDiscordWebhookSender(
           content: ruleDisableAlertMessage(alert),
           // ルールの名前は利用者の提案に由来するので、メンションを効かせない。
           allowed_mentions: { parse: [] },
+          // リンクの埋め込み (プレビュー) を出さない (SUPPRESS_EMBEDS)。
+          flags: DISCORD_SUPPRESS_EMBEDS,
         }),
+        // 転送先を追わない (1 回の送信を 1 リクエストに保つ)。
+        redirect: 'error',
         signal: AbortSignal.timeout(timeoutMs),
       });
     } catch (error) {
@@ -289,6 +321,7 @@ export class RuleDisableAlerter {
   readonly #onError: (event: string, fields: Record<string, unknown>) => void;
   #flushing: Promise<void> | null = null;
   #again = false;
+  #stopped = false;
 
   constructor(
     repository: RuleDisableAlertRepository,
@@ -326,6 +359,7 @@ export class RuleDisableAlerter {
    * 終わったあとでもう 1 周する。
    */
   flush(): Promise<void> {
+    if (this.#stopped) return this.#flushing ?? Promise.resolve();
     if (this.#flushing) {
       this.#again = true;
       return this.#flushing;
@@ -335,12 +369,31 @@ export class RuleDisableAlerter {
         do {
           this.#again = false;
           await this.#sendPending();
-        } while (this.#again);
+        } while (this.#again && !this.#stopped);
       } finally {
         this.#flushing = null;
       }
     })();
     return this.#flushing;
+  }
+
+  /**
+   * 停止処理から呼ぶ。新しい送信を始めず、送信中のものの完了を timeoutMs まで待つ。
+   * 待ち切れなければそのまま返る (その 1 件は、次の起動で送り直す)。
+   */
+  async stop(timeoutMs: number): Promise<void> {
+    this.#stopped = true;
+    const current = this.#flushing;
+    if (!current) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      current.catch(() => undefined),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, timeoutMs);
+        timer.unref?.();
+      }),
+    ]);
+    if (timer) clearTimeout(timer);
   }
 
   async #sendPending(): Promise<void> {
@@ -352,6 +405,7 @@ export class RuleDisableAlerter {
       return;
     }
     for (const alert of alerts) {
+      if (this.#stopped) return;
       try {
         await this.#send(alert);
       } catch (error) {
