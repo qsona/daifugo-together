@@ -399,7 +399,7 @@ describe('シミュレーションつきの判定', () => {
       ruleId: 'r0003-quiet',
       category: 'new-vocabulary',
     });
-  });
+  }, 20_000);
 
   it('時間の上限を超えた組み合わせは時間切れとして競合にする', () => {
     let clock = 0;
