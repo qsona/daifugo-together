@@ -1,6 +1,6 @@
 # 工場: 審査の工程を無人で回す(2 つの AI の審査の実行と、開発者への確認)
 
-- 日付: 2026-12-02 / 状態: 実装待ち
+- 日付: 2026-12-02 / 状態: 実装中
 - 関連: [decision-log.md](../decision-log.md) G-35〜G-44・G-63・G-65・G-75・G-77・G-78、[software-factory-elements.md](../software-factory-elements.md) 要素 2、[2026-12-01-factory-dual-judgment.md](2026-12-01-factory-dual-judgment.md)、[2026-12-01-factory-review-inbox.md](2026-12-01-factory-review-inbox.md)
 - 依頼先: Claude Opus 5.5 の実装エージェント / レビュー: 完了レビューのみ
 
@@ -150,3 +150,5 @@ Claude の側の審査は、`claude -p`(画面なしでモデルを呼ぶ使い�
 - 照合の一覧の API が、依頼の本文に要る項目(2 つの判定の中身)をすべて返すか。返さなければ、読み取りの項目を足す(足すなら、追加だけにする)。
 
 ## 8. 実装記録(実装担当が記入)
+
+- 着手時点のコミット: 452b16a(`452b16a docs: add the PRD for the unattended judge station and record the judge method decisions`)

@@ -33,7 +33,7 @@ const DEFAULT_TIMEOUT_MS = 120_000;
 const CHATGPT_CODEX_BIN = '/Applications/ChatGPT.app/Contents/Resources/codex';
 export const DEFAULT_SCREENING_MODEL = 'gpt-5.6-sol';
 
-const L3_OUTPUT_SCHEMA = {
+export const L3_OUTPUT_SCHEMA = {
   type: 'object',
   additionalProperties: false,
   required: ['verdict', 'reason', 'evidence'],
@@ -325,7 +325,8 @@ export function finalAgentText(turn: CompletedTurn): string {
   return text;
 }
 
-function parseJudgment(
+/** L3 の出力の文字列を検査する (Claude の側の審査も同じ検査を使う)。 */
+export function parseL3Judgment(
   text: string,
 ): Omit<LocalL3Result, 'model' | 'latencyMs'> {
   let value: JsonObject | null;
@@ -355,7 +356,10 @@ function parseJudgment(
   };
 }
 
-function signalLabels(signals: PendingLocalScreening['signals']): string[] {
+/** プロンプトの「補助情報」に載せる、L0〜L2 の信号の名前。 */
+export function signalLabels(
+  signals: PendingLocalScreening['signals'],
+): string[] {
   const labels: string[] = [];
   if (signals.layer0.invisibleChars) labels.push('L0:invisible_chars');
   if (signals.layer0.lengthExceeded) labels.push('L0:length_exceeded');
@@ -419,7 +423,7 @@ export class CodexAppServerJudge {
       sandboxPolicy: { type: 'readOnly', networkAccess: false },
       threadId,
     });
-    const result = parseJudgment(finalAgentText(await completion));
+    const result = parseL3Judgment(finalAgentText(await completion));
     return {
       ...result,
       model: this.#model,

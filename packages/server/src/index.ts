@@ -7,6 +7,7 @@ export * from './injection/judge-prompt.js';
 export * from './injection/local-screening.js';
 export * from './injection/normalize.js';
 export * from './injection/patterns.js';
+export * from './injection/rejection-wording.js';
 export * from './injection/repository.js';
 export * from './injection/screening.js';
 export * from './injection/screening-batch.js';

@@ -709,10 +709,23 @@ export function createAppServer(options: AppServerOptions): AppServer {
       return true;
     }
     if (isList) {
-      const items = dual.list(
-        requestUrl.searchParams.get('outcome') ?? undefined,
-        limit,
-      );
+      // id を指定すると、その照合 1 件だけを返す (確認の窓口の依頼から引くため)。
+      const idParam = requestUrl.searchParams.get('id');
+      const id = idParam === null ? undefined : Number(idParam);
+      if (
+        id !== undefined &&
+        (!/^[1-9]\d{0,15}$/u.test(idParam ?? '') || !Number.isSafeInteger(id))
+      ) {
+        writeJson(response, 400, { error: 'invalid_id' });
+        return true;
+      }
+      const items =
+        id === undefined
+          ? dual.list(
+              requestUrl.searchParams.get('outcome') ?? undefined,
+              limit,
+            )
+          : dual.list(undefined, 1, id);
       writeJson(
         response,
         items ? 200 : 400,

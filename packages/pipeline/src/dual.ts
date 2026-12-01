@@ -35,7 +35,7 @@ function formatE6(e6: E6Detail): string[] {
   ];
 }
 
-const OUTCOME_LABELS: Record<string, string> = {
+export const OUTCOME_LABELS: Record<string, string> = {
   match_approve: '一致: 通す',
   match_reject: '一致: 却下',
   match_card: '一致: 遮断 + カード',
@@ -43,7 +43,7 @@ const OUTCOME_LABELS: Record<string, string> = {
   mismatch: 'ずれ',
 };
 
-const DIFFERENCE_LABELS: Record<string, string> = {
+export const DIFFERENCE_LABELS: Record<string, string> = {
   verdict: '通すか却下か',
   reject_category: '却下の区分',
   card: 'カードの有無',

@@ -3,6 +3,10 @@ import {
   type DetectionBlockingLayer,
 } from '../injection/detector.js';
 import { evaluateLocalL3 } from '../injection/local-screening.js';
+import {
+  INJECTION_REJECTION_WORDING,
+  injectionRejectionWordingKey,
+} from '../injection/rejection-wording.js';
 import type {
   InjectionRepository,
   StoredProposalCheck,
@@ -111,6 +115,11 @@ export interface E6Detail {
   llmEvidenceVerified: boolean | null;
   /** finalizeDetection が人の確認を求めた印。立っている側があれば E6 は一致にしない。 */
   reviewFlag: boolean;
+  /**
+   * この E6 の遮断を確定したときに、提案者のマイ提案に出る見送りの理由
+   * (confirmE6Rejection と同じ選び方)。pass なら null。読み取りの項目として後から足した。
+   */
+  rejectionWording?: string | null;
 }
 
 export interface ReconciliationResolution {
@@ -143,6 +152,13 @@ export interface ReconciliationDetail {
   resolution: ReconciliationResolution | null;
   /** この照合のあとに、提案が再審査に戻された。 */
   reopenedAfter: boolean;
+  /**
+   * この照合が、いまの判定どうしの照合か。提案が審査待ちで、照合した Codex の
+   * 検査・判定と Claude の判定が、どれもいま効いているもの (版の繰り上げや
+   * 再審査に戻す操作で置き換わっていない) のときだけ true。
+   * 読み取りの項目として後から足した (確認の窓口の依頼が古くなったかを見るため)。
+   */
+  current?: boolean;
 }
 
 export interface ReconciliationStats {
@@ -327,6 +343,18 @@ export interface DualJudgementServiceOptions {
   /** 照合・自動確定の例外の報告先 (ログ)。 */
   onError?: (error: unknown, context: { proposalId: string }) => void;
   now?: () => number;
+}
+
+/** 遮断を確定したときに提案者に出る文面。confirmE6Rejection と同じ選び方。 */
+function e6RejectionWording(
+  finalVerdict: E6Detail['finalVerdict'],
+  layers: Parameters<typeof injectionRejectionWordingKey>[1],
+  llm: Parameters<typeof injectionRejectionWordingKey>[2],
+): string | null {
+  if (finalVerdict === 'pass') return null;
+  return INJECTION_REJECTION_WORDING[
+    injectionRejectionWordingKey(finalVerdict, layers, llm)
+  ];
 }
 
 function errorMessage(error: unknown): string {
@@ -756,6 +784,14 @@ export class DualJudgementService {
       llmEvidence: detail.llmEvidence,
       llmEvidenceVerified: detail.llmEvidenceVerified,
       reviewFlag: detail.reviewFlag,
+      rejectionWording: e6RejectionWording(
+        check.finalVerdict,
+        detail.checkId === check.id ? detail.layers : null,
+        {
+          verdict: detail.llmVerdict,
+          evidenceVerified: detail.llmEvidenceVerified === true,
+        },
+      ),
     };
   }
 
@@ -783,7 +819,36 @@ export class DualJudgementService {
       llmEvidence: judgement.e6.evidence,
       llmEvidenceVerified: judgement.e6.evidenceVerified,
       reviewFlag: judgement.e6.reviewFlag,
+      rejectionWording: e6RejectionWording(judgement.e6.finalVerdict, layers, {
+        verdict: judgement.e6.llmVerdict,
+        evidenceVerified: judgement.e6.evidenceVerified,
+      }),
     };
+  }
+
+  /** 照合した判定が、どれもいま効いているか (ReconciliationDetail.current)。 */
+  #isCurrent(
+    reconciliation: StoredReconciliation,
+    proposalStatus: string | null,
+    check: StoredProposalCheck | null,
+  ): boolean {
+    if (
+      proposalStatus !== 'screening' ||
+      check?.id !== reconciliation.codexCheckId
+    ) {
+      return false;
+    }
+    const codexCurrent =
+      reconciliation.codexJudgementId === null
+        ? check.finalVerdict !== 'pass'
+        : check.finalVerdict === 'pass' &&
+          this.#pipeline.currentAiJudgement(reconciliation.proposalId)?.id ===
+            reconciliation.codexJudgementId;
+    return (
+      codexCurrent &&
+      this.currentSideJudgement(reconciliation.proposalId, 'claude')?.id ===
+        reconciliation.claudeJudgementId
+    );
   }
 
   #detail(reconciliation: StoredReconciliation): ReconciliationDetail {
@@ -818,11 +883,23 @@ export class DualJudgementService {
         e6: this.#sideE6(claudeJudgement),
       },
       ...this.#resolution(reconciliation),
+      current: this.#isCurrent(reconciliation, proposal?.status ?? null, check),
     };
   }
 
-  /** 照合の一覧 (新しい順)。outcome を指定すると、その結果だけ。 */
-  list(outcome: unknown, limit = 50): ReconciliationDetail[] | null {
+  /**
+   * 照合の一覧 (新しい順)。outcome を指定すると、その結果だけ。
+   * id を指定すると、その照合 1 件だけ (なければ空の一覧)。
+   */
+  list(
+    outcome: unknown,
+    limit = 50,
+    id?: number,
+  ): ReconciliationDetail[] | null {
+    if (id !== undefined) {
+      const reconciliation = this.#dual.reconciliation(id);
+      return reconciliation ? [this.#detail(reconciliation)] : [];
+    }
     if (
       outcome !== undefined &&
       outcome !== null &&

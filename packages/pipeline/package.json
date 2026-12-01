@@ -20,6 +20,8 @@
     "review": "node scripts/run-cli.mjs dist/review-cli.js",
     "design:handoff": "node scripts/run-cli.mjs dist/design-handoff-cli.js",
     "dual": "node scripts/run-cli.mjs dist/dual-cli.js",
+    "factory:judge": "node scripts/run-cli.mjs dist/factory-judge-cli.js",
+    "factory:confirm": "node scripts/run-cli.mjs dist/factory-confirm-cli.js",
     "implement": "node scripts/run-cli.mjs dist/implement-cli.js prepare",
     "implement:prepare": "node scripts/run-cli.mjs dist/implement-cli.js prepare",
     "implement:resume": "node scripts/run-cli.mjs dist/implement-cli.js prepare-resume",

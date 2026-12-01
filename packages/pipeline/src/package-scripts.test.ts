@@ -10,6 +10,8 @@ const runtimeScripts = [
   'review',
   'design:handoff',
   'dual',
+  'factory:judge',
+  'factory:confirm',
   'implement',
   'implement:prepare',
   'implement:resume',

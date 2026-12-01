@@ -1,0 +1,120 @@
+import {
+  confirmationRequest,
+  type ConfirmationCommand,
+} from './confirmation.js';
+import { errorKind } from './factory-errors.js';
+import {
+  adminClientFromEnv,
+  checkArguments,
+  inboxDirFrom,
+  InboxClient,
+  optionValue,
+  type FactoryAdminClient,
+  type FetchLike,
+} from './factory-io.js';
+import {
+  planJudgementRequest,
+  reconciliationIdFrom,
+} from './factory-request.js';
+
+/**
+ * factory:confirm — 開発者が確認の窓口で答えた審査の依頼を、確定の操作 1 回に移す。
+ *
+ * 次のときは、何もせずに `NOOP <理由>` を返す。
+ * - 依頼がこの種類でない、照合の印 (ref) がない
+ * - 答えがない、文章だけの答え、`proceed` (拡張は設計側のセッションが扱う)
+ * - 照合が見つからない、提案がもう審査待ちでない、依頼が指す照合がもう最新でない
+ * - 答えの選択肢が、いまの照合では実行できない
+ * - サーバーが、すでに確定済み・古い判定として断った
+ *
+ * 確定の操作は、依頼が指す照合の id (Codex の検査・判定) で送るので、サーバーの
+ * 「最新の判定でなければ断る」検査がそのまま効く。二度目の実行は、提案がもう
+ * 審査待ちでないので NOOP になる。
+ */
+
+export const JUDGEMENT_REQUEST_KINDS = [
+  'judgement-confirm',
+  'judgement-mismatch',
+  'extension-review',
+] as const;
+
+export interface FactoryConfirmIo {
+  stdout: (text: string) => void;
+  stderr: (text: string) => void;
+  env: NodeJS.ProcessEnv;
+  fetch?: FetchLike;
+  admin?: FactoryAdminClient;
+  inbox?: InboxClient;
+}
+
+const VALUE_OPTIONS = ['--request', '--inbox-dir'];
+
+/** 開発者の確定であることがわかる actor (`factory:` はサーバーが予約している)。 */
+export function confirmationActor(requestId: string): string {
+  return `developer:review-inbox:${requestId}`;
+}
+
+export async function runFactoryConfirm(
+  argv: readonly string[],
+  io: FactoryConfirmIo,
+): Promise<number> {
+  const noop = (reason: string) => {
+    io.stdout(`NOOP ${reason}\n`);
+    return 0;
+  };
+  try {
+    checkArguments(argv, VALUE_OPTIONS, []);
+    const requestId = optionValue(argv, '--request');
+    if (!requestId) {
+      io.stderr('ERROR usage-request\n');
+      return 1;
+    }
+    const inbox =
+      io.inbox ?? new InboxClient({ dir: inboxDirFrom(argv, io.env) });
+    const admin = io.admin ?? adminClientFromEnv(io.env, io.fetch);
+    const request = await inbox.show(requestId);
+    if (
+      !(JUDGEMENT_REQUEST_KINDS as readonly string[]).includes(request.kind)
+    ) {
+      return noop('not-a-judgement-request');
+    }
+    const reconciliationId = reconciliationIdFrom(request.ref);
+    if (reconciliationId === null) return noop('no-reference');
+    if (request.status !== 'answered') return noop('not-answered');
+    const choice = request.answerChoice;
+    if (choice === null || choice === undefined)
+      return noop('text-only-answer');
+    if (choice === 'proceed') return noop('proceed-is-handled-by-design');
+    const detail = await admin.reconciliation(reconciliationId);
+    if (!detail || detail.reconciliation.proposalId === undefined) {
+      return noop('reconciliation-missing');
+    }
+    if (detail.proposal?.status !== 'screening') return noop('not-screening');
+    if (detail.current !== true) return noop('stale-reconciliation');
+    const plan = planJudgementRequest(detail);
+    if (plan.kind !== request.kind) return noop('stale-reconciliation');
+    const option = plan.options.find(
+      (candidate) => candidate.choice === choice,
+    );
+    if (!option?.command) return noop('choice-not-executable');
+    const command = {
+      ...option.command,
+      actor: confirmationActor(requestId),
+    } as ConfirmationCommand;
+    const status = await admin.confirm(confirmationRequest(command));
+    if (status === 'confirmed') {
+      io.stdout(`CONFIRMED ${requestId} ${command.action}\n`);
+      return 0;
+    }
+    if (status === 'already_confirmed') return noop('already-confirmed');
+    if (status === 'conflict') return noop('server-conflict');
+    if (status === 'not_found') return noop('server-not-found');
+    io.stderr(
+      `ERROR confirm-${status === 'invalid' ? 'invalid' : 'unknown'}\n`,
+    );
+    return 1;
+  } catch (error) {
+    io.stderr(`ERROR ${errorKind(error)}\n`);
+    return 1;
+  }
+}

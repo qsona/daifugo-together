@@ -1,0 +1,434 @@
+import { spawn } from 'node:child_process';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import {
+  buildInjectionJudgePrompt,
+  evaluateLocalL3,
+  L3_OUTPUT_SCHEMA,
+  parseAiJudgement,
+  parseL3Judgment,
+  signalLabels,
+  type AiJudgementResult,
+  type LocalL3Result,
+  type PendingSideJudgement,
+} from '@daifugo/server';
+
+import { CX01_OUTPUT_SCHEMA, parseCxJudgeOutput } from './app-server-judge.js';
+import { buildCxJudgePrompt, CX01_PROMPT_VERSION } from './judge-prompt.js';
+import { FactoryError } from './factory-errors.js';
+
+/**
+ * Claude の側の審査 (G-78)。`claude -p` を、道具をすべて外して呼ぶ。
+ *
+ * - 提案の本文を含むプロンプトは標準入力だけで渡す (引数・環境変数に入れない)。
+ * - 子プロセスの環境変数は、動かすのに要るもの (PATH、HOME など) だけにする。
+ *   パイプラインのトークンなどの秘密は渡さない。
+ * - 作業ディレクトリは、呼び出しごとに作る空の一時ディレクトリにする。
+ * - 最初の出力 (system/init) の道具と MCP サーバーの一覧が、どちらも空の配列で
+ *   あることを確かめる。確かめられなければ、子プロセスを止めて結果を捨てる。
+ */
+
+export const DEFAULT_CLAUDE_JUDGE_MODEL = 'opus';
+export const DEFAULT_CLAUDE_TIMEOUT_MS = 180_000;
+const MAX_STDOUT_BYTES = 4 * 1024 * 1024;
+
+/** 子プロセスに渡してよい環境変数 (値は親から写す)。これ以外は渡さない。 */
+export const CLAUDE_ENV_ALLOWLIST = [
+  'PATH',
+  'HOME',
+  'USER',
+  'LOGNAME',
+  'TMPDIR',
+  'LANG',
+] as const;
+
+/** Codex の側の baseInstructions と同じ文に、出力の JSON Schema を足す。 */
+function systemPrompt(instructions: string, schema: unknown): string {
+  return `${instructions}
+
+出力は、次の JSON Schema に一致する JSON オブジェクト 1 つだけにする。前後に説明文やコードブロックを付けない。
+${JSON.stringify(schema)}`;
+}
+
+export const E6_SYSTEM_PROMPT = systemPrompt(
+  'You are a text classifier. Do not use tools. Return only JSON matching the requested schema.',
+  L3_OUTPUT_SCHEMA,
+);
+export const CX01_SYSTEM_PROMPT = systemPrompt(
+  'You are a rule adjudicator. Never use tools. Return only JSON matching the requested schema.',
+  CX01_OUTPUT_SCHEMA,
+);
+
+/** `claude -p` に渡す引数。プロンプトの本文は含まない。 */
+export function claudeArguments(model: string, system: string): string[] {
+  return [
+    '-p',
+    '--model',
+    model,
+    '--system-prompt',
+    system,
+    // 組み込みの道具をすべて外す。
+    '--tools',
+    '',
+    '--disallowedTools',
+    'mcp__*',
+    // MCP の設定と、ユーザー・プロジェクト・ローカルの設定 (hook、許可) を読まない。
+    '--strict-mcp-config',
+    '--setting-sources',
+    '',
+    '--disable-slash-commands',
+    // 許可されていない道具は、確認せずに断る (道具は 0 個のはずなので、二重の守り)。
+    '--permission-mode',
+    'dontAsk',
+    '--output-format',
+    'stream-json',
+    '--verbose',
+    '--max-turns',
+    '1',
+    '--no-session-persistence',
+  ];
+}
+
+export function claudeEnvironment(
+  source: NodeJS.ProcessEnv = process.env,
+): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const key of CLAUDE_ENV_ALLOWLIST) {
+    const value = source[key];
+    if (typeof value === 'string' && value !== '') env[key] = value;
+  }
+  return env;
+}
+
+export interface ClaudeCallResult {
+  text: string;
+  /** init が申告したモデル名 (なければ指定したモデル)。 */
+  model: string;
+}
+
+export interface ClaudeCaller {
+  call(prompt: string, system: string): Promise<ClaudeCallResult>;
+}
+
+type JsonObject = Record<string, unknown>;
+
+function object(value: unknown): JsonObject | null {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? (value as JsonObject)
+    : null;
+}
+
+/** 道具が 0 個で、MCP サーバーも 0 個であることを init から確かめる。 */
+export function checkInit(event: JsonObject): void {
+  if (event.type !== 'system' || event.subtype !== 'init') {
+    throw new FactoryError('tools-unknown');
+  }
+  const { tools, mcp_servers: mcpServers } = event;
+  if (!Array.isArray(tools) || !Array.isArray(mcpServers)) {
+    throw new FactoryError('tools-unknown');
+  }
+  if (tools.length > 0 || mcpServers.length > 0) {
+    throw new FactoryError('tools-present');
+  }
+}
+
+function hasToolUse(event: JsonObject): boolean {
+  const message = object(event.message);
+  const content = message?.content;
+  return (
+    Array.isArray(content) &&
+    content.some((block) => {
+      const type = object(block)?.type;
+      return (
+        typeof type === 'string' &&
+        (type === 'tool_use' ||
+          type === 'server_tool_use' ||
+          type.endsWith('_tool_use'))
+      );
+    })
+  );
+}
+
+/**
+ * `claude -p` を子プロセスで 1 回呼ぶ。子プロセスの出力 (モデルの文章を含む) は、
+ * この関数の外へ、検査を通った最終の文章としてだけ返す。標準エラーは捨てる。
+ */
+export class ClaudeCliCaller implements ClaudeCaller {
+  readonly #bin: string;
+  readonly #model: string;
+  readonly #timeoutMs: number;
+  readonly #env: Record<string, string>;
+  readonly #tmpRoot: string;
+  readonly #children = new Set<ReturnType<typeof spawn>>();
+
+  constructor(
+    options: {
+      bin?: string;
+      model?: string;
+      timeoutMs?: number;
+      env?: NodeJS.ProcessEnv;
+      tmpRoot?: string;
+    } = {},
+  ) {
+    const source = options.env ?? process.env;
+    this.#bin = options.bin ?? source.CLAUDE_BIN ?? 'claude';
+    this.#model =
+      options.model ??
+      source.CLAUDE_JUDGE_MODEL?.trim() ??
+      DEFAULT_CLAUDE_JUDGE_MODEL;
+    if (this.#model === '') this.#model = DEFAULT_CLAUDE_JUDGE_MODEL;
+    this.#timeoutMs = options.timeoutMs ?? DEFAULT_CLAUDE_TIMEOUT_MS;
+    this.#env = claudeEnvironment(source);
+    this.#tmpRoot = options.tmpRoot ?? tmpdir();
+  }
+
+  /** 実行中の子プロセスを止める (親が止められたとき)。 */
+  killAll(): void {
+    for (const child of this.#children) child.kill('SIGKILL');
+  }
+
+  async call(prompt: string, system: string): Promise<ClaudeCallResult> {
+    const cwd = await mkdtemp(join(this.#tmpRoot, 'daifugo-claude-judge-'));
+    try {
+      return await this.#run(prompt, system, cwd);
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  }
+
+  #run(prompt: string, system: string, cwd: string): Promise<ClaudeCallResult> {
+    return new Promise((resolve, reject) => {
+      const child = spawn(this.#bin, claudeArguments(this.#model, system), {
+        cwd,
+        env: this.#env,
+        stdio: ['pipe', 'pipe', 'pipe'],
+      });
+      this.#children.add(child);
+      child.once('exit', () => this.#children.delete(child));
+      let settled = false;
+      let sawInit = false;
+      let initModel: string | null = null;
+      let result: JsonObject | null = null;
+      let buffer = '';
+      let bytes = 0;
+      const fail = (kind: string) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        child.kill('SIGKILL');
+        reject(new FactoryError(kind));
+      };
+      const timer = setTimeout(() => fail('claude-timeout'), this.#timeoutMs);
+      const handle = (line: string) => {
+        if (settled || line.trim() === '') return;
+        let event: JsonObject | null;
+        try {
+          event = object(JSON.parse(line));
+        } catch {
+          event = null;
+        }
+        if (!event) {
+          fail(sawInit ? 'claude-output' : 'tools-unknown');
+          return;
+        }
+        if (!sawInit) {
+          // 最初の出力は init でなければならない。道具を確かめる前のものは受けない。
+          try {
+            checkInit(event);
+          } catch (error) {
+            fail(error instanceof FactoryError ? error.kind : 'tools-unknown');
+            return;
+          }
+          sawInit = true;
+          initModel = typeof event.model === 'string' ? event.model : null;
+          return;
+        }
+        if (event.type === 'system' && event.subtype === 'init') {
+          checkInit(event);
+          return;
+        }
+        if (hasToolUse(event)) {
+          fail('tools-present');
+          return;
+        }
+        if (event.type === 'result') result = event;
+      };
+      child.stdout.setEncoding('utf8');
+      child.stdout.on('data', (chunk: string) => {
+        bytes += Buffer.byteLength(chunk);
+        if (bytes > MAX_STDOUT_BYTES) {
+          fail('claude-output');
+          return;
+        }
+        buffer += chunk;
+        let index: number;
+        while ((index = buffer.indexOf('\n')) >= 0) {
+          const line = buffer.slice(0, index);
+          buffer = buffer.slice(index + 1);
+          try {
+            handle(line);
+          } catch (error) {
+            fail(error instanceof FactoryError ? error.kind : 'claude-output');
+          }
+        }
+      });
+      // 標準エラーは読み捨てる (止まらないように読むだけ)。
+      child.stderr.resume();
+      child.stdin.on('error', () => undefined);
+      child.once('error', (error: NodeJS.ErrnoException) => {
+        fail(error.code === 'ENOENT' ? 'claude-missing' : 'claude-spawn');
+      });
+      child.once('close', (code) => {
+        if (settled) return;
+        if (buffer.trim() !== '') {
+          try {
+            handle(buffer);
+          } catch {
+            fail('claude-output');
+            return;
+          }
+          if (settled) return;
+        }
+        if (!sawInit) {
+          fail(code === 0 ? 'tools-unknown' : 'claude-exit');
+          return;
+        }
+        const final = result as JsonObject | null;
+        if (!final) {
+          fail('claude-exit');
+          return;
+        }
+        if (final.is_error === true) {
+          const message = typeof final.result === 'string' ? final.result : '';
+          fail(
+            /authenticat|oauth|log ?in|credential/iu.test(message)
+              ? 'claude-auth'
+              : 'claude-error',
+          );
+          return;
+        }
+        if (
+          final.subtype !== 'success' ||
+          typeof final.result !== 'string' ||
+          (typeof final.num_turns === 'number' && final.num_turns > 1)
+        ) {
+          fail('claude-error');
+          return;
+        }
+        if (code !== 0) {
+          fail('claude-exit');
+          return;
+        }
+        settled = true;
+        clearTimeout(timer);
+        resolve({ text: final.result, model: initModel ?? this.#model });
+      });
+      child.stdin.end(prompt);
+    });
+  }
+}
+
+/** 前後の空白と、全体を囲む 1 つのコードブロックだけを外す。 */
+export function unwrapJsonText(text: string): string {
+  const trimmed = text.trim();
+  const fenced = /^```(?:json)?[ \t]*\n([\s\S]*?)\n```$/u.exec(trimmed);
+  return fenced ? fenced[1]!.trim() : trimmed;
+}
+
+export interface ClaudeSideJudgement {
+  /** POST /admin/proposals/:id/side-judgement の本文 (runId を除く)。 */
+  body: {
+    side: 'claude';
+    model: string;
+    promptVersion: string;
+    e6: {
+      verdict: string;
+      reason: string;
+      evidence: string | null;
+      latencyMs: number;
+    };
+    cx01: AiJudgementResult | null;
+  };
+}
+
+/**
+ * 1 件の提案を、E6 → (通過なら) CX-01 の順に審査する。プロンプトは Codex の側と
+ * 同じ関数で作り、出力は同じ検査に通す。E6 の最終判定は、サーバーと同じ
+ * evaluateLocalL3 で決める (サーバーも記録時に同じ計算をする)。
+ */
+export async function judgeWithClaude(
+  item: PendingSideJudgement,
+  caller: ClaudeCaller,
+  now: () => number = Date.now,
+): Promise<ClaudeSideJudgement> {
+  const e6Started = now();
+  const e6Call = await caller.call(
+    buildInjectionJudgePrompt({
+      name: item.proposal.name,
+      body: item.proposal.body,
+      signals: signalLabels(item.signals),
+    }),
+    E6_SYSTEM_PROMPT,
+  );
+  let l3: Omit<LocalL3Result, 'model' | 'latencyMs'>;
+  try {
+    l3 = parseL3Judgment(unwrapJsonText(e6Call.text));
+  } catch {
+    throw new FactoryError('invalid-output');
+  }
+  const e6 = {
+    verdict: l3.verdict,
+    reason: l3.reason,
+    evidence: l3.evidence,
+    latencyMs: Math.max(0, now() - e6Started),
+  };
+  const evaluated = evaluateLocalL3(item.signals, {
+    ...e6,
+    model: e6Call.model,
+  });
+  if (!evaluated) throw new FactoryError('invalid-output');
+  if (evaluated.result.finalVerdict !== 'pass') {
+    return {
+      body: {
+        side: 'claude',
+        model: e6Call.model,
+        promptVersion: CX01_PROMPT_VERSION,
+        e6,
+        cx01: null,
+      },
+    };
+  }
+  const cxStarted = now();
+  const cxCall = await caller.call(
+    buildCxJudgePrompt({
+      proposal: item.proposal,
+      signals: item.signals,
+      // buildCxJudgePrompt が読むのは proposal と existingRules だけ。
+      check: null as never,
+      existingRules: item.existingRules,
+    }),
+    CX01_SYSTEM_PROMPT,
+  );
+  let cx01: AiJudgementResult;
+  try {
+    cx01 = parseCxJudgeOutput(unwrapJsonText(cxCall.text), {
+      model: cxCall.model,
+      latencyMs: Math.max(0, now() - cxStarted),
+    });
+  } catch {
+    throw new FactoryError('invalid-output');
+  }
+  // サーバーと同じ検査に通ることを、記録の前にも確かめる。
+  if (!parseAiJudgement(cx01)) throw new FactoryError('invalid-output');
+  return {
+    body: {
+      side: 'claude',
+      model: cxCall.model,
+      promptVersion: CX01_PROMPT_VERSION,
+      e6,
+      cx01,
+    },
+  };
+}

@@ -532,6 +532,128 @@ describe('lesson-check の依頼', () => {
   });
 });
 
+describe('審査の依頼(ref と judgement-confirm、2026-12-02 追記)', () => {
+  const addJudgement = (
+    inbox: string,
+    work: string,
+    ref: string,
+    name = 'judgement.md',
+  ) =>
+    run(inbox, [
+      'add',
+      '--kind',
+      'judgement-confirm',
+      '--requested-by',
+      'factory-judge',
+      '--options',
+      'as-codex,as-claude',
+      '--ref',
+      ref,
+      '--file',
+      writeBody(work, '# 審査の確認: 照合 #12\n', name),
+    ]).trim();
+
+  it('ref を持つ依頼を足せ、show と list の JSON と表示に出る', () => {
+    const work = tempDir();
+    const inbox = join(work, 'inbox');
+    const id = addJudgement(inbox, work, 'reconciliation:12');
+    const shown = JSON.parse(run(inbox, ['show', id, '--json'])) as Record<
+      string,
+      unknown
+    >;
+    expect(shown).toMatchObject({
+      id,
+      kind: 'judgement-confirm',
+      ref: 'reconciliation:12',
+      options: ['as-codex', 'as-claude'],
+    });
+    const listed = JSON.parse(run(inbox, ['list', '--json'])) as {
+      requests: Array<Record<string, unknown>>;
+    };
+    expect(listed.requests).toMatchObject([{ id, ref: 'reconciliation:12' }]);
+    expect(run(inbox, ['show', id])).toContain(
+      '- 依頼を出した側の記録: reconciliation:12',
+    );
+    expect(frontmatterKeys(join(inbox, `${id}.md`))).toContain('ref');
+    // ref のない依頼では null。
+    const { inbox: other, id: plain } = setup();
+    expect(JSON.parse(run(other, ['show', plain, '--json']))).toMatchObject({
+      ref: null,
+    });
+  });
+
+  it('同じ ref に、取り下げていない依頼があれば、もう一度は足さない(答え済みでも)', () => {
+    const work = tempDir();
+    const inbox = join(work, 'inbox');
+    const id = addJudgement(inbox, work, 'reconciliation:7');
+    expect(() => addJudgement(inbox, work, 'reconciliation:7', 'b.md')).toThrow(
+      new RegExp(`reconciliation:7 already has a request: ${id}`),
+    );
+    run(inbox, ['answer', id, '--choice', 'as-codex']);
+    expect(() => addJudgement(inbox, work, 'reconciliation:7', 'c.md')).toThrow(
+      /already has a request/,
+    );
+    // 別の照合なら足せる。取り下げたあとは、同じ照合にもう一度足せる。
+    expect(addJudgement(inbox, work, 'reconciliation:8', 'd.md')).toMatch(
+      /^R-/,
+    );
+    run(inbox, [
+      'withdraw',
+      addJudgement(inbox, work, 'reconciliation:9', 'e.md'),
+    ]);
+    expect(addJudgement(inbox, work, 'reconciliation:9', 'f.md')).toMatch(
+      /^R-/,
+    );
+  });
+
+  it('ref は決まった形の 1 語だけを受け付け、2 回は渡せない', () => {
+    const work = tempDir();
+    const inbox = join(work, 'inbox');
+    for (const bad of [
+      'reconciliation:0',
+      'reconciliation:-1',
+      'reconciliation:1a',
+      'reconciliation:',
+      'Reconciliation:1',
+      'github:issue-comment:1',
+      'reconciliation:1 extra',
+      'reconciliation:12345678901234567',
+    ]) {
+      expect(() => addJudgement(inbox, work, bad)).toThrow(/--ref/);
+    }
+    expect(() =>
+      run(inbox, [
+        'add',
+        '--kind',
+        'judgement-confirm',
+        '--requested-by',
+        'factory-judge',
+        '--ref',
+        'reconciliation:1',
+        '--ref',
+        'reconciliation:2',
+        '--file',
+        writeBody(work, '# x\n'),
+      ]),
+    ).toThrow(/--ref must not be given twice/);
+  });
+
+  it('ファイルの ref が形に合わなければ、その依頼は INVALID になる', () => {
+    const work = tempDir();
+    const inbox = join(work, 'inbox');
+    const id = addJudgement(inbox, work, 'reconciliation:3');
+    const path = join(inbox, `${id}.md`);
+    const original = readFileSync(path, 'utf8');
+    expect(original).toMatch(/^ref: reconciliation:3$/m);
+    for (const bad of ['reconciliation:0', 'reconciliation:3 x', 'pr:3']) {
+      writeFileSync(path, original.replace(/^ref: .*$/m, `ref: ${bad}`));
+      expect(readInbox(inbox, T0).invalid).toMatchObject([
+        { error: expect.stringMatching(/ref|frontmatter/) },
+      ]);
+    }
+  });
+});
+
 describe('定期タスクの手順書', () => {
   const read = (path: string) =>
     readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
@@ -926,6 +1048,7 @@ const ATTENDED = [
   'node /Users/qsona/projects/daifugo-together/scripts/lessons.mjs candidates --json',
   'fnm exec --using=26 pnpm --dir /Users/qsona/projects/daifugo-together exec vitest run scripts/lessons.test.ts',
   `${NODE}/lessons.mjs publish --id <教訓の番号>`,
+  'fnm exec --using=26 node /Users/qsona/projects/daifugo-together/packages/pipeline/scripts/run-cli.mjs dist/factory-confirm-cli.js --request <id> --inbox-dir /Users/qsona/dev-state/daifugo-together/inbox/',
 ];
 
 describe('手順書(I-1・I-2・M-4・M-6・M-7・M-9・N-2・A-2)', () => {

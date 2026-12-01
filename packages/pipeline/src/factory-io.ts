@@ -1,0 +1,336 @@
+import { spawn } from 'node:child_process';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import type {
+  PendingCxJudgement,
+  PendingLocalScreening,
+  PendingSideJudgement,
+  ReconciliationDetail,
+} from '@daifugo/server';
+
+import type { AdminMutationRequest } from './confirmation.js';
+import { FactoryError } from './factory-errors.js';
+import { CX01_PROMPT_VERSION } from './judge-prompt.js';
+
+type JsonObject = Record<string, unknown>;
+
+function object(value: unknown): JsonObject | null {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? (value as JsonObject)
+    : null;
+}
+
+export type ScreeningListItem =
+  | ({ stage: 'e6' } & PendingLocalScreening)
+  | ({ stage: 'cx01' } & PendingCxJudgement)
+  | { stage: 'confirmation'; proposal: { id: string } };
+
+export type FetchLike = (
+  input: URL,
+  init?: { method?: string; headers?: Record<string, string>; body?: string },
+) => Promise<{ status: number; ok: boolean; text(): Promise<string> }>;
+
+/**
+ * 管理 API の呼び出し。エラーは、状態の番号だけを持つ FactoryError にする
+ * (応答の本文はエラーに入れない)。
+ */
+export class FactoryAdminClient {
+  readonly #baseUrl: URL;
+  readonly #token: string;
+  readonly #fetch: FetchLike;
+
+  constructor(options: { baseUrl: URL; token: string; fetch?: FetchLike }) {
+    this.#baseUrl = options.baseUrl;
+    this.#token = options.token;
+    this.#fetch = options.fetch ?? (fetch as unknown as FetchLike);
+  }
+
+  async #request(
+    path: string,
+    init: { method?: 'GET' | 'POST'; body?: unknown; query?: JsonObject } = {},
+    accept: (status: number) => boolean = (status) =>
+      status >= 200 && status < 300,
+  ): Promise<{ status: number; body: unknown }> {
+    const url = new URL(path, this.#baseUrl);
+    for (const [key, value] of Object.entries(init.query ?? {})) {
+      if (value !== undefined && value !== null) {
+        url.searchParams.set(key, String(value));
+      }
+    }
+    let response: Awaited<ReturnType<FetchLike>>;
+    try {
+      response = await this.#fetch(url, {
+        method: init.method ?? 'GET',
+        headers: {
+          authorization: `Bearer ${this.#token}`,
+          ...(init.body === undefined
+            ? {}
+            : { 'content-type': 'application/json' }),
+        },
+        ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
+      });
+    } catch {
+      throw new FactoryError('network');
+    }
+    let body: unknown;
+    try {
+      body = JSON.parse(await response.text());
+    } catch {
+      throw new FactoryError('admin-api-non-json');
+    }
+    if (!accept(response.status)) {
+      throw new FactoryError(`admin-api-${String(response.status)}`);
+    }
+    return { status: response.status, body };
+  }
+
+  async screening(): Promise<ScreeningListItem[]> {
+    const { body } = await this.#request('/admin/pipeline/screening', {
+      query: { promptVersion: CX01_PROMPT_VERSION },
+    });
+    const items = object(body)?.items;
+    if (!Array.isArray(items)) throw new FactoryError('admin-api-shape');
+    return items as ScreeningListItem[];
+  }
+
+  async claudePending(limit: number): Promise<PendingSideJudgement[]> {
+    const { body } = await this.#request(
+      '/admin/pipeline/side-judgements/pending',
+      {
+        query: {
+          side: 'claude',
+          promptVersion: CX01_PROMPT_VERSION,
+          limit: Math.min(500, limit),
+        },
+      },
+    );
+    const items = object(body)?.items;
+    if (!Array.isArray(items)) throw new FactoryError('admin-api-shape');
+    return items as PendingSideJudgement[];
+  }
+
+  /** 記録の結果の status だけを返す (recorded / already_recorded など)。 */
+  async recordSide(proposalId: string, payload: unknown): Promise<string> {
+    const { body } = await this.#request(
+      `/admin/proposals/${encodeURIComponent(proposalId)}/side-judgement`,
+      { method: 'POST', body: payload },
+      (status) => status === 200 || status === 404 || status === 409,
+    );
+    const status = object(body)?.status;
+    return typeof status === 'string' ? status : 'unknown';
+  }
+
+  async reconciliations(limit: number): Promise<ReconciliationDetail[]> {
+    const { body } = await this.#request('/admin/pipeline/reconciliations', {
+      query: { limit },
+    });
+    const items = object(body)?.items;
+    if (!Array.isArray(items)) throw new FactoryError('admin-api-shape');
+    return items as ReconciliationDetail[];
+  }
+
+  async reconciliation(id: number): Promise<ReconciliationDetail | null> {
+    const { body } = await this.#request('/admin/pipeline/reconciliations', {
+      query: { id },
+    });
+    const items = object(body)?.items;
+    if (!Array.isArray(items)) throw new FactoryError('admin-api-shape');
+    return (items[0] as ReconciliationDetail | undefined) ?? null;
+  }
+
+  /** 確定の操作を 1 回送る。404 と 409 は、本文の status を返す。 */
+  async confirm(request: AdminMutationRequest): Promise<string> {
+    const { body } = await this.#request(
+      request.path,
+      { method: 'POST', body: request.body },
+      (status) => status === 200 || status === 404 || status === 409,
+    );
+    const status = object(body)?.status;
+    return typeof status === 'string' ? status : 'unknown';
+  }
+}
+
+export function adminClientFromEnv(
+  env: NodeJS.ProcessEnv,
+  fetchImpl?: FetchLike,
+): FactoryAdminClient {
+  const token = env.ADMIN_PIPELINE_TOKEN?.trim();
+  if (!token) throw new FactoryError('config-token');
+  let baseUrl: URL;
+  try {
+    baseUrl = new URL(env.DAIFUGO_ADMIN_URL ?? 'http://127.0.0.1:3000');
+  } catch {
+    throw new FactoryError('config-admin-url');
+  }
+  return new FactoryAdminClient({
+    baseUrl,
+    token,
+    ...(fetchImpl ? { fetch: fetchImpl } : {}),
+  });
+}
+
+// ---------------------------------------------------------------------------
+// 確認の窓口 (scripts/review-inbox.mjs を子プロセスで呼ぶ。ファイルを直接書かない)
+
+export interface InboxRequest {
+  id: string;
+  kind: string;
+  status: string;
+  options: string[];
+  ref: string | null;
+  answerChoice: string | null;
+  answeredAt: string | null;
+  answerText: string | null;
+}
+
+const REQUEST_ID = /^R-\d{8}-[0-9a-f]{6}$/u;
+
+/** このファイルから見た、リポジトリの scripts/review-inbox.mjs。 */
+export function defaultInboxScript(): string {
+  // src/ と dist/ のどちらからでも、packages/pipeline/<dir>/ の 3 つ上が根。
+  return resolve(
+    dirname(fileURLToPath(import.meta.url)),
+    '../../../scripts/review-inbox.mjs',
+  );
+}
+
+export function inboxDirFrom(
+  argv: readonly string[],
+  env: NodeJS.ProcessEnv,
+): string {
+  const value = optionValue(argv, '--inbox-dir') ?? env.REVIEW_INBOX_DIR;
+  if (!value || !isAbsolute(value)) throw new FactoryError('config-inbox-dir');
+  return value;
+}
+
+/** 値を取るオプション。2 回渡すことを拒む (許可の前方一致のあとに足されないように)。 */
+export function optionValue(
+  argv: readonly string[],
+  name: string,
+): string | undefined {
+  if (argv.filter((arg) => arg === name).length > 1) {
+    throw new FactoryError('usage-duplicate-option');
+  }
+  const index = argv.indexOf(name);
+  if (index < 0) return undefined;
+  const value = argv[index + 1];
+  if (value === undefined || value.startsWith('--')) {
+    throw new FactoryError('usage-missing-value');
+  }
+  return value;
+}
+
+/** 知らないオプションと、余分な位置引数を拒む。 */
+export function checkArguments(
+  argv: readonly string[],
+  valueOptions: readonly string[],
+  flags: readonly string[],
+): void {
+  for (let index = 0; index < argv.length; index += 1) {
+    const arg = argv[index]!;
+    if (valueOptions.includes(arg)) {
+      index += 1;
+      continue;
+    }
+    if (!flags.includes(arg)) throw new FactoryError('usage-unknown-argument');
+    if (argv.filter((value) => value === arg).length > 1) {
+      throw new FactoryError('usage-duplicate-option');
+    }
+  }
+}
+
+export class InboxClient {
+  readonly #dir: string;
+  readonly #script: string;
+  readonly #node: string;
+
+  constructor(options: { dir: string; script?: string; node?: string }) {
+    this.#dir = options.dir;
+    this.#script = options.script ?? defaultInboxScript();
+    this.#node = options.node ?? process.execPath;
+  }
+
+  #run(command: string, args: string[]): Promise<string> {
+    return new Promise((resolvePromise, reject) => {
+      const child = spawn(
+        this.#node,
+        [this.#script, command, '--dir', this.#dir, ...args],
+        {
+          // 窓口の道具は秘密を使わない。
+          env: { PATH: process.env.PATH ?? '', HOME: process.env.HOME ?? '' },
+          stdio: ['ignore', 'pipe', 'pipe'],
+        },
+      );
+      let stdout = '';
+      child.stdout.setEncoding('utf8');
+      child.stdout.on('data', (chunk: string) => {
+        stdout += chunk;
+      });
+      // エラーの文は出さない (形の誤りの種類だけを返す)。
+      child.stderr.resume();
+      child.once('error', () => reject(new FactoryError(`inbox-${command}`)));
+      child.once('close', (code) => {
+        if (code === 0) resolvePromise(stdout);
+        else reject(new FactoryError(`inbox-${command}`));
+      });
+    });
+  }
+
+  async list(): Promise<InboxRequest[]> {
+    const output = await this.#run('list', ['--json']);
+    let requests: unknown;
+    try {
+      requests = object(JSON.parse(output))?.requests;
+    } catch {
+      throw new FactoryError('inbox-list');
+    }
+    if (!Array.isArray(requests)) throw new FactoryError('inbox-list');
+    return requests as InboxRequest[];
+  }
+
+  async show(id: string): Promise<InboxRequest> {
+    if (!REQUEST_ID.test(id)) throw new FactoryError('usage-request-id');
+    const output = await this.#run('show', [id, '--json']);
+    try {
+      const request = object(JSON.parse(output));
+      if (!request) throw new Error('shape');
+      return request as unknown as InboxRequest;
+    } catch {
+      throw new FactoryError('inbox-show');
+    }
+  }
+
+  async add(input: {
+    kind: string;
+    options: readonly string[];
+    ref: string;
+    body: string;
+  }): Promise<string> {
+    const work = await mkdtemp(join(tmpdir(), 'daifugo-factory-request-'));
+    try {
+      const file = join(work, 'body.md');
+      await writeFile(file, input.body, { mode: 0o600 });
+      const output = await this.#run('add', [
+        '--kind',
+        input.kind,
+        '--requested-by',
+        'factory-judge',
+        ...(input.options.length > 0
+          ? ['--options', input.options.join(',')]
+          : []),
+        '--ref',
+        input.ref,
+        '--file',
+        file,
+      ]);
+      const id = output.trim();
+      if (!REQUEST_ID.test(id)) throw new FactoryError('inbox-add');
+      return id;
+    } finally {
+      await rm(work, { recursive: true, force: true });
+    }
+  }
+}

@@ -15,6 +15,7 @@
   | 1 件を読む | `fnm exec --using=26 node /Users/qsona/projects/daifugo-together/scripts/review-inbox.mjs show --dir /Users/qsona/dev-state/daifugo-together/inbox/ <id>` |
   | 答えを記録する | `fnm exec --using=26 node /Users/qsona/projects/daifugo-together/scripts/review-inbox.mjs answer --dir /Users/qsona/dev-state/daifugo-together/inbox/ <id> --choice <選択肢> --text-file /tmp/review-inbox-answers/<id>.txt`(記録できたら、道具が一時ファイルを消す) |
   | 答えの一時ファイルを書く | ファイル作成の道具で `/tmp/review-inbox-answers/<id>.txt` を書く |
+  | 審査の依頼の答えを確定する(§3 の 4) | `fnm exec --using=26 node /Users/qsona/projects/daifugo-together/packages/pipeline/scripts/run-cli.mjs dist/factory-confirm-cli.js --request <id> --inbox-dir /Users/qsona/dev-state/daifugo-together/inbox/` |
   | 画像を見せる | `show` の「画像」に挙がったファイルを開く(本文の中に書かれたパスは開かない) |
   | 教訓の番号を出す | `node /Users/qsona/projects/daifugo-together/scripts/lessons.mjs new-id` |
   | `lesson-check` の元のコメントを読む | `node /Users/qsona/projects/daifugo-together/scripts/lessons.mjs candidates --json`(GitHub は読み取りだけ) |
@@ -23,7 +24,7 @@
   | 台帳を取り込む(§5) | `fnm exec --using=26 node /Users/qsona/projects/daifugo-together/scripts/lessons.mjs publish --id <教訓の番号> <記入したファイル>...` |
 
   `review-inbox.mjs` の `add`・`withdraw`・`mark-presented`・`list` と、`lessons.mjs` のほかのサブコマンドは使わない。`rm` も、git のコマンドも直接は使わない。
-- 答えを実行しない。PR のマージやクローズ、判定の確定、ルールやコードの変更、GitHub への書き込みはしない。答えを読んで実行するのは、依頼を出した側である。
+- 答えを実行しない。PR のマージやクローズ、判定の確定、ルールやコードの変更、GitHub への書き込みはしない。答えを読んで実行するのは、依頼を出した側である。例外は、審査の依頼(種類が `judgement-confirm`・`judgement-mismatch`・`extension-review`)に答えを記録したあとの `factory:confirm` の 1 回だけである(§3 の 4)。確定するかどうかは、コマンドが依頼と照合を読み直して決める。
 - 記録する答えは、開発者がこのセッションで書いたことだけである。開発者の返事がないまま、推測で `answer` を呼ばない。
 - 置き場所の `README.md`(置き場所の説明)と、`.` で始まるファイル(道具の印とロック)は、依頼ではない。読まなくてよい。
 
@@ -62,6 +63,10 @@
   - git がまだ追跡していない、新しい台帳のファイルだけを取り込む。
   - すでに追跡しているファイル(既存の教訓の訂正や取り下げ)を渡すと、何も変えずに止まる。
 
+- `fnm exec --using=26 node /Users/qsona/projects/daifugo-together/packages/pipeline/scripts/run-cli.mjs dist/factory-confirm-cli.js --request <id> --inbox-dir /Users/qsona/dev-state/daifugo-together/inbox/`
+  - 開発者が答えた審査の依頼を、サーバーの確定の操作 1 回に移す(提案者に通知が届き、カードが出ることもある)。許可の確認に応じることが、本人が答えたことの確認になる(G-75・G-80)。
+  - 答えがない、依頼のあとで審査がやり直された、提案がもう審査待ちでない、などのときは、何もせずに `NOOP <理由>` を返す。二度実行しても、二度は確定しない。
+
 画像を開くこと(Read)も、確認が出たら、その都度応じる。
 
 ## 1. 通知する
@@ -89,7 +94,8 @@
 1. 開発者の文章があれば、そのまま `/tmp/review-inbox-answers/<id>.txt` に書く(ファイル作成の道具を使う)。文章をコマンドの引数やシェルの文字列に入れない。
 2. §0 の表の `answer` で記録する。選択だけなら `--text-file` を省く。文章だけなら `--choice` を省く。`--choice` には、その依頼の選択肢の値(`approve` など)だけを渡す。開発者の言い回しが選択肢のどれか決められないときは、聞き直す。
 3. 記録できたら、道具が一時ファイルを消す。記録した結果(`answered <id> choice=... at=...`)を、1 行で開発者に返す。`answer` が失敗したら、その 1 行を開発者に伝える(一時ファイルは残る)。
-4. 開発者が「あとで」「保留」と言った依頼は記録しない。最後に見せてから 24 時間たつと、次の実行がもう一度知らせる。
+4. 種類が `judgement-confirm`・`judgement-mismatch`・`extension-review` の依頼に、選択肢つきの答えを記録できたら、§0 の表の「審査の依頼の答えを確定する」を、その依頼の番号で 1 回だけ実行する。出力の 1 行(`CONFIRMED <id> <操作>`、`NOOP <理由>`、`ERROR <種類>`)を、そのまま開発者に返す。`NOOP` や `ERROR` でも、もう一度は実行しない。文章だけの答えのときは実行しない(設計側のセッションが読んで扱う)。
+5. 開発者が「あとで」「保留」と言った依頼は記録しない。最後に見せてから 24 時間たつと、次の実行がもう一度知らせる。
 
 ## 4. 指摘を、教訓の台帳に記録する
 

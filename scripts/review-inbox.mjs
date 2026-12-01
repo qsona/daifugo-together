@@ -9,6 +9,7 @@
 //   node scripts/review-inbox.mjs answer <id> [--choice <option>] [--text-file <path>]
 //   node scripts/review-inbox.mjs add --kind <kind> --requested-by <name> --file <body.md>
 //                                     [--options a,b] [--image <abs path>]... [--source-comment <key>]
+//                                     [--ref <key>]
 //   node scripts/review-inbox.mjs withdraw <id>
 //
 // 置き場所は `--dir <絶対パス>` か環境変数 REVIEW_INBOX_DIR で渡す。既定値はない。
@@ -41,6 +42,7 @@ export const REQUEST_KINDS = Object.freeze([
   'rule-pr',
   'extension-review',
   'judgement-mismatch',
+  'judgement-confirm',
   'ui-review',
   'lesson-check',
   'human-task',
@@ -62,6 +64,7 @@ export const REQUEST_FIELDS = Object.freeze([
   'options',
   'images',
   'source_comment',
+  'ref',
   'presented_at',
   'presented_count',
   'answer_choice',
@@ -96,6 +99,8 @@ const OPTION = /^[a-z0-9][a-z0-9-]{0,29}$/;
 const TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 const COUNT = /^[1-9]\d{0,5}$/;
 const COMMENT_KEY = /^github:(issue-comment|review-comment|review):([1-9]\d*)$/;
+/** 依頼と、依頼を出した側の記録を結ぶ印(いまは照合の番号だけ)。 */
+const REF_KEY = /^reconciliation:[1-9]\d{0,15}$/;
 const IMAGE_PATH = /^\/[A-Za-z0-9._/-]+\.(png|jpe?g|gif|webp)$/i;
 // 先頭 0〜3 個の空白のあとの見出し。引用(`> `)の中の見出しは当たらない。
 const ANSWER_HEADING_LINE = new RegExp(`^ {0,3}#{1,6}[ \\t]*${ANSWER_WORDS}`);
@@ -223,6 +228,7 @@ export function parseRequest(text, fileName, now = new Date()) {
   if (f.source_comment && !COMMENT_KEY.test(f.source_comment)) {
     return bad('source_comment');
   }
+  if (f.ref && !REF_KEY.test(f.ref)) return bad('ref');
   for (const key of ['presented_at', 'answered_at', 'withdrawn_at']) {
     if (f[key] && !isValidTimestamp(f[key], now)) return bad(key);
   }
@@ -280,6 +286,7 @@ export function parseRequest(text, fileName, now = new Date()) {
       options,
       images,
       sourceComment: f.source_comment ?? null,
+      ref: f.ref ?? null,
       presentedAt: f.presented_at ?? null,
       presentedCount: f.presented_count ? Number(f.presented_count) : 0,
       answerChoice: f.answer_choice ?? null,
@@ -321,6 +328,7 @@ function fieldsOf(request) {
     options: request.options.join(','),
     images: request.images.join(','),
     source_comment: request.sourceComment,
+    ref: request.ref,
     presented_at: request.presentedAt,
     presented_count: request.presentedCount || null,
     answer_choice: request.answerChoice,
@@ -666,6 +674,7 @@ export function formatRequestText(request, dir) {
   if (request.sourceComment) {
     lines.push(`- 元のコメント: ${request.sourceComment}`);
   }
+  if (request.ref) lines.push(`- 依頼を出した側の記録: ${request.ref}`);
   if (request.presentedAt) {
     lines.push(
       `- 最後に見せた時刻: ${request.presentedAt}(${request.presentedCount} 回)`,
@@ -840,7 +849,7 @@ export function newRequestId({
 
 export function addRequest(
   dir,
-  { kind, requestedBy, file, options = [], images = [], sourceComment },
+  { kind, requestedBy, file, options = [], images = [], sourceComment, ref },
   now,
   random,
 ) {
@@ -877,6 +886,9 @@ export function addRequest(
       '--source-comment must look like github:issue-comment:<id>',
     );
   }
+  if (ref !== undefined && !REF_KEY.test(ref)) {
+    throw new InboxError('--ref must look like reconciliation:<id>');
+  }
   const body = `${readTextFile(file, MAX_BODY_BYTES, 'body').replace(/^\n+|\s+$/g, '')}\n`;
   if (!/^# \S/.test(body)) {
     throw new InboxError('the body must start with a "# " heading line');
@@ -900,6 +912,15 @@ export function addRequest(
       );
     }
   }
+  if (ref !== undefined) {
+    const { requests } = readInbox(dir, now);
+    const open = requests.find(
+      (request) => request.ref === ref && request.status !== 'withdrawn',
+    );
+    if (open) {
+      throw new InboxError(`${ref} already has a request: ${open.id}`);
+    }
+  }
   const id = newRequestId({
     now,
     ...(random ? { random } : {}),
@@ -914,6 +935,7 @@ export function addRequest(
     options,
     images,
     sourceComment: sourceComment ?? null,
+    ref: ref ?? null,
     presentedAt: null,
     presentedCount: 0,
     answerChoice: null,
@@ -984,7 +1006,7 @@ const USAGE = `usage: node scripts/review-inbox.mjs <command> [--dir <absolute p
   list [--status new,presented,answered,withdrawn] [--json]
   mark-presented <id> [<id> ...]
   answer <id> [--choice <option>] [--text-file ${ANSWER_DIR}/<file>]
-  add --kind <kind> --requested-by <name> --file <body.md> [--options a,b] [--image <abs path>]... [--source-comment <key>]
+  add --kind <kind> --requested-by <name> --file <body.md> [--options a,b] [--image <abs path>]... [--source-comment <key>] [--ref <key>]
   withdraw <id>`;
 
 const VALUE_OPTIONS = [
@@ -998,6 +1020,7 @@ const VALUE_OPTIONS = [
   '--options',
   '--image',
   '--source-comment',
+  '--ref',
 ];
 
 function toJson(request) {
@@ -1128,6 +1151,7 @@ export function main(argv = process.argv.slice(2), io = {}) {
           options: options ? options.split(',') : [],
           images: optionValues(args, '--image'),
           sourceComment: optionValue(args, '--source-comment'),
+          ref: optionValue(args, '--ref'),
         },
         now,
         io.random,

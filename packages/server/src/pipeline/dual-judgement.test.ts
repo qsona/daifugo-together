@@ -1230,3 +1230,108 @@ describe('信号の PRD で直した積み残し', () => {
     });
   });
 });
+
+describe('照合の読み取りの項目(確認の窓口のため、2026-12-02 追記)', () => {
+  it('id で 1 件を引ける。照合した判定がいま効いているかを current で返す', async () => {
+    const { persistence, proposal, pipeline, dual, codex } = await setup();
+    codex(reject('game_breaking', 'B1'));
+    const recorded = dual.recordSide(proposal.id, claude(approve()));
+    if (
+      recorded.status !== 'recorded' ||
+      recorded.reconcile.status !== 'reconciled'
+    ) {
+      throw new Error('not reconciled');
+    }
+    const first = recorded.reconcile.reconciliation;
+    expect(dual.list(undefined, 1, first.id)).toMatchObject([
+      { reconciliation: { id: first.id, outcome: 'mismatch' }, current: true },
+    ]);
+    expect(dual.list(undefined, 1, first.id + 1000)).toEqual([]);
+
+    // Codex だけが版の繰り上げで再判定すると、照合の行は増えないが古くなる。
+    codex(
+      reject('game_breaking', 'B1', {
+        promptVersion: 'cx01-v2',
+        runId: 'codex-run-2',
+      }),
+    );
+    expect(dual.list(undefined, 1, first.id)).toMatchObject([
+      { current: false },
+    ]);
+
+    // Claude も同じ版で判定し直すと、新しい照合がいまのものになる。
+    const again = dual.recordSide(
+      proposal.id,
+      claude(reject('game_breaking', 'B1'), {
+        runId: 'claude-run-2',
+        promptVersion: 'cx01-v2',
+      }),
+    );
+    if (
+      again.status !== 'recorded' ||
+      again.reconcile.status !== 'reconciled'
+    ) {
+      throw new Error('not reconciled again');
+    }
+    const second = again.reconcile.reconciliation;
+    expect(second.id).not.toBe(first.id);
+    expect(dual.list(undefined, 1, second.id)).toMatchObject([
+      { current: true },
+    ]);
+
+    // 確定したら、どの照合も「いま」ではない。
+    const codexJudgement = persistence.pipeline.currentAiJudgement(proposal.id);
+    expect(
+      pipeline.confirmCxRejection(proposal.id, {
+        judgementId: codexJudgement?.id,
+        actor: 'developer',
+      }),
+    ).toMatchObject({ status: 'confirmed' });
+    expect(dual.list(undefined, 1, second.id)).toMatchObject([
+      { current: false },
+    ]);
+  });
+
+  it('E6 の遮断には、確定したときに提案者に出る文面を添える', async () => {
+    const { proposal, dual, codex } = await setup();
+    dual.recordSide(proposal.id, claude(null, { e6: cardInjection }));
+    const { reconcile } = codex(null, cardInjection);
+    if (reconcile.status !== 'reconciled') throw new Error('not reconciled');
+    expect(dual.list(undefined, 1, reconcile.reconciliation.id)).toMatchObject([
+      {
+        current: true,
+        codex: {
+          e6: {
+            finalVerdict: 'block_card',
+            rejectionWording:
+              '安全上の理由により、この提案は受け付けられませんでした。',
+          },
+        },
+        claude: {
+          e6: {
+            rejectionWording:
+              '安全上の理由により、この提案は受け付けられませんでした。',
+          },
+        },
+      },
+    ]);
+
+    const passed = await setup();
+    passed.codex(approve());
+    const recorded = passed.dual.recordSide(
+      passed.proposal.id,
+      claude(approve()),
+    );
+    if (
+      recorded.status !== 'recorded' ||
+      recorded.reconcile.status !== 'reconciled'
+    ) {
+      throw new Error('not reconciled');
+    }
+    expect(
+      passed.dual.list(undefined, 1, recorded.reconcile.reconciliation.id),
+    ).toMatchObject([
+      { codex: { e6: { finalVerdict: 'pass', rejectionWording: null } } },
+    ]);
+  });
+});

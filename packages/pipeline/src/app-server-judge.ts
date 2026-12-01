@@ -254,7 +254,11 @@ function normalizeTransportOutput(value: unknown): JsonObject | null {
   };
 }
 
-function parseOutput(
+/**
+ * CX-01 の出力の文字列を検査して判定にする。Claude の側の審査も同じ検査を使う
+ * (factory-judge.ts)。
+ */
+export function parseCxJudgeOutput(
   text: string,
   metadata: { model: string; latencyMs: number },
 ): AiJudgementResult {
@@ -319,7 +323,7 @@ export class CodexCxJudge {
       sandboxPolicy: { type: 'readOnly', networkAccess: false },
       threadId,
     });
-    return parseOutput(finalAgentText(await completion), {
+    return parseCxJudgeOutput(finalAgentText(await completion), {
       model: this.#model,
       latencyMs: Math.max(0, this.#now() - startedAt),
     });

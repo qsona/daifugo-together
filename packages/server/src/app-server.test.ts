@@ -681,6 +681,23 @@ describe('production app server', () => {
     expect(listed.status).toBe(200);
     await expect(listed.json()).resolves.toEqual({ items: [] });
     expect(list).toHaveBeenLastCalledWith('mismatch', 5);
+    const byId = await fetch(
+      `${baseUrl}/admin/pipeline/reconciliations?id=12`,
+      {
+        headers: auth,
+      },
+    );
+    expect(byId.status).toBe(200);
+    expect(list).toHaveBeenLastCalledWith(undefined, 1, 12);
+    for (const bad of ['0', '-1', '1.5', 'x', '12abc']) {
+      expect(
+        (
+          await fetch(`${baseUrl}/admin/pipeline/reconciliations?id=${bad}`, {
+            headers: auth,
+          })
+        ).status,
+      ).toBe(400);
+    }
     expect(
       (
         await fetch(`${baseUrl}/admin/pipeline/reconciliations?outcome=bogus`, {
