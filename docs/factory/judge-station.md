@@ -90,7 +90,7 @@ claude -p --model <CLAUDE_JUDGE_MODEL、既定 opus> --system-prompt <固定の�
 
 ## 準備(開発者)
 
-- この Mac の `claude` が、子プロセスの環境変数(上の 6 つ)だけで認証できること。2026-12-02 の確認では、Claude アプリの中のセッションから呼んだ `claude` は、環境変数を引き継いでも 6 つだけにしても、`claude auth status` が `"loggedIn": false`、`claude -p` の結果が `Failed to authenticate: OAuth session expired and could not be refreshed` だった。原因は確かめていない(保存されたログインの期限切れに見えるが、未確認)。動かす前に、ターミナルで `claude auth status` と、テスト用の文章での `claude -p` が通ることを確かめる。
+- この Mac の `claude` が、子プロセスの環境変数(上の 6 つ)だけで認証できること。2026-12-02 の確認では、Claude アプリの中のセッションから呼んだ `claude` は、環境変数を引き継いでも 6 つだけにしても、`claude auth status` が `"loggedIn": false`、`claude -p` の結果が `Failed to authenticate: OAuth session expired and could not be refreshed` だった。原因は確かめていない(保存されたログインの期限切れに見えるが、未確認)。動かす前に、ターミナルで `claude auth status` と、テスト用の文章での `claude -p` が通ることを確かめる。開発者がターミナルで `claude auth login` を実行したあと(2026-12-02)は、同じセッションから呼んで、渡す環境変数だけで認証が通り、審査の出力が検査を通った。ふたたび `claude-auth` が出たら、ターミナルで `claude auth login` をやり直す。
 - Codex の側は、既存の `judge` と同じ準備(ChatGPT アプリ同梱の Codex、ログイン)。
 - リポジトリの根の `.env.local` に `ADMIN_PIPELINE_TOKEN` と `DAIFUGO_ADMIN_URL`([e6-local-screening.md](../runbooks/e6-local-screening.md))。
 - 定期タスクの登録は、設計側のセッションが行う。

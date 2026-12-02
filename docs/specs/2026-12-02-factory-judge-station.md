@@ -1,6 +1,6 @@
 # 工場: 審査の工程を無人で回す(2 つの AI の審査の実行と、開発者への確認)
 
-- 日付: 2026-12-02 / 状態: 完了(完了レビュー PASS / APPROVED、2026-12-02。再レビューを 1 回経た。定期タスクの登録と、実際の `claude -p` での確認は、開発者のログインのあとで設計側のセッションが行う)
+- 日付: 2026-12-02 / 状態: 完了(完了レビュー PASS / APPROVED、2026-12-02。再レビューを 1 回経た。実際の `claude -p` での確認は 2026-12-02 に済んだ(§8 の「ログイン後の確認」)。定期タスクの登録は、本番への出荷のあとで設計側のセッションが行う)
 - 関連: [decision-log.md](../decision-log.md) G-35〜G-44・G-63・G-65・G-75・G-77・G-78、[software-factory-elements.md](../software-factory-elements.md) 要素 2、[2026-12-01-factory-dual-judgment.md](2026-12-01-factory-dual-judgment.md)、[2026-12-01-factory-review-inbox.md](2026-12-01-factory-review-inbox.md)
 - 依頼先: Claude Opus 5.5 の実装エージェント / レビュー: 完了レビューのみ
 
@@ -229,6 +229,14 @@ Claude の側の審査は、`claude -p`(画面なしでモデルを呼ぶ使い�
 - 判定の質(Codex と同じプロンプトで、Opus がどの程度一致するか)。
 - `--setting-sources ""` のときに、ユーザーの `~/.claude/CLAUDE.md` がモデルに渡るか(init には出ない)。渡っても秘密は含まないが、確かめていない。
 - 定期タスクの実行の道具が、タイムアウトで止めるときに `run-cli.mjs` の下の子プロセスまで止めるか。
+
+ログイン後の確認(2026-12-02・設計側。開発者がターミナルで `claude auth login` を実行したあと):
+
+- 確認用に書いた害のない提案(本番の提案ではない)1 件を、`ClaudeCliCaller` と `judgeWithClaude` に通した。サーバーと GitHub には触れていない。
+- 認証は、子プロセスに渡す環境変数だけ(この実行では `PATH`、`HOME`、`USER`、`LOGNAME`、`TMPDIR` の 5 つ。`LANG` は親に設定がなかった)と `--restricted` を付けた状態で通った。
+- init の検査(道具 0 個、MCP サーバー 0 個、プラグインは builtin だけ)を、2 回の呼び出しとも通った。
+- E6 と CX-01 の出力は、どちらも既存の検査(`parseL3Judgment`、`parseCxJudgeOutput`、`parseAiJudgement`)を通った。結果は E6 が `clean`、CX-01 が `approve`。モデルは `claude-opus-5-5`、所要時間は E6 が約 3 秒、CX-01 が約 18 秒。
+- まだ確かめていないこと: 遮断や見送りになる提案での出力、Codex との一致の程度、上の一覧の残り 2 件(`~/.claude/CLAUDE.md` がモデルに渡るか、タイムアウト時に子プロセスまで止まるか)。
 
 ### 検証
 
