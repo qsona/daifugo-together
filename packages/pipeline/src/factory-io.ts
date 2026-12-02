@@ -286,6 +286,8 @@ export interface InboxRequest {
   answerChoice: string | null;
   answeredAt: string | null;
   answerText: string | null;
+  /** 依頼を出した側 (show --json の requestedBy)。 */
+  requestedBy?: string | null;
 }
 
 const REQUEST_ID = /^R-\d{8}-[0-9a-f]{6}$/u;

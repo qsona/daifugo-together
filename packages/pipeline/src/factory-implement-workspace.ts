@@ -1,10 +1,11 @@
+import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
 import { cp, lstat, open, readdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { FactoryError } from './factory-errors.js';
-import type { ProcessPort } from './process.js';
+import type { ProcessPort, ProcessResult } from './process.js';
 
 /**
  * 実装の工程の作業ディレクトリ (PRD §5.2)。
@@ -159,8 +160,8 @@ export async function removeInstructionFiles(root: string): Promise<void> {
 /**
  * codex/ から 1 つのファイルを、内容として読む。根からの各階層がシンボリック
  * リンクでない通常のディレクトリで、ファイルが通常のファイル (リンクでない) で、
- * 大きさが上限以内であることを確かめる。読むときもリンクを辿らない (O_NOFOLLOW)。
- * なければ null。
+ * link の数が 1 で、大きさが上限以内であることを、開いた fd で確かめる。
+ * 読むときもリンクを辿らない (O_NOFOLLOW)。
  */
 export async function readGeneratedFile(
   root: string,
@@ -189,32 +190,30 @@ export async function readGeneratedFile(
     }
   }
   const path = join(current, name);
-  let stats;
-  try {
-    stats = await lstat(path);
-  } catch {
-    return { status: 'missing' };
-  }
-  if (!stats.isFile()) {
-    return { status: 'invalid', reason: `${name}: not a regular file` };
-  }
   const limit = RULE_FILE_LIMITS[name];
-  if (stats.size > limit) {
-    return {
-      status: 'invalid',
-      reason: `${name}: exceeds ${String(limit)} bytes`,
-    };
-  }
+  // リンクを辿らず (O_NOFOLLOW)、FIFO などで止まらず (O_NONBLOCK) に開き、開いた fd の
+  // fstat で確かめてから読む (確かめと読み出しのあいだに差し替えられないように)。
   let handle;
   try {
-    handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
-  } catch {
-    return { status: 'invalid', reason: `${name}: could not be opened` };
+    handle = await open(
+      path,
+      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+    );
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ENOENT'
+      ? { status: 'missing' }
+      : { status: 'invalid', reason: `${name}: not a regular file` };
   }
   try {
     const opened = await handle.stat();
-    if (!opened.isFile() || opened.size > limit) {
+    if (!opened.isFile() || opened.nlink !== 1) {
       return { status: 'invalid', reason: `${name}: not a regular file` };
+    }
+    if (opened.size > limit) {
+      return {
+        status: 'invalid',
+        reason: `${name}: exceeds ${String(limit)} bytes`,
+      };
     }
     const buffer = Buffer.alloc(opened.size);
     let offset = 0;
@@ -279,20 +278,37 @@ const SECRET_PATTERNS: ReadonlyArray<[string, RegExp]> = [
   ],
 ];
 
-/** 秘密を持つとみなす環境変数の名前。 */
+/** 秘密を持つとみなす環境変数の名前 (PAT は語として。PATH は含めない)。 */
 const SECRET_NAME =
-  /TOKEN|SECRET|PASSWORD|PASSWD|API_KEY|PRIVATE|CREDENTIAL|AUTH/iu;
+  /KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|PRIVATE|AUTH|(?:^|_)PAT(?:$|_)/iu;
+/** 短すぎる値は、誤検出を避けるために見ない。 */
+const MIN_SECRET_LENGTH = 8;
+
+/** URL に含まれる資格情報 (ユーザー名とパスワード)。 */
+function urlCredentials(value: string): string[] {
+  if (!/^[a-z][a-z0-9+.-]*:\/\//iu.test(value)) return [];
+  try {
+    const url = new URL(value);
+    return [url.username, url.password]
+      .map((part) => decodeURIComponent(part))
+      .filter((part) => part.length >= MIN_SECRET_LENGTH);
+  } catch {
+    return [];
+  }
+}
 
 /** このプロセスが持つ秘密の値 (環境変数で受け取ったもの)。8 文字未満は見ない。 */
 export function secretValues(env: NodeJS.ProcessEnv): string[] {
-  return Object.entries(env)
-    .filter(
-      ([name, value]) =>
-        SECRET_NAME.test(name) &&
-        typeof value === 'string' &&
-        value.trim().length >= 8,
-    )
-    .map(([, value]) => value!.trim());
+  const values = new Set<string>();
+  for (const [name, raw] of Object.entries(env)) {
+    if (typeof raw !== 'string') continue;
+    const value = raw.trim();
+    if (SECRET_NAME.test(name) && value.length >= MIN_SECRET_LENGTH) {
+      values.add(value);
+    }
+    for (const credential of urlCredentials(value)) values.add(credential);
+  }
+  return [...values];
 }
 
 /** 見つかった秘密の種類 (値は返さない)。空なら見つからなかった。 */
@@ -308,4 +324,75 @@ export function findSecrets(
     if (pattern.test(content)) found.add(kind);
   }
   return [...found].sort();
+}
+
+// ---------------------------------------------------------------------------
+// sandbox の外の子プロセス (git・gh・pnpm・cp)
+
+/**
+ * SpawnProcessPort と同じく実行するが、子プロセスを自分のプロセスグループで起動し、
+ * 時間切れと killAll() で、孫プロセスごと止める (番人と SIGTERM で止めるため)。
+ */
+export class TrackedProcessPort implements ProcessPort {
+  readonly #children = new Set<ReturnType<typeof spawn>>();
+
+  killAll(): void {
+    for (const child of this.#children) killGroup(child);
+  }
+
+  run(input: {
+    command: string;
+    args: string[];
+    cwd: string;
+    stdin?: string;
+    timeoutMs: number;
+  }): Promise<ProcessResult> {
+    return new Promise((resolvePromise, reject) => {
+      const child = spawn(input.command, input.args, {
+        cwd: input.cwd,
+        env: process.env,
+        stdio: ['pipe', 'pipe', 'pipe'],
+        detached: true,
+      });
+      this.#children.add(child);
+      let stdout = '';
+      let stderr = '';
+      let timedOut = false;
+      const cap = (current: string, chunk: Buffer) =>
+        current.length >= 64 * 1024
+          ? current
+          : `${current}${chunk.toString('utf8')}`.slice(0, 64 * 1024);
+      const timer = setTimeout(() => {
+        timedOut = true;
+        killGroup(child);
+      }, input.timeoutMs);
+      child.stdout.on('data', (chunk: Buffer) => {
+        stdout = cap(stdout, chunk);
+      });
+      child.stderr.on('data', (chunk: Buffer) => {
+        stderr = cap(stderr, chunk);
+      });
+      child.once('error', (error) => {
+        clearTimeout(timer);
+        this.#children.delete(child);
+        reject(error);
+      });
+      child.once('close', (exitCode) => {
+        clearTimeout(timer);
+        this.#children.delete(child);
+        resolvePromise({ exitCode, stdout, stderr, timedOut });
+      });
+      child.stdin.on('error', () => undefined);
+      child.stdin.end(input.stdin);
+    });
+  }
+}
+
+function killGroup(child: ReturnType<typeof spawn>): void {
+  if (child.pid === undefined) return;
+  try {
+    process.kill(-child.pid, 'SIGKILL');
+  } catch {
+    // すでに終わっている。
+  }
 }

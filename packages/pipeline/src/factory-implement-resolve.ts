@@ -13,10 +13,7 @@ import {
   saveState,
   statePath,
 } from './factory-implement-state.js';
-import {
-  defaultImplementLockPath,
-  implementWorkRoot,
-} from './factory-implement.js';
+import { implementLockPath, implementWorkRoot } from './factory-implement.js';
 import { acquireLock } from './factory-judge.js';
 import {
   adminSettingsFromEnv,
@@ -33,7 +30,10 @@ import {
   prepareImplementationRetry,
   verifyGitHubPublisher,
 } from './implementation-cli-workflow.js';
-import type { PipelineJobPort } from './implementation-driver.js';
+import {
+  FACTORY_IMPLEMENTATION_PROMPT_VERSION,
+  type PipelineJobPort,
+} from './implementation-driver.js';
 import { SpawnProcessPort, type ProcessPort } from './process.js';
 
 /**
@@ -90,8 +90,9 @@ export async function runFactoryImplementResolve(
         ...(io.fetch ? { fetch: io.fetch as unknown as typeof fetch } : {}),
       });
 
-    // 実装の工程と重ならないように、同じロックを取る (状態ファイルを書くため)。
-    release = acquireLock(io.lockPath ?? defaultImplementLockPath(), now);
+    // 実装の工程と重ならないように、同じロック (作業の根の下) を取る。
+    const workRoot = implementWorkRoot(io.env, io.workRoot);
+    release = acquireLock(io.lockPath ?? implementLockPath(workRoot), now);
     if (!release) {
       io.stderr('ERROR busy\n');
       return 1;
@@ -100,6 +101,10 @@ export async function runFactoryImplementResolve(
     // 1. 依頼 (種類・状態・答え・ref だけ)。
     const request = await inbox.show(requestId);
     if (request.kind !== STUCK_KIND) return noop('not-an-implement-request');
+    // 実装の工程が出した依頼だけ (手で足した依頼で、ほかのジョブを動かさない)。
+    if (request.requestedBy !== 'factory-implement') {
+      return noop('not-from-implement-station');
+    }
     const target = stuckReferenceFrom(request.ref);
     if (!target) return noop('no-reference');
     if (request.status !== 'answered') return noop('not-answered');
@@ -118,6 +123,10 @@ export async function runFactoryImplementResolve(
     if (!item) return noop('job-not-found');
     if (item.job.phase !== 'implementing') return noop('job-not-implementing');
     if (item.job.attempt !== target.attempt) return noop('stale-attempt');
+    // この工程が引き取ったジョブ (版 cx02-v6) だけ。開発者のセッションのジョブには触れない。
+    if (item.job.promptVersion !== FACTORY_IMPLEMENTATION_PROMPT_VERSION) {
+      return noop('not-a-station-job');
+    }
     // 選択肢を、いまのジョブから計算し直す (依頼のあとで変わっていれば実行しない)。
     if (!stuckOptions(target.event, item.job).includes(request.answerChoice)) {
       return noop('choice-not-executable');
@@ -141,7 +150,6 @@ export async function runFactoryImplementResolve(
     const repositoryUrl = repositoryUrlFrom(io.env);
     const processPort = io.process ?? new SpawnProcessPort();
     const cwd = io.cwd ?? repositoryRoot();
-    const workRoot = implementWorkRoot(io.env, io.workRoot);
     try {
       await verifyGitHubPublisher({
         process: processPort,

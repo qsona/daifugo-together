@@ -46,6 +46,72 @@ const REFERENCE = new RegExp(
   'u',
 );
 
+/** 同じ種類の段階の失敗が続いたときの知らせの ref (M-7)。 */
+export function failureReference(
+  jobId: number,
+  attempt: number,
+  kind: string,
+): string {
+  return `implement:${String(jobId)}@${String(attempt)}:failing-${kind}`;
+}
+
+/** 段階の失敗の種類の意味 (知らせの本文に書く)。 */
+const FAILURE_MEANING: Record<string, string> = {
+  'codex-auth':
+    '`codex` の認証が通らない(ログインの期限切れ、API キーの誤りなど)。',
+  'codex-missing': '`codex` のコマンドが見つからない。',
+  'codex-limit': 'Codex の利用の上限に達した。',
+  'codex-exit': '`codex exec` が異常終了した。',
+  'codex-error': '`codex exec` がエラーを報告した。',
+  'codex-output': '`codex exec` の出力の形が読めない(版の違いの可能性)。',
+  'gh-login': '`gh` がログインしていない、またはログインが許可の一覧にいない。',
+  'gh-pr-list': '`gh pr list` が失敗した。',
+  'git-clone': 'リポジトリの clone が失敗した(通信、認証)。',
+  'pnpm-install': '依存の install が失敗した。',
+  'workspace-copy': '作業ディレクトリの複製が失敗した(ディスクの空きなど)。',
+  'scaffold-push': 'scaffold の push が失敗した。',
+  'publish-failed': 'commit・push・PR の作成が失敗した。',
+  'budget-exceeded': '1 回の実行の時間の上限に達した。',
+  'sandbox-unavailable': '検収の sandbox(macOS の `sandbox-exec`)が使えない。',
+  network: '管理 API に届かない。',
+};
+
+export function renderFailureNotice(input: {
+  jobId: number;
+  ruleId: string;
+  attempt: number;
+  stage: string;
+  kind: string;
+  runs: number;
+}): string {
+  const meaning =
+    FAILURE_MEANING[input.kind] ??
+    (input.kind.startsWith('admin-api-')
+      ? '管理 API がエラーを返した。'
+      : '決まった意味の説明がない種類。原因は、設計側のセッションが手で調べる。');
+  return `${[
+    `# 実装の工程が同じ失敗を繰り返している: ジョブ #${String(input.jobId)}(${ruleNumber(input.ruleId)})`,
+    '',
+    '## 何が起きているか',
+    '',
+    `実装の工程(\`factory:implement\`)が、ジョブ #${String(input.jobId)}(試行 ${String(input.attempt)})の段階 \`${input.stage}\` で、同じ種類の失敗 \`${input.kind}\` を ${String(input.runs)} 回の実行で続けて出した。`,
+    '',
+    `- \`${input.kind}\`: ${meaning}`,
+    '',
+    '## いまの状態',
+    '',
+    '- ジョブは `implementing` のまま。提案者には、まだ何も届いていない。',
+    '- 実装の工程は、このあとも定期の実行のたびにやり直す。原因が直れば、そのまま進む。',
+    '- このジョブが進んでいるあいだ、実装の工程は新しいジョブを引き取らない。',
+    '',
+    '## すること',
+    '',
+    '選択肢はない。原因を直すのは、開発者か設計側のセッション(たとえば `codex-auth` なら、開発者がターミナルで Codex にログインし直す。`gh-login` なら `gh auth login`)。このジョブをやめるときは、設計側のセッションが開発者に確かめてから、手の経路(`implement:fail`)で失敗にする(提案者に「実装できなかった」の通知が出る)。',
+    '',
+    '文章で答えた場合は、記録だけする(設計側のセッションが読んで扱う)。',
+  ].join('\n')}\n`;
+}
+
 export function stuckReferenceFrom(
   ref: string | null | undefined,
 ): { jobId: number; attempt: number; event: StuckEvent } | null {
@@ -202,9 +268,9 @@ export function renderStuckRequest(input: StuckInput): string {
     event === 'verify-exhausted' && options.includes(RETRY_CHOICE)
       ? '`retry`。検収の違反(上)が、SPEC そのものの無理ではなく実装の誤りに見えるなら、作り直しで通る見込みがある。違反が同じ所で繰り返しているなら、文章で答えて設計側に回す。'
       : event === 'secret-found'
-        ? '`fail` は急がない。まず文章で答えて、設計側のセッションに、見つかった種類が本物の秘密か(誤検知か)を確かめさせる。本物なら、秘密の取り替えも検討する。'
+        ? '原因を調べるのは設計側のセッション(見つかった種類が本物の秘密か、誤検知か。本物なら秘密の取り替えも)。この依頼には、原因がわかるまで答えなくてよい。直ったら `retry`、このジョブをやめるなら `fail`。文章で答えた場合は、設計側のセッションが読んで扱い、この依頼からは `retry`・`fail` を実行できなくなる。'
         : event === 'sandbox-unverified'
-          ? '文章で答えて、設計側に Codex の設定と sandbox を確かめさせる。直ったあとなら `retry` でよい。'
+          ? '原因を調べるのは設計側のセッション(Codex の設定と sandbox)。この依頼には、原因がわかるまで答えなくてよい。直ったら `retry`、このジョブをやめるなら `fail`。文章で答えた場合は、設計側のセッションが読んで扱い、この依頼からは `retry`・`fail` を実行できなくなる。'
           : '`fail`。作り直しの回数を使い切っている。',
   );
   return `${lines.join('\n')}\n`;

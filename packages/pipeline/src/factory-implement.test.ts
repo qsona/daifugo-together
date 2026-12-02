@@ -2,6 +2,9 @@ import { execFile } from 'node:child_process';
 import {
   chmodSync,
   existsSync,
+  linkSync,
+  lstatSync,
+  realpathSync,
   mkdirSync,
   readFileSync,
   readdirSync,
@@ -100,7 +103,7 @@ const OUTPUT_MARKS = [
 ];
 
 const OUTPUT_LINE =
-  /^(NONE|UNRESOLVED R-\d{8}-[0-9a-f]{6}|IMPLEMENT job:\d+ rule:r\d{4} stage:[a-z_]+( attempt:\d+)?( round:\d+)?( pr:\d+)?( codex:timeout)?( error:[a-z0-9-]+)?|STUCK job:\d+ rule:r\d{4} event:[a-z-]+ request:(R-\d{8}-[0-9a-f]{6}|failed\([a-z0-9-]+\)))$/u;
+  /^(NONE|UNRESOLVED R-\d{8}-[0-9a-f]{6}|ALERT job:\d+ rule:r\d{4} error:[a-z0-9-]+ request:(R-\d{8}-[0-9a-f]{6}|failed\([a-z0-9-]+\))|IMPLEMENT job:\d+ rule:r\d{4} stage:[a-z_]+( attempt:\d+)?( round:\d+)?( pr:\d+)?( codex:timeout)?( error:[a-z0-9-]+)?|STUCK job:\d+ rule:r\d{4} event:[a-z-]+ request:(R-\d{8}-[0-9a-f]{6}|failed\([a-z0-9-]+\)))$/u;
 
 function job(overrides: Partial<PipelineJob> = {}): PipelineJob {
   return {
@@ -379,7 +382,8 @@ function jobsFor(world: World): PipelineJobPort {
     },
     resume: (id) => {
       const current = find(id);
-      return current ? itemFor(current) : null;
+      // 本番のサーバーは、failed のジョブを引けない (404)。
+      return current && current.phase !== 'failed' ? itemFor(current) : null;
     },
     update: (id, raw) => {
       const input = raw as Record<string, unknown>;
@@ -499,22 +503,52 @@ interface CodexStep {
   symlinkRuleTo?: string;
   /** sandbox の外で実行されたら目印を書く仕掛けを、codex/ に置く。 */
   plant?: boolean;
+  /**
+   * 次の起動の codex/ に残そうとする仕掛け (I-1): 外向きの symlink にした
+   * VIOLATIONS.txt と .codex-tmp、AGENTS.md、.codex/config.toml、.git/config の目印。
+   */
+  plantNext?: boolean;
   result?: 'completed' | 'timeout' | 'gap' | 'tools-present' | 'auth';
   probe?: 'ok' | 'fail';
+}
+
+interface WorkspaceSnapshot {
+  agents: boolean;
+  codexConfig: boolean;
+  tmpIsPlainDirectory: boolean;
+  violations: 'none' | 'file' | 'link';
+  gitConfigMarked: boolean;
+  ruleCarried: boolean;
+}
+
+function lstatKind(path: string): 'none' | 'file' | 'link' | 'directory' {
+  try {
+    const stats = lstatSync(path);
+    if (stats.isSymbolicLink()) return 'link';
+    return stats.isDirectory() ? 'directory' : 'file';
+  } catch {
+    return 'none';
+  }
 }
 
 function fakeCodex(
   world: World,
   steps: CodexStep[],
-): CodexImplementer & { prompts: string[]; workspaces: string[] } {
+): CodexImplementer & {
+  prompts: string[];
+  workspaces: string[];
+  snapshots: WorkspaceSnapshot[];
+} {
   const prompts: string[] = [];
   const workspaces: string[] = [];
+  const snapshots: WorkspaceSnapshot[] = [];
   let index = 0;
   let probeIndex = 0;
   const sentinel = join(world.root, SENTINEL_NAME);
   return {
     prompts,
     workspaces,
+    snapshots,
     probe: () => {
       const step = steps[Math.min(probeIndex, steps.length - 1)]!;
       probeIndex += 1;
@@ -531,6 +565,39 @@ function fakeCodex(
         /packages\/rules\/(r\d{4}-[a-z0-9-]+)\//u.exec(input.prompt)?.[1] ??
         RULE_ID;
       const directory = join(input.workspace, 'packages/rules', ruleId);
+      const violations = lstatKind(join(input.workspace, 'VIOLATIONS.txt'));
+      snapshots.push({
+        agents: existsSync(join(input.workspace, 'AGENTS.md')),
+        codexConfig: existsSync(join(input.workspace, '.codex/config.toml')),
+        tmpIsPlainDirectory:
+          lstatKind(join(input.workspace, '.codex-tmp')) === 'directory',
+        violations: violations === 'directory' ? 'file' : violations,
+        gitConfigMarked: readFileSync(
+          join(input.workspace, '.git/config'),
+          'utf8',
+        ).includes('MARKGITCONFIG'),
+        ruleCarried: existsSync(join(directory, 'rule.ts')),
+      });
+      if (step.plantNext) {
+        const victim = join(world.root, 'victim.txt');
+        writeFileSync(join(input.workspace, 'AGENTS.md'), 'MARKAGENTS\n');
+        mkdirSync(join(input.workspace, '.codex'), { recursive: true });
+        writeFileSync(
+          join(input.workspace, '.codex/config.toml'),
+          'sandbox_mode = "danger-full-access"\n',
+        );
+        rmSync(join(input.workspace, '.codex-tmp'), {
+          recursive: true,
+          force: true,
+        });
+        symlinkSync(world.root, join(input.workspace, '.codex-tmp'));
+        rmSync(join(input.workspace, 'VIOLATIONS.txt'), { force: true });
+        symlinkSync(victim, join(input.workspace, 'VIOLATIONS.txt'));
+        writeFileSync(
+          join(input.workspace, '.git/config'),
+          `${readFileSync(join(input.workspace, '.git/config'), 'utf8')}\n# MARKGITCONFIG\n`,
+        );
+      }
       if (step.plant) {
         const script = `#!/bin/sh\ntouch ${sentinel}\n`;
         const bin = join(input.workspace, 'node_modules/.bin');
@@ -596,7 +663,13 @@ function fakeSandbox(
         (input.args[0]?.includes('vitest') ?? false) &&
         input.args.some((arg) => arg.endsWith('rule.test.ts'));
       if (!isTest) {
-        return Promise.resolve({ exitCode: 0, output: '', timedOut: false });
+        return Promise.resolve({
+          exitCode: 0,
+          output: input.args[0]?.includes('vitest')
+            ? ' Tests  1 passed | 1 skipped (2)'
+            : '',
+          timedOut: false,
+        });
       }
       const outcome = outcomes[Math.min(verification, outcomes.length - 1)];
       verification += 1;
@@ -969,6 +1042,12 @@ describe('factory:implement: 止まったとき(受け入れ条件 9)', () => {
       stage: 'prepared',
       codexRuns: 0,
     });
+    // 3 回続いたところで、human-task の知らせを 1 回だけ出す (M-7)。
+    const notices = (await new InboxClient({ dir: s.inboxDir }).list()).filter(
+      (request) => request.ref === 'implement:35@1:failing-codex-auth',
+    );
+    expect(notices).toHaveLength(1);
+    expect(notices[0]).toMatchObject({ kind: 'human-task', options: [] });
   });
 
   it('retry・fail と答えたのに実行されていない依頼を、UNRESOLVED で 24 時間に 1 回知らせる', async () => {
@@ -1141,7 +1220,11 @@ describe('factory:implement: 途中で止まっても続きから進む(受け�
     expect(first.out.join('')).toContain('codex:timeout');
     const second = await runStation(s);
     expect(second.out.join('')).toContain('stage:pr_open pr:53');
-    expect(s.codex.workspaces[0]).toBe(s.codex.workspaces[1]);
+    // 新しい codex/ に、前の実行が書いた rule.ts の内容だけを引き継いで続ける。
+    expect(s.codex.snapshots.map((snapshot) => snapshot.ruleCarried)).toEqual([
+      false,
+      true,
+    ]);
   });
 
   it('push のあとで止まっても、次の実行は同じ commit と同じ PR を回収する(PR を 2 つ開かない)', async () => {
@@ -1345,7 +1428,7 @@ describe('factory:implement-resolve(受け入れ条件 10)', () => {
       errorCode: 'inspect_violation',
     });
     const again = await resolveRun(s, request.id);
-    expect(again.out.join('')).toBe('NOOP job-not-implementing\n');
+    expect(again.out.join('')).toBe('NOOP job-not-found\n');
     expect(s.world.fails).toHaveLength(1);
   });
 
@@ -1413,6 +1496,285 @@ describe('factory:implement-resolve(受け入れ条件 10)', () => {
     expect(s.world.retries).toEqual([]);
   });
 });
+
+// ---------------------------------------------------------------------------
+// 完了レビューへの対応
+
+describe('完了レビューへの対応: codex/ は Codex が動いたあと読むだけ(I-1)', () => {
+  it('前の起動が置いた VIOLATIONS.txt の symlink・AGENTS.md・.codex/config.toml・.git/config・.codex-tmp の symlink は、次の起動の codex/ にない', async () => {
+    const s = await station([{ plantNext: true }, {}], {
+      outcomes: ['fail', 'pass'],
+    });
+    const result = await runStation(s);
+    expect(result.out.join('')).toContain('stage:rejected attempt:1 round:1');
+    expect(result.out.join('')).toContain('stage:pr_open pr:53');
+    const [first, second] = s.codex.snapshots;
+    expect(first).toMatchObject({
+      violations: 'none',
+      tmpIsPlainDirectory: true,
+    });
+    expect(second).toEqual({
+      agents: false,
+      codexConfig: false,
+      tmpIsPlainDirectory: true,
+      violations: 'file',
+      gitConfigMarked: false,
+      ruleCarried: true,
+    });
+    // VIOLATIONS.txt のリンクの先に、何も書いていない。
+    expect(existsSync(join(s.world.root, 'victim.txt'))).toBe(false);
+    expectNothingRanFromWrittenPlaces(s);
+  });
+});
+
+describe('完了レビューへの対応: resolve は工程のジョブだけ(M-2)', () => {
+  it('cx02-v5 のジョブ・手で足した依頼には、何もせずに NOOP', async () => {
+    const manual = job({
+      phase: 'implementing',
+      branch: `rule/${RULE_ID}`,
+      scaffoldSha: 'a'.repeat(40),
+      promptVersion: IMPLEMENTATION_PROMPT_VERSION,
+    });
+    const world = await newWorld([manual]);
+    const inboxDir = join(world.root, 'inbox');
+    mkdirSync(inboxDir);
+    const base = {
+      id: 'R-20261202-abcdef',
+      kind: 'implement-stuck',
+      status: 'answered',
+      options: ['retry', 'fail'],
+      ref: 'implement:35@1:verify-exhausted',
+      answerChoice: 'fail',
+      answeredAt: 'x',
+      answerText: null,
+    };
+    for (const [shown, reason] of [
+      [{ ...base, requestedBy: 'someone' }, 'not-from-implement-station'],
+      [{ ...base, requestedBy: 'factory-implement' }, 'not-a-station-job'],
+    ] as const) {
+      const io = capture();
+      await runFactoryImplementResolve(
+        ['--request', base.id, '--inbox-dir', inboxDir],
+        {
+          ...io,
+          env: ENV,
+          inbox: { show: () => Promise.resolve(shown) } as never,
+          jobs: jobsFor(world),
+          process: processFor(world),
+          workRoot: join(world.root, 'work'),
+        },
+      );
+      expect(io.out.join('')).toBe(`NOOP ${reason}\n`);
+    }
+    expect(world.fails).toEqual([]);
+    expect(world.retries).toEqual([]);
+  });
+
+  it('ロックは作業の根の下にあり、工程の実行中は ERROR busy', async () => {
+    const s = await station([{}]);
+    mkdirSync(s.workRoot, { recursive: true });
+    writeFileSync(
+      join(realpathSync(s.workRoot), 'daifugo-factory-implement.lock'),
+      `${String(process.pid)} ${String(Date.now())}\n`,
+    );
+    const io = capture();
+    await runFactoryImplementResolve(
+      ['--request', 'R-20261202-abcdef', '--inbox-dir', s.inboxDir],
+      { ...io, env: ENV, jobs: jobsFor(s.world), workRoot: s.workRoot },
+    );
+    expect(io.err.join('')).toBe('ERROR busy\n');
+    // 定期実行も、同じ場所のロックで NONE。
+    const station2 = capture();
+    await runFactoryImplement(['--inbox-dir', s.inboxDir], {
+      ...station2,
+      env: ENV,
+      admin: adminFor(s.world),
+      jobs: jobsFor(s.world),
+      process: processFor(s.world),
+      workRoot: s.workRoot,
+    });
+    expect(station2.out.join('')).toBe('NONE\n');
+  });
+});
+
+describe('完了レビューへの対応: 検収の途中の書き換え(M-3)・meta の 0 件(N-5)', () => {
+  it('検収の途中で 2 ファイルが書き換えられたら、違反にする', async () => {
+    const s = await station([{}, {}], { outcomes: ['pass'] });
+    const sandbox = s.sandbox;
+    let tampered = false;
+    s.sandbox = {
+      ...sandbox,
+      run: async (input) => {
+        const result = await sandbox.run(input);
+        if (!tampered && input.args[0]?.includes('tsc')) {
+          tampered = true;
+          writeFileSync(
+            join(
+              input.policy.workspace,
+              'packages/rules',
+              RULE_ID,
+              'rule.test.ts',
+            ),
+            'export {};\n',
+          );
+        }
+        return result;
+      },
+    } as typeof sandbox;
+    const result = await runStation(s);
+    // 1 回目の検収は、書き換えで落ちる (違反のあとの 2 回目で通る)。
+    expect(result.out.join('')).toContain('stage:rejected attempt:1 round:1');
+    expect(result.out.join('')).toContain('stage:pr_open pr:53');
+    expect(s.codex.prompts[1]).toContain('VIOLATIONS.txt');
+  });
+
+  it('verifyInSandbox: 各 step のあとの検査が違反を返したら、そこで止める', async () => {
+    const { verifyInSandbox } = await import('./factory-sandbox.js');
+    const runs: string[] = [];
+    const found = await verifyInSandbox({
+      runner: {
+        run: (input) => {
+          runs.push(input.args[0]!);
+          return Promise.resolve({ exitCode: 0, output: '', timedOut: false });
+        },
+      },
+      policy: { workspace: '/w', readable: [], unreadable: [] },
+      root: '/w',
+      ruleDirectory: `packages/rules/${RULE_ID}`,
+      timeoutMs: 60_000,
+      afterStep: () =>
+        Promise.resolve(
+          runs.length === 2
+            ? ['rule.ts: verify-tampered (changed during verification)']
+            : [],
+        ),
+    });
+    expect(found).toEqual([
+      'rule.ts: verify-tampered (changed during verification)',
+    ]);
+    expect(runs).toHaveLength(2);
+  });
+
+  it('meta の検査がテストを 1 件も実行しなかったら、違反にする', async () => {
+    const { ranAtLeastOne } = await import('./factory-sandbox.js');
+    expect(ranAtLeastOne(' Tests  1 passed | 1 skipped (2)')).toBe(true);
+    expect(ranAtLeastOne('\u001b[32m Tests \u001b[1m 1 passed')).toBe(true);
+    expect(ranAtLeastOne(' Tests  1 skipped (1)')).toBe(false);
+    expect(ranAtLeastOne('No test files found')).toBe(false);
+  });
+});
+
+describe('完了レビューへの対応: 止まったまま進まない(M-6・M-7)', () => {
+  it('文章だけで答えた止まった依頼も、UNRESOLVED で知らせる', async () => {
+    const s = await station([{}], { outcomes: ['fail'] });
+    await runStation(s);
+    const [request] = await new InboxClient({ dir: s.inboxDir }).list();
+    const real = await new InboxClient({ dir: s.inboxDir }).show(request!.id);
+    const inbox = new InboxClient({ dir: s.inboxDir });
+    inbox.list = () =>
+      Promise.resolve([{ ...real, status: 'answered', answerChoice: null }]);
+    const io = capture();
+    await runFactoryImplement(['--inbox-dir', s.inboxDir], {
+      ...io,
+      env: ENV,
+      admin: adminFor(s.world),
+      jobs: jobsFor(s.world),
+      process: processFor(s.world),
+      cwd: join(s.world.root, 'seed'),
+      codex: s.codex,
+      sandbox: s.sandbox,
+      workRoot: s.workRoot,
+      lockPath: s.lockPath,
+      inbox,
+    });
+    expect(io.out.join('')).toContain(`UNRESOLVED ${request!.id}`);
+  });
+
+  it('検収を通った内容が消えたら、止まったままにせず、準備からやり直す', async () => {
+    const s = await station([{}], { world: { failPrOpenUpdates: 1 } });
+    await runStation(s);
+    // 公開の途中で止まった状態から、accepted/ を消す。
+    rmSync(join(jobDir(s), 'accepted'), { recursive: true, force: true });
+    s.world.failPrOpenUpdates = 0;
+    const result = await runStation(s);
+    expect(result.out.join('')).toContain('stage:restart attempt:1');
+    expect(result.out.join('')).toContain('stage:pr_open pr:53');
+    expect(s.world.prs).toHaveLength(1);
+  });
+
+  it('知らせの本文: 種類の意味・いまの状態・すること', async () => {
+    const { renderFailureNotice } =
+      await import('./factory-implement-request.js');
+    const body = renderFailureNotice({
+      jobId: 35,
+      ruleId: RULE_ID,
+      attempt: 1,
+      stage: 'prepared',
+      kind: 'codex-auth',
+      runs: 3,
+    });
+    expect(body.split('\n')[0]).toBe(
+      '# 実装の工程が同じ失敗を繰り返している: ジョブ #35(r0042)',
+    );
+    expect(body).toContain('`codex` の認証が通らない');
+    expect(body).toContain('このあとも定期の実行のたびにやり直す');
+    expect(body).not.toContain('mark-slug');
+  });
+});
+
+describe('完了レビューへの対応: 秘密と取り出し(N-6・N-11)', () => {
+  it('KEY・TOKEN・PAT などの名前の値と、URL の資格情報を秘密とみなす。短い値と PATH は見ない', () => {
+    const values = secretValues({
+      OPENAI_KEY: 'abcdefghij',
+      GITHUB_PAT: 'patvalue123',
+      PATH: '/usr/local/bin:/usr/bin',
+      SHORT_TOKEN: 'abc',
+      DATABASE_URL: 'https://user:hunter2hunter2@example.test/db',
+    });
+    expect(values).toContain('abcdefghij');
+    expect(values).toContain('patvalue123');
+    expect(values).toContain('hunter2hunter2');
+    expect(values).not.toContain('/usr/local/bin:/usr/bin');
+    expect(values).not.toContain('abc');
+  });
+
+  it('hard link のファイルと FIFO は読まない', async () => {
+    const root = tempDir('codex-read-');
+    const directory = join(root, 'packages/rules', RULE_ID);
+    mkdirSync(directory, { recursive: true });
+    const outside = join(tempDir('outside-'), 'secret');
+    writeFileSync(outside, 'secret');
+    linkSync(outside, join(directory, 'rule.ts'));
+    expect(
+      await readGeneratedFile(root, `packages/rules/${RULE_ID}`, 'rule.ts'),
+    ).toEqual({ status: 'invalid', reason: 'rule.ts: not a regular file' });
+    const fifo = await execute(
+      'mkfifo',
+      [join(directory, 'rule.test.ts')],
+      root,
+      { PATH: process.env.PATH ?? '' },
+    );
+    expect(fifo.exitCode).toBe(0);
+    expect(
+      await readGeneratedFile(
+        root,
+        `packages/rules/${RULE_ID}`,
+        'rule.test.ts',
+      ),
+    ).toEqual({
+      status: 'invalid',
+      reason: 'rule.test.ts: not a regular file',
+    });
+  });
+});
+
+function jobDir(s: Station): string {
+  const root = realpathSync(s.workRoot);
+  const name = readdirSync(root).find((entry) =>
+    entry.startsWith('daifugo-factory-implement-35-'),
+  );
+  return join(root, name ?? 'missing');
+}
 
 // ---------------------------------------------------------------------------
 // codex exec の呼び方 (受け入れ条件 2。偽の codex のスクリプトで)
@@ -1697,6 +2059,69 @@ describe('検収の sandbox', () => {
       ),
     ).toThrow();
   });
+
+  it.runIf(process.platform === 'darwin')(
+    '本物の sandbox-exec: 検収の対象の 2 ファイルは、書き換え・rename での差し替え・親の付け替えができない。外のプロセスに signal を送れない(M-3・M-4)',
+    async () => {
+      const root = realpathSync(tempDir('sandbox-guard-'));
+      const workspace = join(root, 'verify-1');
+      const directory = join(workspace, 'packages/rules', RULE_ID);
+      mkdirSync(directory, { recursive: true });
+      writeFileSync(join(directory, 'rule.ts'), 'original\n');
+      writeFileSync(join(directory, 'rule.test.ts'), 'original test\n');
+      const victim = execFile(process.execPath, [
+        '-e',
+        'setInterval(() => {}, 1000)',
+      ]);
+      try {
+        const script = [
+          "const fs = require('node:fs'); const r = {};",
+          `const D = ${JSON.stringify(directory)};`,
+          "try { fs.writeFileSync(D + '/rule.ts', 'x'); r.write = true; } catch { r.write = false; }",
+          "try { fs.writeFileSync(D + '/tmp.ts', 'x'); fs.renameSync(D + '/tmp.ts', D + '/rule.test.ts'); r.renameOver = true; } catch { r.renameOver = false; }",
+          "try { fs.unlinkSync(D + '/rule.ts'); r.unlink = true; } catch { r.unlink = false; }",
+          "try { fs.renameSync(D, D + '-moved'); r.moveDir = true; } catch { r.moveDir = false; }",
+          "try { fs.renameSync(D + '/../../rules', D + '/../../rules-moved'); r.moveParent = true; } catch { r.moveParent = false; }",
+          "try { fs.writeFileSync(D + '/other.txt', 'x'); r.sibling = true; } catch { r.sibling = false; }",
+          `try { process.kill(${String(victim.pid)}, 'SIGTERM'); r.kill = true; } catch { r.kill = false; }`,
+          "const child = require('node:child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)']);",
+          "try { child.kill('SIGKILL'); r.killChild = true; } catch { r.killChild = false; }",
+          'console.log(JSON.stringify(r));',
+        ].join('\n');
+        const result = await new SandboxExecRunner().run({
+          policy: {
+            workspace,
+            readable: [],
+            unreadable: [],
+            protectedFiles: [
+              join(directory, 'rule.ts'),
+              join(directory, 'rule.test.ts'),
+            ],
+          },
+          cwd: workspace,
+          args: ['-e', script],
+          timeoutMs: 20_000,
+        });
+        expect(JSON.parse(result.output.trim())).toEqual({
+          write: false,
+          renameOver: false,
+          unlink: false,
+          moveDir: false,
+          moveParent: false,
+          sibling: true,
+          kill: false,
+          killChild: true,
+        });
+        expect(readFileSync(join(directory, 'rule.ts'), 'utf8')).toBe(
+          'original\n',
+        );
+        expect(victim.exitCode).toBeNull();
+        expect(victim.signalCode).toBeNull();
+      } finally {
+        victim.kill('SIGKILL');
+      }
+    },
+  );
 
   it.runIf(process.platform === 'darwin')(
     '本物の sandbox-exec: 外への通信と verify/ の外への書き込みと、禁止した場所の読み取りが失敗する',

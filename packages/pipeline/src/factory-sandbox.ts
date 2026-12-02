@@ -10,10 +10,15 @@ import { FactoryError } from './factory-errors.js';
  * macOS の `sandbox-exec` の中で実行する。Codex のモデルは使わない。
  *
  * - 通信はすべて断る。
- * - 書き込みは、検収用のディレクトリ (verify/) の中だけ。
- * - 読み取りは、ホーム・主のチェックアウト・確認の窓口・作業ディレクトリの根
- *   (codex/・publish/・状態ファイル) の中身を断り、node の置き場所と verify/ だけ許す。
+ * - 書き込みは、検収用のディレクトリ (verify/) の中だけ。そのうえで、検収の対象の
+ *   2 ファイルと、その親のディレクトリ (verify/ まで) への書き込みを断る (書き換え、
+ *   rename での差し替え、親のディレクトリの付け替えを防ぐ。M-3)。
+ * - 読み取りは、禁止の一覧の方式: ホーム・主のチェックアウト・確認の窓口・$TMPDIR・
+ *   /private/tmp・/Volumes・作業ディレクトリの根 (codex/・publish/・状態ファイル) の
+ *   中身を断り、そのうえで node の置き場所と verify/ を許す。一覧にない場所
+ *   (/etc、/Users/Shared、/Library、/opt/homebrew など) は読める。
  *   ディレクトリの属性 (stat) は、node が実パスを解くために許す。
+ * - signal は、同じ sandbox の中のプロセス (自分と自分の子) にだけ送れる (M-4)。
  * - pnpm は使わない (sandbox の中で `pnpm exec` が install を始めたため。§8)。
  *   node で、verify/ の node_modules の中の入口を直接実行する。
  * - 子プロセスの環境変数は、PATH・HOME(verify/ の中)・TMPDIR(verify/ の中)・LANG・CI だけ。
@@ -27,6 +32,26 @@ export interface SandboxPolicy {
   readable: readonly string[];
   /** 中身の読み取りを断るディレクトリ (ホーム、主のチェックアウトなど)。 */
   unreadable: readonly string[];
+  /** 書き込みを断るファイル (検収の対象の 2 ファイル。workspace の中)。 */
+  protectedFiles?: readonly string[];
+}
+
+/** 守るファイルと、その親のディレクトリ (workspace まで)。 */
+function protectedPaths(policy: SandboxPolicy): string[] {
+  const workspace = resolve(policy.workspace);
+  const paths = new Set<string>();
+  for (const file of policy.protectedFiles ?? []) {
+    let current = resolve(file);
+    if (!current.startsWith(`${workspace}/`)) {
+      throw new FactoryError('sandbox-path');
+    }
+    paths.add(current);
+    while (current !== workspace) {
+      current = dirname(current);
+      paths.add(current);
+    }
+  }
+  return [...paths].sort();
 }
 
 function quote(path: string): string {
@@ -67,7 +92,16 @@ export function sandboxProfile(
     '(deny process-exec)',
     `(allow process-exec (literal ${quote(executable)}))`,
     '(deny mach-lookup)',
+    // signal は、同じ sandbox の中のプロセスにだけ (外のプロセスを止めさせない)。
+    '(deny signal)',
+    '(allow signal (target same-sandbox))',
   ];
+  const guarded = protectedPaths(policy);
+  if (guarded.length > 0) {
+    lines.push(
+      `(deny file-write* ${guarded.map((path) => `(literal ${quote(path)})`).join(' ')})`,
+    );
+  }
   return `${lines.join('\n')}\n`;
 }
 
@@ -135,6 +169,8 @@ export class SandboxExecRunner implements SandboxRunner {
             TMPDIR: tmp,
             LANG: 'en_US.UTF-8',
             CI: '1',
+            NO_COLOR: '1',
+            FORCE_COLOR: '0',
           },
           stdio: ['ignore', 'pipe', 'pipe'],
           detached: true,
@@ -199,6 +235,11 @@ export async function verifyInSandbox(options: {
   ruleDirectory: string;
   timeoutMs: number;
   now?: () => number;
+  /**
+   * 各 step のあとに呼ぶ検査 (検収の対象の 2 ファイルが、検収の前に読んだ内容と
+   * 同じか)。違えば違反の文を返す。
+   */
+  afterStep?: () => Promise<string[]>;
 }): Promise<string[]> {
   const now = options.now ?? Date.now;
   const deadline = now() + options.timeoutMs;
@@ -264,9 +305,29 @@ export async function verifyInSandbox(options: {
       args: step.args,
       timeoutMs: remaining(),
     });
+    const changed = (await options.afterStep?.()) ?? [];
+    if (changed.length > 0) return changed;
     if (result.timedOut || result.exitCode !== 0) {
       return [failure(step.label, result)];
     }
+    // meta の検査が、テストを 1 件以上実行したこと (-t の名前が変わって 0 件で
+    // 通ることを防ぐ)。出力は sandbox の中のコードが書けるので、補助の検査。
+    if (step.label === 'meta' && !ranAtLeastOne(result.output)) {
+      return ['meta: no test ran (registry-generator.test.ts -t meta.json)'];
+    }
   }
   return [];
+}
+
+export function ranAtLeastOne(output: string): boolean {
+  // 色の制御の列 (ESC [ ... m) を落とす。
+  const escape = String.fromCharCode(27);
+  const plain = output
+    .split(escape)
+    .map((part, index) =>
+      index === 0 ? part : part.replace(/^\[[0-9;]*m/u, ''),
+    )
+    .join('');
+  const match = /Tests\s+(\d+) passed/u.exec(plain);
+  return match !== null && Number(match[1]) >= 1;
 }

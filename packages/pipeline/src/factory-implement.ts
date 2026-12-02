@@ -1,5 +1,5 @@
 import { mkdirSync, realpathSync } from 'node:fs';
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 
@@ -12,6 +12,8 @@ import {
 } from './codex-exec.js';
 import { errorKind, FactoryError } from './factory-errors.js';
 import {
+  failureReference,
+  renderFailureNotice,
   renderStuckRequest,
   stuckKind,
   stuckOptions,
@@ -42,6 +44,7 @@ import {
   ruleDirectoryOf,
   secretValues,
   sha256,
+  TrackedProcessPort,
   unexpectedRuleEntries,
   type RuleFileName,
 } from './factory-implement-workspace.js';
@@ -75,7 +78,7 @@ import {
   type PipelineJobPort,
 } from './implementation-driver.js';
 import { inspectGeneratedRule } from './inspector.js';
-import { SpawnProcessPort, type ProcessPort } from './process.js';
+import type { ProcessPort } from './process.js';
 import { createRuleScaffold, expectedRuleScaffold } from './scaffold.js';
 
 /**
@@ -88,7 +91,10 @@ import { createRuleScaffold, expectedRuleScaffold } from './scaffold.js';
  * 出力は、ジョブ・ルール・PR・依頼の番号、件数、決まった語だけ (受け入れ条件 11)。
  */
 
-export const DEFAULT_BUDGET_MS = 540_000;
+/** 1 回の実行の期限 (入口の番人は 9 分。build のあとに始まるので、それより短く)。 */
+export const DEFAULT_BUDGET_MS = 510_000;
+/** 同じ種類の段階の失敗が、何回の実行で続いたら知らせるか (M-7)。 */
+export const FAILURE_NOTICE_RUNS = 3;
 export const MAX_OPEN_RULE_PRS = 5;
 /** 1 つの試行で、検収に通らなかったら止まるまでの回数。 */
 export const MAX_ROUNDS = 3;
@@ -132,8 +138,9 @@ export interface FactoryImplementIo {
   nodeRoot?: string;
 }
 
-export function defaultImplementLockPath(): string {
-  return join(tmpdir(), 'daifugo-factory-implement.lock');
+/** ロックは作業の根に置く (定期実行と resolve で、同じ場所になるように)。 */
+export function implementLockPath(workRoot: string): string {
+  return join(workRoot, 'daifugo-factory-implement.lock');
 }
 
 /** IMPLEMENT_WORK_ROOT (なければ $TMPDIR) の実パス。 */
@@ -221,7 +228,10 @@ export async function runFactoryImplement(
     const inbox =
       io.inbox ??
       new InboxClient({ dir: inboxDir, requestedBy: 'factory-implement' });
-    const release = acquireLock(io.lockPath ?? defaultImplementLockPath(), now);
+    const release = acquireLock(
+      io.lockPath ?? implementLockPath(workRoot),
+      now,
+    );
     if (!release) {
       io.stdout('NONE\n');
       return 0;
@@ -235,7 +245,7 @@ export async function runFactoryImplement(
         jobs,
         inbox,
         process: deadlinePort(
-          io.process ?? new SpawnProcessPort(),
+          io.process ?? new TrackedProcessPort(),
           startedAt +
             budgetFrom(io.env.FACTORY_IMPLEMENT_BUDGET_MS, DEFAULT_BUDGET_MS),
           now,
@@ -394,31 +404,19 @@ async function runLocked(context: Context): Promise<void> {
   }
   context.state.jobs = kept;
 
-  // 2. 状態ファイルにないが、この工程の版で implementing のジョブ (状態ファイルが
-  //    消えた、壊れた)。止まって依頼を出したものは、止まったまま扱う。
+  // 2. 状態ファイルにないが、この工程の版 (cx02-v6) で implementing のジョブ
+  //    (状態ファイルが消えた、壊れた)。止まって依頼を出したものは、止まったまま扱う。
+  //    retry のあと (版もブランチもない) のジョブは、状態ファイルの印 (resolve が書く
+  //    adoptAttempt) がなければ拾わない (開発者の implement:retry と見分けられないため)。
   for (const job of active) {
     if (job.phase !== 'implementing') continue;
     if (kept.some((entry) => entry.jobId === job.id)) continue;
-    const ours = job.promptVersion === FACTORY_IMPLEMENTATION_PROMPT_VERSION;
-    const retried =
-      job.branch === null &&
-      job.attempt > 1 &&
-      (await requests()).some((request) => {
-        const target = stuckReferenceFrom(request.ref);
-        return (
-          request.kind === STUCK_KIND &&
-          request.status === 'answered' &&
-          request.answerChoice === RETRY_CHOICE &&
-          target?.jobId === job.id &&
-          target.attempt === job.attempt - 1
-        );
-      });
-    if (!ours && !retried) continue;
+    if (job.promptVersion !== FACTORY_IMPLEMENTATION_PROMPT_VERSION) continue;
     const entry = newJobState(
       job.id,
       job.ruleId,
       job.attempt,
-      retried ? 'adopted' : 'claimed',
+      'claimed',
       context.now(),
     );
     const stuck = (await requests()).find((request) => {
@@ -447,8 +445,9 @@ async function runLocked(context: Context): Promise<void> {
     }
   }
 
-  // 4. retry・fail と答えたのに、ジョブが同じ試行の implementing のままの依頼
-  //    (factory:implement-resolve が実行されなかった、ERROR で終わった)。
+  // 4. 答えたのに、ジョブが同じ試行の implementing のままの依頼。
+  //    - retry・fail と答えた (factory:implement-resolve が実行されなかった、ERROR)
+  //    - 文章だけで答えた (この依頼からは retry・fail を実行できない。設計側が扱う)
   //    実行はしない。同じ依頼は 24 時間に 1 回だけ知らせる。
   if (kept.some((entry) => entry.stage === 'stuck')) {
     const unresolved = (await requests())
@@ -456,10 +455,13 @@ async function runLocked(context: Context): Promise<void> {
         const target = stuckReferenceFrom(request.ref);
         const current = target ? byId.get(target.jobId) : undefined;
         return (
+          REQUEST_ID.test(request.id) &&
           request.kind === STUCK_KIND &&
           request.status === 'answered' &&
           (request.answerChoice === RETRY_CHOICE ||
-            request.answerChoice === FAIL_CHOICE) &&
+            request.answerChoice === FAIL_CHOICE ||
+            request.answerChoice === null ||
+            request.answerChoice === undefined) &&
           current?.phase === 'implementing' &&
           current.attempt === target!.attempt
         );
@@ -497,6 +499,8 @@ async function runLocked(context: Context): Promise<void> {
   }
   await advance(context, current);
 }
+
+const REQUEST_ID = /^R-\d{8}-[0-9a-f]{6}$/u;
 
 async function probeBeforeClaim(context: Context): Promise<void> {
   const workspace = join(context.workRoot, 'daifugo-factory-implement-probe');
@@ -588,13 +592,25 @@ async function advance(context: Context, entry: JobState): Promise<void> {
     const before = `${entry.stage}:${String(entry.round)}:${String(entry.codexRuns)}`;
     try {
       const progressed = await advanceOnce(context, entry);
+      if (progressed) entry.failure = null;
       entry.updatedAt = context.now();
       save(context);
       if (!progressed) return;
     } catch (error) {
+      const kind = errorKind(error);
+      entry.failure =
+        entry.failure?.kind === kind
+          ? { ...entry.failure, count: entry.failure.count + 1 }
+          : { kind, count: 1, notified: false };
       entry.updatedAt = context.now();
       save(context);
-      fail(context, entry, errorKind(error));
+      fail(context, entry, kind);
+      if (
+        entry.failure.count >= FAILURE_NOTICE_RUNS &&
+        !entry.failure.notified
+      ) {
+        await failureNotice(context, entry, kind);
+      }
       return;
     }
     if (
@@ -707,14 +723,14 @@ async function claim(context: Context, entry: JobState): Promise<void> {
   line(context, entry, `stage:claimed attempt:${String(entry.attempt)}`);
 }
 
-/** 準備: base/ (clone と install)、その複製の codex/。 */
+/** 準備: base/ (clone と install)。codex/ は Codex を起動するたびに base/ から作る。 */
 async function prepare(context: Context, entry: JobState): Promise<void> {
   const item = await resume(context, entry);
   const root = jobRoot(context.workRoot, entry);
   const base = join(root, 'base');
-  const codex = join(root, 'codex');
   await rm(base, { recursive: true, force: true });
-  await rm(codex, { recursive: true, force: true });
+  await rm(join(root, 'codex'), { recursive: true, force: true });
+  await rm(join(root, 'accepted'), { recursive: true, force: true });
   await mkdir(root, { recursive: true, mode: 0o700 });
   await cloneMain({
     process: context.process,
@@ -730,13 +746,11 @@ async function prepare(context: Context, entry: JobState): Promise<void> {
   });
   // base に scaffold を置いてから複製する (codex/ と verify/ が同じ meta・SPEC を持つ)。
   await createRuleScaffold(item, join(base, 'packages/rules'));
-  await copyTree(base, codex, context.process);
-  await removeInstructionFiles(codex);
-  await mkdir(join(codex, '.codex-tmp'), { recursive: true });
   entry.stage = 'prepared';
   entry.round = 0;
   entry.codexRuns = 0;
   entry.violations = false;
+  entry.hashes = null;
   line(context, entry, `stage:prepared attempt:${String(entry.attempt)}`);
 }
 
@@ -757,6 +771,16 @@ async function implementRound(
     await stuck(context, entry, item, 'verify-exhausted', {});
     return;
   }
+  if (!(await isDirectory(join(root, 'base')))) {
+    // 作業ディレクトリが消えた。準備からやり直す (M-7)。
+    restart(context, entry);
+    return;
+  }
+
+  // 0. 新しい codex/ を、Codex が触れていない base/ から作る (I-1)。前の codex/ から
+  //    引き継ぐのは、安全に読み出した 2 ファイルの内容だけ。VIOLATIONS.txt と
+  //    TMPDIR は、スクリプトが新しく作る。古い codex/ は、リンクを辿らずに消す。
+  await freshCodexWorkspace(context, entry, root, ruleDirectory);
 
   // 1. 起動ごとの確かめ (確かめられなければ、何も写さずに止まる)。
   try {
@@ -839,9 +863,12 @@ async function implementRound(
   }
   entry.round += 1;
   const text = violations.join('\n').slice(0, 16_000);
-  await writeFile(join(root, 'last-violations.txt'), text, { mode: 0o600 });
-  // codex/ の中への書き込み (データ)。次の Codex の実行で読ませる。
-  await writeFile(join(codex, 'VIOLATIONS.txt'), `${text}\n`);
+  // 作業の根 (codex/ の外) に書く。次の Codex の起動で、新しい codex/ に写す。
+  await rm(join(root, 'last-violations.txt'), { force: true });
+  await writeFile(join(root, 'last-violations.txt'), text, {
+    mode: 0o600,
+    flag: 'wx',
+  });
   entry.violations = true;
   line(
     context,
@@ -850,6 +877,56 @@ async function implementRound(
   );
   if (entry.round >= MAX_ROUNDS) {
     await stuck(context, entry, item, 'verify-exhausted', { violations: text });
+  }
+}
+
+async function isDirectory(path: string): Promise<boolean> {
+  try {
+    const stats = await lstat(path);
+    return stats.isDirectory() && !stats.isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+/** 作業ディレクトリや検収を通った内容が消えたら、準備からやり直す (M-7)。 */
+function restart(context: Context, entry: JobState): void {
+  entry.stage = 'claimed';
+  entry.hashes = null;
+  line(context, entry, `stage:restart attempt:${String(entry.attempt)}`);
+}
+
+async function freshCodexWorkspace(
+  context: Context,
+  entry: JobState,
+  root: string,
+  ruleDirectory: string,
+): Promise<void> {
+  const codex = join(root, 'codex');
+  const carried = new Map<RuleFileName, Buffer>();
+  if (await isDirectory(codex)) {
+    for (const name of RULE_FILES) {
+      const read = await readGeneratedFile(codex, ruleDirectory, name);
+      if (read.status === 'ok') carried.set(name, read.content);
+    }
+  }
+  await rm(codex, { recursive: true, force: true });
+  await copyTree(join(root, 'base'), codex, context.process);
+  await removeInstructionFiles(codex);
+  await mkdir(join(codex, '.codex-tmp'));
+  for (const [name, content] of carried) {
+    await writeFile(join(codex, ruleDirectory, name), content, { flag: 'wx' });
+  }
+  if (entry.violations) {
+    let text: string;
+    try {
+      text = await readFile(join(root, 'last-violations.txt'), 'utf8');
+    } catch {
+      text = '';
+    }
+    await writeFile(join(codex, 'VIOLATIONS.txt'), `${text}\n`, {
+      flag: 'wx',
+    });
   }
 }
 
@@ -890,6 +967,8 @@ async function verify(
     const real = realpathSync(verifyDir);
     const policy: SandboxPolicy = {
       workspace: real,
+      // 検収の対象の 2 ファイル (と親のディレクトリ) への書き込みを断る (M-3)。
+      protectedFiles: RULE_FILES.map((name) => join(real, ruleDirectory, name)),
       readable: [context.io.nodeRoot ?? nodeInstallRoot()],
       unreadable: [
         homedir(),
@@ -908,6 +987,19 @@ async function verify(
       ruleDirectory,
       timeoutMs: Math.min(VERIFY_MAX_MS, remaining(context)),
       now: context.now,
+      // 各 step のあとで、2 ファイルが検収の前に読んだ内容のままか確かめる。
+      afterStep: async () => {
+        const changed: string[] = [];
+        for (const [name, content] of files) {
+          const read = await readGeneratedFile(real, ruleDirectory, name);
+          if (read.status !== 'ok' || !read.content.equals(content)) {
+            changed.push(
+              `${name}: verify-tampered (changed during verification)`,
+            );
+          }
+        }
+        return changed;
+      },
     });
     if (found.length > 0) return found;
     // 検収を通った内容を、作業ディレクトリの外 (accepted/) に写し、ハッシュを持つ。
@@ -937,9 +1029,17 @@ async function publish(context: Context, entry: JobState): Promise<void> {
   const ruleDirectory = ruleDirectoryOf(item.job.ruleId);
   const accepted = new Map<RuleFileName, Buffer>();
   for (const name of RULE_FILES) {
-    const content = await readFile(join(root, 'accepted', name));
+    let content: Buffer;
+    try {
+      content = await readFile(join(root, 'accepted', name));
+    } catch {
+      // 検収を通った内容が消えた。準備からやり直す (M-7)。
+      restart(context, entry);
+      return;
+    }
     if (!entry.hashes || sha256(content) !== entry.hashes[name]) {
-      throw new FactoryError('accepted-changed');
+      restart(context, entry);
+      return;
     }
     accepted.set(name, content);
   }
@@ -1065,9 +1165,42 @@ async function stuck(
   entry.stage = 'stuck';
   entry.stuck = { event, requestId: null };
   save(context);
-  // 作業ディレクトリは消す (作り直すときは、新しい試行のディレクトリを作る)。
-  await removeJobRoot(context, entry);
   await stuckRequest(context, entry, event, details, item);
+  // 依頼を出してから、作業ディレクトリを消す (作り直すときは、新しい試行の
+  // ディレクトリを作る)。
+  await removeJobRoot(context, entry);
+}
+
+/** 同じ種類の段階の失敗が続いたときの知らせ (human-task、1 回だけ。M-7)。 */
+async function failureNotice(
+  context: Context,
+  entry: JobState,
+  kind: string,
+): Promise<void> {
+  try {
+    const id = await context.inbox.addOnce({
+      kind: 'human-task',
+      options: [],
+      ref: failureReference(entry.jobId, entry.attempt, kind),
+      body: renderFailureNotice({
+        jobId: entry.jobId,
+        ruleId: entry.ruleId,
+        attempt: entry.attempt,
+        stage: entry.stage,
+        kind,
+        runs: entry.failure?.count ?? FAILURE_NOTICE_RUNS,
+      }),
+    });
+    if (entry.failure) entry.failure.notified = true;
+    save(context);
+    context.lines.push(
+      `ALERT job:${String(entry.jobId)} rule:${ruleNumber(entry.ruleId)} error:${kind} request:${id.id}`,
+    );
+  } catch (error) {
+    context.lines.push(
+      `ALERT job:${String(entry.jobId)} rule:${ruleNumber(entry.ruleId)} error:${kind} request:failed(${errorKind(error)})`,
+    );
+  }
 }
 
 async function stuckRequest(

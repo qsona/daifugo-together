@@ -44,6 +44,8 @@ export interface JobState {
   stuck: { event: StuckEvent; requestId: string | null } | null;
   /** factory:implement-resolve が retry したあとの attempt (これと同じなら引き継ぐ)。 */
   adoptAttempt: number | null;
+  /** 続いている段階の失敗 (種類、続いた実行の回数、知らせたか)。 */
+  failure: { kind: string; count: number; notified: boolean } | null;
   updatedAt: number;
 }
 
@@ -98,6 +100,7 @@ export function loadState(path: string): StationState {
         hashes: job.hashes ?? null,
         stuck: job.stuck ?? null,
         adoptAttempt: job.adoptAttempt ?? null,
+        failure: job.failure ?? null,
       })),
     };
   } catch {
@@ -136,6 +139,7 @@ export function newJobState(
     hashes: null,
     stuck: null,
     adoptAttempt: null,
+    failure: null,
     updatedAt: now,
   };
 }
