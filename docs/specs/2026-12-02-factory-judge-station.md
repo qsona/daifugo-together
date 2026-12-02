@@ -302,3 +302,16 @@ Claude の側の審査は、`claude -p`(画面なしでモデルを呼ぶ使い�
 - `pnpm verify` は終了コード 0。テストの末尾は `Test Files  196 passed (196)` / `Tests  1699 passed (1699)`。
 - 追加したテスト(`packages/pipeline/src/factory.test.ts`、合わせて 46 件): I-1 (b)(`UNCONFIRMED` を出す、30 分後は出さない、24 時間後にまた出す、文章だけ・`proceed`・古い照合は出さない、確定しない)、M-2(ユーザーのプラグイン・skill・スラッシュコマンドで捨てる、組み込みのプラグインだけなら通す、`--restricted` を渡し `--bare` を渡さない)、M-3(形の合わないモデル名を記録にも引数にも使わない、本文の引用の外に入る値を伏せる)、M-4(時間切れで、偽の `claude` が起動した孫プロセスも止まる)、M-5(`tool_result` で捨てる)、M-6(ない・シンボリックリンク・下位の新しいパス・`..` を拒み、ディレクトリを作らない。2 つの入口とも)、M-7(正規化で変わる文の見分け、選択肢を外して本文に理由を書く、`factory:judge` 経由でも同じ)、M-8(結果の行を出してから `ERROR admin-api-500`)、M-1(`run-cli.mjs` が 2 つの入口だけを静かに起動する)。既存のテストで変えたのは、`factory:confirm` の引数の検査のテストの置き場所を、実在するディレクトリにしたことだけ。
 - M-1 の手での確認: ソースを変えたあと(build が古い状態)で `node scripts/run-cli.mjs dist/factory-confirm-cli.js --request R-20261202-abcdef --inbox-dir /nonexistent-inbox/` を実行すると、build が走り、出力は標準エラーの `ERROR config-inbox-dir` の 1 行だけだった(build の行も `.env.local` の注意も出ない)。`ERROR build-failed` の経路は、手では確かめていない。
+
+### 再レビューへの対応(2026-12-02)
+
+再レビューは PASS / APPROVED。M-2 のプラグインの扱い(`path` が `builtin` のものだけ許す)と `--restricted` は採用された。残った Minor のうち、次を直した。
+
+| 指摘 | 対応 |
+|---|---|
+| N-1 提案の名前に見えない文字があると、選択肢がすべて消える | 見えない文字の検査の対象を、モデルが書いた文(見送りの理由、SPEC の名前と要約)だけにした。提案の名前と、通知の題と本文の決まった文は見ない(上の M-7 の対応の「通知の題と本文」は、これで置き換わる)。`factory:confirm` は同じ `planJudgementRequest` を使うので、同じ計算になる。テスト: 名前にゼロ幅文字を入れた E6 の L0 の遮断で、`as-codex`(`confirm_e6_rejection`)が残り、`factory:confirm` で確定できる |
+| N-2 手順書の食い違い | runbook-details.md §0 の例外の文を、§3 の 4(`ERROR` のときは、開発者がよいと言えばもう一度実行してよい)に合わせた。`UNCONFIRMED` のあとは、定期タスク(審査)のセッションは出力をそのまま返すだけで確定のコマンドを実行せず、確定のやり直しは設計側のセッションが開発者に確かめてから `factory:confirm` を同じ依頼の番号で行う、と judge-station.md と runbook-details.md に書いた。judge-station.md の手順は「出力をそのまま返す」に 1 本化した |
+| N-3 間引きの印の時刻が、いまより先 | 印の時刻がいまより先なら、知らせる側に倒す。テストを 1 件足した |
+
+- 積み残しに足すもの: N-4、N-5(再レビューの Minor。設計側の指示により、直さずに積み残しとする。内容はレビューの記録を参照。この依頼の文面には内容が含まれていなかったため、ここでは番号だけを記す)。
+- `pnpm verify` は終了コード 0。テストの末尾は `Test Files  196 passed (196)` / `Tests  1702 passed (1702)`。

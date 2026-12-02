@@ -23,6 +23,7 @@ import {
   ChildProcessCodexRunner,
   codexStatusFromOutput,
   runFactoryJudge,
+  throttleUnconfirmed,
   type CodexRunner,
 } from './factory-judge.js';
 import {
@@ -1193,6 +1194,86 @@ describe('M-7: 提案者に届く文面が見えない文字を含むなら、�
     });
     const [request] = await new InboxClient({ dir: inboxDir }).list();
     expect(request?.options).toEqual(['as-codex']);
+  });
+});
+
+describe('再レビューへの対応', () => {
+  function zeroWidthNameE6Block() {
+    // 名前にゼロ幅文字があり、L0 で遮断された提案 (Codex も Claude も E6 で遮断)。
+    const detail = reconciliationDetail(7, P1, { codexE6: 'block_card' });
+    detail.proposal!.name = '見えない​名前';
+    detail.codex.check!.finalVerdict = 'block_soft';
+    detail.codex.e6 = {
+      ...detail.codex.e6!,
+      finalVerdict: 'block_soft',
+      blockedBy: 'layer0',
+      llmVerdict: 'clean',
+      llmEvidence: null,
+      llmEvidenceVerified: false,
+      rejectionWording:
+        'この提案は受け付けられませんでした。入力し直して再提案できます。',
+    };
+    return detail;
+  }
+
+  it('N-1: 提案の名前の見えない文字では、選択肢を消さない(E6 の L0 の遮断で as-codex が残る)', () => {
+    const detail = zeroWidthNameE6Block();
+    const plan = planJudgementRequest(detail);
+    expect(plan.hiddenForInvisible).toEqual([]);
+    expect(plan.options.map((option) => option.choice)).toEqual(['as-codex']);
+    expect(plan.options[0]!.command).toMatchObject({
+      action: 'confirm_e6_rejection',
+      checkId: 70,
+    });
+  });
+
+  it('N-1: factory:confirm も同じ計算で、その選択肢を確定する', async () => {
+    const detail = zeroWidthNameE6Block();
+    const work = tempDir('confirm-n1-');
+    const inboxDir = join(work, 'inbox');
+    mkdirSync(inboxDir);
+    const inbox = new InboxClient({ dir: inboxDir });
+    const plan = planJudgementRequest(detail);
+    const id = await inbox.add({
+      kind: plan.kind,
+      options: plan.options.map((option) => option.choice),
+      ref: 'reconciliation:7',
+      body: renderJudgementRequest(detail, plan),
+    });
+    const { answerRequest } = (await import(defaultInboxScript())) as {
+      answerRequest: (
+        dir: string,
+        id: string,
+        answer: { choice?: string },
+        now: Date,
+        answerDir: string,
+      ) => unknown;
+    };
+    answerRequest(inboxDir, id, { choice: 'as-codex' }, new Date(), work);
+    const { state, fetch } = fakeAdmin({ details: [detail] });
+    const out = captured();
+    const code = await runFactoryConfirm(['--request', id], {
+      ...out.io,
+      env: {
+        ADMIN_PIPELINE_TOKEN: 'test-token',
+        DAIFUGO_ADMIN_URL: 'http://127.0.0.1:9',
+        REVIEW_INBOX_DIR: inboxDir,
+      },
+      fetch,
+    });
+    expect(code).toBe(0);
+    expect(out.stdout).toBe(`CONFIRMED ${id} confirm_e6_rejection\n`);
+    expect(state.confirms).toHaveLength(1);
+  });
+
+  it('N-3: 印の時刻がいまより先なら、知らせる側に倒す', () => {
+    const path = join(tempDir('notices-'), 'notices.json');
+    const id = 'R-20261202-abcdef';
+    const now = 1_000_000;
+    writeFileSync(path, JSON.stringify({ [id]: now + 60_000 }));
+    expect(throttleUnconfirmed([id], path, () => now)).toEqual([id]);
+    // 知らせたあとは、いまの時刻が印になり、すぐには出さない。
+    expect(throttleUnconfirmed([id], path, () => now + 1)).toEqual([]);
   });
 });
 

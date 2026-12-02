@@ -611,6 +611,8 @@ export function throttleUnconfirmed(
   const due = ids.filter(
     (id) =>
       notices[id] === undefined ||
+      // 印の時刻がいまより先 (時計のずれ、壊れた印) なら、知らせる側に倒す。
+      notices[id] > time ||
       time - notices[id] >= UNCONFIRMED_RENOTIFY_MS,
   );
   const next: Record<string, number> = {};

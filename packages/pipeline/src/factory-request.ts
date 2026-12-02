@@ -77,14 +77,13 @@ export function changedByInboxNormalization(text: string): boolean {
   );
 }
 
-/** その選択肢で提案者に届く (または公開される) 文。 */
-function deliveredTexts(effect: PlannedEffect, proposalName: string): string[] {
-  const notification = notificationPresentation(effect.notificationType, {
-    proposalName,
-  });
+/**
+ * その選択肢で提案者に届く (または公開される) 文のうち、モデルが書いたもの
+ * (見送りの理由、SPEC の名前と要約)。提案の名前は提案者が自分で書いた文字なので
+ * 見ない。通知の題と本文の決まった文も見ない。
+ */
+function modelWrittenTexts(effect: PlannedEffect): string[] {
   return [
-    notification.title,
-    notification.body,
     ...(effect.reasonText === null ? [] : [effect.reasonText]),
     ...(effect.spec ? [effect.spec.name, effect.spec.summary] : []),
   ];
@@ -243,16 +242,13 @@ export function planJudgementRequest(
       hiddenForInvisible: [],
     };
   }
-  const proposalName = detail.proposal?.name ?? '';
   const options: PlannedOption[] = [];
   const hiddenForInvisible: JudgementChoice[] = [];
   for (const option of [codexOption(detail), claudeOption(detail)]) {
     if (!option) continue;
     if (
       option.effect &&
-      deliveredTexts(option.effect, proposalName).some(
-        changedByInboxNormalization,
-      )
+      modelWrittenTexts(option.effect).some(changedByInboxNormalization)
     ) {
       hiddenForInvisible.push(option.choice);
       continue;
