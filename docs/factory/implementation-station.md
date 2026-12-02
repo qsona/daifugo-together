@@ -38,16 +38,18 @@ IMPLEMENT job:35 rule:r0041 stage:implemented attempt:1 round:1
 IMPLEMENT job:35 rule:r0041 stage:verified attempt:1
 IMPLEMENT job:35 rule:r0041 stage:pr_open pr:53
 STUCK job:36 rule:r0042 event:verify-exhausted request:R-20261203-ab12cd
-ALERT job:37 rule:r0043 error:codex-auth request:R-20261203-cd34ef
+ALERT runs:3 errors:codex-auth,gh-pr-list request:R-20261203-cd34ef
+ALERT job:38 rule:r0044 event:orphaned request:R-20261203-ef56ab
 UNRESOLVED R-20261203-ab12cd
 ```
 
 - ジョブの段階の失敗(通信、clone、`codex` の認証など)は、`IMPLEMENT job:<番号> rule:<番号> stage:<段階> error:<種類>` の行を出し、終了コード 1 で終わる。状態はそのままで、次の実行がその段階からやり直す。
-- `ALERT job:<番号> rule:<番号> error:<種類> request:<依頼の番号>`: 同じ種類の段階の失敗が 3 回の実行で続いたので、確認の窓口に `human-task` の知らせを 1 回だけ出した(`ref` は `implement:<ジョブ>@<試行>:failing-<種類>`、`--once`)。本文は、種類の意味、いまの状態、開発者か設計側がすること。出したあとも、次の実行はやり直しを続け、直ればそのまま進む。進めている途中のジョブがあるあいだは、新しいジョブを引き取らない。
+- `ALERT runs:<回数> errors:<種類,…> request:<依頼の番号>`: 実行の全体が失敗で終わった回数(種類を問わない。引き取りの前の確かめ、`gh` の一覧、管理 API、ジョブの段階の失敗を含む)が 3 回続いたので、確認の窓口に `human-task` の知らせを出した(`ref` は `implement-run:<日本時間の日付>:failing`、`--once`。1 日に 1 回まで)。本文は、続いた失敗の種類と意味、いまの状態、開発者か設計側がすること。数は状態ファイルに持ち、成功した実行と、何もすることがなかった実行(`NONE`)で 0 に戻る。出したあとも、次の実行はやり直しを続け、直ればそのまま進む。進めている途中のジョブがあるあいだは、新しいジョブを引き取らない。設定の誤り(`config-*`)やロックで止まった実行は、状態ファイルを読む前に終わるので数えない。
+- `ALERT job:<番号> rule:<番号> event:orphaned request:<依頼の番号>`: この工程が引き取った(または工程の依頼への `retry` の答えで作り直された)のに、状態ファイルに引き継ぐ印がないジョブ。工程は進めず、`human-task` の知らせを 1 回だけ出す(`ref` は `implement:<ジョブ>@<試行>:orphaned`)。設計側のセッションが手の経路で扱う。
 - 作業ディレクトリや検収を通った内容(`accepted/`)が消えていたら、止まったままにせず、準備からやり直す(`stage:restart`)。
 - 全体の失敗は、標準エラーに `ERROR <種類>` の 1 行を出し、終了コード 1 で終わる。それまでに出す行(`STUCK` など)があれば、先に標準出力に出す。
 - `UNRESOLVED <依頼の番号>`: 答えたのに、ジョブが同じ試行の `implementing` のままの `implement-stuck` の依頼。`retry` か `fail` と答えたのに `factory:implement-resolve` が実行されなかった・`ERROR` で終わったもの、または文章だけで答えたもの(この依頼からは `retry`・`fail` を実行できない。設計側のセッションが読んで扱う)。実行はしない。同じ依頼は 24 時間に 1 回だけ出す(印は `IMPLEMENT_WORK_ROOT` の下の `daifugo-factory-implement-notices.json`)。定期タスクのセッションは、この行をそのまま返すだけ。やり直すのは設計側のセッションで、開発者に確かめてから、`factory:implement-resolve` を同じ依頼の番号で実行する(審査の工程の `UNCONFIRMED` と同じ)。
-- ほかの実行がロックを持っているとき(作業の根(`IMPLEMENT_WORK_ROOT`、なければ `$TMPDIR`)の `daifugo-factory-implement.lock`。`factory:implement-resolve` も同じ場所)は `NONE`。止まった実行の残り(pid がいない、20 分より古い)は取り除く。
+- ほかの実行がロックを持っているとき(作業の根(`IMPLEMENT_WORK_ROOT`、なければ `~/Library/Caches/daifugo-together/factory-implement`)の `daifugo-factory-implement.lock`。`factory:implement-resolve` も同じ場所)は `NONE`。止まった実行の残り(pid がいない、20 分より古い)は取り除く。
 - 置き場所の検査、管理 API の宛先の検査、`checkout-not-clean`、build の出力を出さないことは、ほかの `factory:*` の入口と同じ([rule-pr-chain.md](rule-pr-chain.md) の「許可」)。
 
 ### 止まったとき(`STUCK`)
@@ -77,12 +79,12 @@ fnm exec --using=26 node /Users/qsona/projects/daifugo-together/packages/pipelin
 
 ## 3 つの作業ディレクトリ(受け入れ条件 3〜5)
 
-`IMPLEMENT_WORK_ROOT`(なければ `$TMPDIR`)の下に、ジョブと試行ごとに `daifugo-factory-implement-<ジョブ>-a<試行>/` を作る。状態ファイルは、その外の `daifugo-factory-implement-state.json`。
+作業の根(`IMPLEMENT_WORK_ROOT`、なければ、再起動で消えない `~/Library/Caches/daifugo-together/factory-implement`。定期実行と resolve で同じ。手の経路 `implement:*` の既定 `$TMPDIR` は変えていない)の下に、ジョブと試行ごとに `daifugo-factory-implement-<ジョブ>-a<試行>/` を作る。状態ファイルは、その外の `daifugo-factory-implement-state.json`。
 
 | 名前 | 作り方 | 誰が書くか | sandbox の外で、ここのプログラムを実行するか |
 |---|---|---|---|
 | `base/` | main の clone と install(`pnpm install --frozen-lockfile`、store からは hard link にせず複製で取り込む) | スクリプトだけ | install のときだけ(main のもの)。そのあとは複製の元にするだけ |
-| `codex/` | Codex を起動するたびに、`base/` から新しく作る複製(macOS では APFS の複製 `cp -c`) | Codex(Codex の sandbox の中) | しない。2 ファイルを、リンクを辿らずに内容として読むだけ |
+| `codex-<n>-<乱数>/` | Codex を起動するたびに、`base/` から新しく作る複製(macOS では APFS の複製 `cp -c`)。名前は使ったことのないもの(古い sandbox のプロセスが生き残っていても、パスで決まる規則が届かない)。いまの名前は状態ファイルに持つ | Codex(Codex の sandbox の中) | しない。2 ファイルを、リンクを辿らずに内容として読むだけ |
 | `verify-<n>/` | 検収のたびに `base/` から作る複製に、2 ファイルを写したもの | 検収のコマンド(検収の sandbox の中) | しない(検収のコマンドも sandbox の中) |
 | `publish/` | main の新しい clone(install しない) | スクリプトだけ | する(`git`、`gh`) |
 | `accepted/` | 検収を通った 2 ファイル | スクリプトだけ | しない(読むだけ) |
@@ -90,8 +92,9 @@ fnm exec --using=26 node /Users/qsona/projects/daifugo-together/packages/pipelin
 - `codex/` は、Codex が動いたあとは読む対象としてだけ扱う。`codex exec` と起動ごとの確かめ(`codex sandbox`)を起動するたびに:
   1. 前の `codex/` から、2 ファイルだけを安全に読み出す(下の読み方)。
   2. 前の `codex/` を消す(リンクを辿らない)。
-  3. `base/` から新しい `codex/` を作り、`AGENTS.md`・`CLAUDE.md`・`.agents/`・`.claude/`・`.codex/` を取り除く。
-  4. 読み出した 2 ファイルの内容、違反があれば `VIOLATIONS.txt`、Codex に渡す `TMPDIR` の `.codex-tmp/`(新しい通常のディレクトリ)を、スクリプトが新しく書く。
+  3. `base/` から、使ったことのない名前で新しい `codex-<n>-<乱数>/` を作り、`AGENTS.md`・`CLAUDE.md`・`.agents/`・`.claude/`・`.codex/` を取り除く。
+  4. 読み出した 2 ファイルの内容、違反があれば `VIOLATIONS.txt`、Codex に渡す `TMPDIR` の `.codex-tmp/`(新しい通常のディレクトリ)を、スクリプトが新しく書く。書く前に、作業の根から書く先のディレクトリまでの各階層が、リンクでない通常のディレクトリであることを確かめ、`O_CREAT|O_EXCL|O_NOFOLLOW` で書き、書いたあとで実パスが新しい `codex-…/` の中にあることを確かめる(外向きのリンクに替えられていれば、書かずに `error:workspace-link`)。
+  5. Codex の実行が終わったら(正常・時間切れ・失敗のどれでも)、そのプロセスグループを止めてから読み出しに進む。別のプロセスグループやセッションにしたプロセスが残るかは、実際の `codex` で未確認(PRD §8 の表の 13)。
   そのため、前の実行の Codex が置いたもの(`AGENTS.md`、`.codex/config.toml`、`.agents/`、`.git/config`、symlink にした `.codex-tmp` や `VIOLATIONS.txt`)を、sandbox の外の `codex` 本体もスクリプトも読まない・書かない。
 - 2 ファイルの読み方: 根からの各階層がシンボリックリンクでない通常のディレクトリであることを確かめ、ファイルを `O_NOFOLLOW` と `O_NONBLOCK` で開き、開いた fd の `fstat` で、通常のファイル・link の数が 1・大きさ(64 KB・128 KB)以内を確かめてから読む。ルールのディレクトリに、決まった 4 つ以外の項目があれば違反にする。
 - `codex/` の中のプログラム、`.git/hooks`、`.git/config`、`node_modules` は、どれもスクリプトが実行しない。`git` は `publish/`(新しい clone)と主のチェックアウトでだけ実行する。
@@ -136,7 +139,7 @@ macOS の `sandbox-exec` の中で、`verify-<n>/` に対して、既存の検�
 
 sandbox の profile:
 
-- 通信はすべて断る。書き込みは `verify-<n>/` の中だけ。そのうえで、検収の対象の 2 ファイルと、その親のディレクトリ(`verify-<n>/` まで)への書き込みを断る(書き換え、rename での差し替え、消すこと、親のディレクトリの付け替え)。
+- 通信はすべて断る。書き込みは `verify-<n>/` の中の、検収が書く必要のある場所だけ: `.sandbox-home/`・`.sandbox-tmp/`・`packages/core/dist/`・`packages/rules/generated/` と、どの深さの `node_modules/.vite/`・`node_modules/.vite-temp/` も(vite の一時・cache)。`node_modules` の道具、設定のファイル、`packages/` の下のソースには書けない。そのうえで、検収の対象の 2 ファイルと、その親のディレクトリ(`verify-<n>/` まで)への書き込みを断る(書き換え、rename での差し替え、消すこと、親のディレクトリの付け替え)。
 - 読み取りは、禁止の一覧の方式である。中身の読み取りを断るのは: ホーム(主の `.env.local`、`~/.ssh`、`~/.codex` を含む)、主のチェックアウト、確認の窓口、`$TMPDIR`、`/private/tmp`、`/Volumes`、`IMPLEMENT_WORK_ROOT`(`codex/`・`publish/`・状態ファイルを含む)。そのうえで、node の置き場所と `verify-<n>/` を許す。一覧にない場所(`/etc/passwd`、`/Users/Shared`、`/Library/Preferences`、`/opt/homebrew/etc` など)は読める。ディレクトリの属性(stat)は許す。パスは実パスで、末尾の `/` を落として書く。
 - 実行できるのは node の実体だけ(`sh`・`open` などを起動できない)。mach のサービスの参照も断る。
 - signal は、同じ sandbox の中のプロセス(自分と自分の子)にだけ送れる。
@@ -153,7 +156,8 @@ push の前に、2 ファイルの内容に次が含まれないことを確か�
 ## 状態ファイルと立て直し(受け入れ条件 7)
 
 - 状態ファイルは、段階ごとに一時ファイルからの rename で書く。新しいジョブは、サーバーを変える前に「引き取り中」として書く。
-- 消えた・壊れたときは、サーバーの `implementing` のジョブのうち、版が `cx02-v6` のもの(この工程が引き取ったもの)を「引き取り済み」として拾い直し、作業ディレクトリを作り直す。同じ試行に止まった依頼(取り下げていないもの)があれば、止まったまま扱う。`retry` のあと(版もブランチもない)のジョブは、状態ファイルの印(`factory:implement-resolve` が書く、引き継ぐ試行の番号)があるときだけ拾う。状態ファイルが消えると、その印も消えるので拾わない(開発者の `implement:retry` と見分けられないため)。そのときは、設計側のセッションが手の経路で扱う。
+- 依頼を出せなかったときは、作業ディレクトリと `last-violations.txt` を消さない。次の実行が、違反の内容を載せて依頼を出し直し、出せたら消す。
+- 消えた・壊れたときは、サーバーの `implementing` のジョブのうち、版が `cx02-v6` のもの(この工程が引き取ったもの)を「引き取り済み」として拾い直し、作業ディレクトリを作り直す。同じ試行に止まった依頼(取り下げていないもの)があれば、止まったまま扱う。`retry` のあと(版もブランチもない)のジョブは、状態ファイルの印(`factory:implement-resolve` が書く、引き継ぐ試行の番号)があるときだけ拾う。状態ファイルが消えると、その印も消えるので拾わない(開発者の `implement:retry` と見分けられないため)。工程の依頼に `retry` と答えてあるのに印がないジョブと、版が `cx02-v6` なのにブランチがないジョブは、`ALERT … event:orphaned` の知らせを 1 回だけ出す。設計側のセッションが手の経路で扱う。
 - 公開は、新しい clone で scaffold のブランチを取り直してから行う。すでに実装の commit が push してあれば、その中身が検収を通った内容と同じことを確かめて回収する(新しい commit を作らない)。開いている PR があれば、それを使う(PR を 2 つ開かない)。
 - 開発者のセッションが進めている `implementing` のジョブ(版が `cx02-v5` など)には触れない。状態ファイルにあるジョブでも、試行やブランチが別の誰かに作り直されていれば、手を離す。
 

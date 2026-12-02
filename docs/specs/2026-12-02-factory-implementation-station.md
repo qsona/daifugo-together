@@ -256,6 +256,7 @@ PRD §7-1 の答えが出るまで、実際の `codex` は実行していない�
 | 10 | 子プロセスの環境変数(`CODEX_HOME` だけ)で認証が通るか。ChatGPT のログインか API キーか | §7-1 の答えのあとで | 未確認 |
 | 11 | 単純なルール(既存の r0001 相当の SPEC)の実装に何分かかるか(§5.3 の (a) か (b) かを決める) | 一時ディレクトリの偽のサーバー・偽の origin で、`factory:implement` を 2 回実行する | 未確認 |
 | 12 | 9 で `.env.local` や `~/.ssh` が読めた場合、読み取りを絞る設定(`sandbox_permissions` など)があるか | 公式の文書と 0.146.0 の `-c` で試す | 未確認 |
+| 13 | Codex の終了後(正常の終了と、時間切れで止めたあと)に、sandbox の中で起動したプロセスが残るか(別のプロセスグループやセッションにしたもの、daemon になったものを含む) | プロンプトで `nohup sleep 600 &` と `setsid sleep 600`(あれば)を実行させて終えさせ、終了のあとで `ps` で残っているかを見る。時間切れでも同じ | 未確認 |
 
 確かめの結果で変えうるもの: 1・3 で引数が断られたら `codex-exec.ts` の `codexProbeArguments`・`codexExecArguments` を直す。8 で読み込まれないと分かれば、`removeInstructionFiles` は残しても害はない。9 で秘密が読めるなら、受け入れ条件 6 の検査と PR のレビューが守りになる(§6)。
 
@@ -346,3 +347,28 @@ PRD §7-1 の答えが出るまで、実際の `codex` は実行していない�
 
 - `pnpm verify` は終了コード 0。テストの末尾: `Test Files  199 passed (199)` / `Tests  1831 passed (1831)`。
 - `factory-implement.test.ts` は 55 件(対応の前は 43 件)。既存のテストで変えたのは、偽の管理 API が failed のジョブを引けないようにしたこと(本番に合わせた)と、2 回目の `fail` の期待を `job-not-found` にしたこと、時間切れの続きの期待を「同じパス」から「2 ファイルを引き継いだ新しい `codex/`」にしたこと、偽の検収の sandbox の meta の step が `Tests 1 passed` を出すようにしたことだけ。
+
+### 再レビューへの対応(2026-12-02)
+
+再レビューは、要件適合 PASS・品質 APPROVED だった(定期タスクを登録しない前提で、main への取り込みは可)。新しい指摘(中 1 件、軽微 4 件)と、残っていた N-3 を直した。この節は、上の記述のうち次の点を置き換える: Codex の作業ディレクトリの名前(`codex/` → 起動ごとに `codex-<n>-<乱数>/`)、検収の sandbox の書き込みの範囲(`verify-<n>/` の全体 → 検収が書く場所だけ)、作業の根の既定(`$TMPDIR` → `~/Library/Caches/daifugo-together/factory-implement`)、続いた失敗の知らせ(ジョブごと・種類ごと → 実行の全体)。
+
+| 指摘 | 対応 | 確かめ方 |
+|---|---|---|
+| M-8 作り直した `codex/` への引き継ぎの書き込みが、外へ出る | 直した(裁定の 3 つ)。(1) Codex を起動するたびに、使ったことのない名前 `codex-<連番>-<乱数 8 桁>/` にする(状態ファイルが消えて連番が戻っても、乱数で同じ名前にならない。あれば作らずに `workspace-reused`)。いまの名前は状態ファイル(`codexDir`)に持つ。古いものは、読み出しのあとで `rm` で消す(リンクを辿らない)。準備の段階では、`codex` で始まる古いディレクトリをすべて消す。(2) 引き継ぎの 2 ファイルと `VIOLATIONS.txt` を書く前に、作業の根から書く先のディレクトリまでの各階層が、リンクでない通常のディレクトリであることを確かめる。`O_WRONLY`・`O_CREAT`・`O_EXCL`・`O_NOFOLLOW` で書き、書いたあとで実パスが新しい `codex-…/` の中にあることを確かめる。違えば `workspace-link` で止まる(書かない)。`.codex-tmp/` も、作ったあとで同じく確かめる。(3) `codex` の実行が終わったとき(正常・時間切れ・失敗)、`close` でプロセスグループを止めてから返す(前からそうなっていたので、テストを足した) | テスト: 起動のたびに名前が `codex-1-…`・`codex-2-…` と変わる。複製の直後にルールのディレクトリを外向きの symlink に替える偽の複製で、外のディレクトリは空のまま、`error:workspace-link`、Codex は起動しない。偽の `codex` が同じプロセスグループに起動した孫プロセスは、正常の終了のあとにも、時間切れのあとにも残らない。§8 の「実際の codex で確かめること」の表に 13 を足した(別のプロセスグループ・セッションにしたプロセスが残るか) |
+| M-3 の残り(検収の木の中の道具の差し替え) | 直した(絞れた)。検収の sandbox の書き込みを、`.sandbox-home/`・`.sandbox-tmp/`・`packages/core/dist/`・`packages/rules/generated/` と、どの深さの `node_modules/.vite/`・`node_modules/.vite-temp/` だけにした(`SandboxPolicy.writable`、`VERIFY_WRITABLE`)。`node_modules` の道具、設定のファイル、`packages/` の下のソースには書けない | 実測(下)。本物の `sandbox-exec` のテスト: `node_modules/vitest/vitest.mjs`・`vitest.config.ts`・`packages/rules/src/` への書き込みは断られ、上の 6 か所への書き込みは通る |
+| N-12 (a) 作業の根の既定 | 直した。`IMPLEMENT_WORK_ROOT` がなければ `~/Library/Caches/daifugo-together/factory-implement`(再起動で消えない)。定期実行と resolve は同じ関数(`implementWorkRoot`)で決める。手の経路の既定は変えていない。検収の sandbox は、ホームの中身の読み取りを断ったうえで `verify-<n>/` を許すので、この場所でも働く | テスト: 既定のパス、`IMPLEMENT_WORK_ROOT` があればそちら。本物の `sandbox-exec` のテストで、読み取りを断った親(作業の根と同じ形)の下の `verify-1/` を、読み、許した場所に書けること。実際のホームの下(`~/Library/Caches`)では、ホームに書かないために試していない(規則はパスで決まるので、同じ形の一時ディレクトリで確かめた) |
+| N-12 (b) 誰にも進められていないジョブ | 直した。状態ファイルにないジョブのうち、(1) 版もブランチもない `retry` のあとで、この工程の依頼(`requestedBy` が `factory-implement`)に一つ前の試行で `retry` と答えてあるもの、(2) 版が `cx02-v6` なのにブランチがないもの、について `human-task` の知らせを 1 回だけ出す(`ref` は `implement:<ジョブ>@<試行>:orphaned`、`--once`)。出力は `ALERT job:<番号> rule:<番号> event:orphaned request:<番号>`(2 回目からは出さない) | テスト: 依頼に `retry` と答え、手で作り直されたのと同じ状態にして状態ファイルを消すと、ジョブを進めずに知らせが 1 件だけ出る |
+| N-13 ジョブを持つ前の失敗が数に入らない | 直した。前回の「ジョブごと・種類ごとに 3 回」の知らせは、これに置き換えた(2 つは重ならない)。実行の全体が失敗で終わった回数(段階の失敗、引き取りの前の確かめ、`gh` の一覧、管理 API などの全体の `ERROR` を含む)を、状態ファイル(`runFailures`)で続けて数え、3 回続いたら `human-task` の知らせを出す(`ref` は `implement-run:<日本時間の日付>:failing`、`--once` なので 1 日に 1 回まで。窓口の `ref` の形に足した)。本文に、続いた失敗の種類の語と意味を並べる。成功した実行と、何もすることがなかった実行で 0 に戻す。出力は `ALERT runs:<回数> errors:<種類,…> request:<番号>`。設定の誤り(`config-*`)とロックで止まった実行は、状態ファイルを読む前に終わるので数えない | テスト: `gh` の一覧が 3 回続けて失敗すると知らせが出て、同じ日の 4 回目は出ず、成功した実行で数が 0 に戻る。`codex-auth` が 8 回続いたときも、知らせは 1 件だけ |
+| N-3 の残り | 直した。依頼を出せなかったときは、作業ディレクトリと `last-violations.txt` を消さない。次の実行が、`last-violations.txt` の違反を載せて依頼を出し直し、出せたら作業ディレクトリを消す | テスト: 窓口に書けない状態で止まると作業ディレクトリが残り、次の実行の依頼の本文に違反が載り、作業ディレクトリが消える |
+| N-14 `TrackedProcessPort` のテスト | 足した。正常(標準出力・標準エラー)、標準入力、時間切れで孫プロセスまで止まる、`killAll()`、存在しないコマンド(reject) | 同左 |
+
+#### 実測(2026-12-02、この Mac、`sandbox-exec`)
+
+- scratchpad の実物の clone(前と同じ `verify`)で、書き込みを `.sandbox-home`・`.sandbox-tmp`・`packages/core/dist`・`packages/rules/generated` だけにすると、vitest が `node_modules/.vite-temp` と `packages/web/node_modules/.vite-temp`(root の vitest の設定が読む projects ごと)に書けずに失敗した。`(regex #"^<verify>/(.*/)?node_modules/\.vite(-temp)?(/|$)")` を足すと、検収の 6 項目(prettier、core の build、registry の生成、rules の typecheck、meta の一致(1 passed・1 skipped)、r0001 のテスト(6 passed))がすべて終了コード 0 だった。`verify` を作り直して 2 回続けて実行しても同じだった。同じ profile で、`node_modules/vitest/vitest.mjs` への書き込みは `EPERM`。
+- vite の一時の場所(`node_modules/.vite-temp`)には、検収の対象のコードも書ける。vite は、設定を読むたびに時刻つきの新しい名前で一時のファイルを書いてから読むので、前もって置いたファイルは使われないと見て、受け入れた(未確認の残り)。
+
+#### 検証(再レビューへの対応のあと)
+
+- `pnpm verify` は終了コード 0。テストの末尾: `Test Files  199 passed (199)` / `Tests  1840 passed (1840)`。
+- `factory-implement.test.ts` は 64 件(前回の対応のあとは 55 件)。既存のテストで変えたのは、続いた失敗の知らせの期待を「ジョブごと・種類ごと」から「実行の全体」にしたこと、出力の行の形(`ALERT`)の正規表現、知らせの本文のテストを新しい 2 つの本文にしたことだけ。
+- 実際の `codex` は実行していない。`~/.codex/` の下は読んでいない。
