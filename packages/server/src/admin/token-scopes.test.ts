@@ -41,6 +41,7 @@ const EXPECTED: Record<AdminRoute, { judge: boolean; read: boolean }> = {
   'pipeline.proposal.amendSpec': { judge: false, read: false },
   'pipeline.jobs.next': { judge: false, read: false },
   'pipeline.jobs.get': { judge: false, read: false },
+  'pipeline.jobs.list': { judge: false, read: true },
   'pipeline.jobs.update': { judge: false, read: false },
   'pipeline.jobs.fail': { judge: false, read: false },
   'pipeline.jobs.retry': { judge: false, read: false },
@@ -89,6 +90,7 @@ const REQUESTS: Record<
   },
   'pipeline.jobs.next': { method: 'GET', path: '/admin/pipeline/next' },
   'pipeline.jobs.get': { method: 'GET', path: '/admin/pipeline/jobs/1' },
+  'pipeline.jobs.list': { method: 'GET', path: '/admin/pipeline/jobs' },
   'pipeline.jobs.update': {
     method: 'POST',
     path: '/admin/pipeline/jobs/1/update',
@@ -241,11 +243,12 @@ describe('トークンの権限の表', () => {
       expect(scopeAllows('judge', route)).toBe(EXPECTED[route].judge);
       expect(scopeAllows('read', route)).toBe(EXPECTED[route].read);
     }
-    // 許可の一覧に載っているのは、この 4 つだけ。
+    // 許可の一覧に載っているのは、この 5 つだけ。
     expect(SCOPED_ROUTE_PERMISSIONS).toEqual({
       'pipeline.sideJudgements.pending': ['judge'],
       'pipeline.sideJudgement.record': ['judge'],
       'pipeline.reconciliations.stats': ['read'],
+      'pipeline.jobs.list': ['read'],
       'factory.signals': ['read'],
     });
   });

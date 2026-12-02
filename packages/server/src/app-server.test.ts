@@ -1093,6 +1093,43 @@ describe('production app server', () => {
     });
     expect(nextJob).toHaveBeenCalledOnce();
 
+    // 進行中のジョブの一覧 (読み取りだけ。内部向けのメモは返さない)。
+    const listed = await fetch(
+      `${baseUrl}/admin/pipeline/jobs?phase=pr_open,merged`,
+      { headers: { authorization: 'Bearer admin-token' } },
+    );
+    expect(listed.status).toBe(200);
+    const listedBody = (await listed.json()) as {
+      items: Array<Record<string, unknown>>;
+    };
+    expect(listedBody.items).toHaveLength(1);
+    expect(listedBody.items[0]).toMatchObject({
+      id: 1,
+      phase: 'merged',
+      prNumber: 42,
+      mergeSha: 'c'.repeat(40),
+    });
+    expect(listedBody.items[0]).not.toHaveProperty('errorNote');
+    const onlyOpen = await fetch(
+      `${baseUrl}/admin/pipeline/jobs?phase=pr_open`,
+      {
+        headers: { authorization: 'Bearer admin-token' },
+      },
+    );
+    await expect(onlyOpen.json()).resolves.toEqual({ items: [] });
+    for (const bad of ['done', 'pr_open,failed', '']) {
+      const rejected = await fetch(
+        `${baseUrl}/admin/pipeline/jobs?phase=${bad}`,
+        { headers: { authorization: 'Bearer admin-token' } },
+      );
+      expect(rejected.status).toBe(400);
+    }
+    const posted = await fetch(`${baseUrl}/admin/pipeline/jobs`, {
+      method: 'POST',
+      headers: { authorization: 'Bearer admin-token' },
+    });
+    expect(posted.status).toBe(405);
+
     const updated = await fetch(`${baseUrl}/admin/pipeline/jobs/1/update`, {
       method: 'POST',
       headers: {

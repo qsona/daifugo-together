@@ -654,6 +654,76 @@ describe('審査の依頼(ref と judgement-confirm、2026-12-02 追記)', () =>
   });
 });
 
+describe('ルールの PR と連鎖の ref、--once(2026-12-02 追記)', () => {
+  const SHA = 'a'.repeat(40);
+  const add = (inbox: string, work: string, extra: string[], name: string) =>
+    run(inbox, [
+      'add',
+      '--kind',
+      'human-task',
+      '--requested-by',
+      'factory-advance',
+      ...extra,
+      '--file',
+      writeBody(work, '# 連鎖が止まった: ジョブ 3\n', name),
+    ]).trim();
+
+  it('PR と出来事の ref を、決まった形だけ受け付ける', () => {
+    const work = tempDir();
+    const inbox = join(work, 'inbox');
+    const good = [
+      `pr:12@${SHA}`,
+      `deploy-failed:${SHA}`,
+      `main-ci-failed:${SHA}`,
+      `release-ci-failed:${SHA}`,
+      `version-record-missing:${SHA}`,
+      `pr-closed:12@${SHA}`,
+      `merge-record-failed:3@${SHA}`,
+      `deploy-blocked:3@${SHA}`,
+      `release-check-failed:3@${SHA}`,
+      `release-not-live:3@${SHA}`,
+    ];
+    good.forEach((ref, index) => {
+      expect(add(inbox, work, ['--ref', ref], `g${String(index)}.md`)).toMatch(
+        /^R-/,
+      );
+    });
+    for (const bad of [
+      'pr:12',
+      `pr:0@${SHA}`,
+      `pr:12@${'A'.repeat(40)}`,
+      `pr:12@${'a'.repeat(39)}`,
+      `deploy-failed:12@${SHA}`,
+      `pr-closed:${SHA}`,
+      `unknown-event:${SHA}`,
+      `deploy-failed:${SHA} x`,
+    ]) {
+      expect(() => add(inbox, work, ['--ref', bad], 'bad.md')).toThrow(/--ref/);
+    }
+  });
+
+  it('--once は、同じ ref の依頼が一度でもあれば(取り下げ・答え済みも)、書かずに EXISTS を返す', () => {
+    const work = tempDir();
+    const inbox = join(work, 'inbox');
+    const ref = `deploy-failed:${SHA}`;
+    const id = add(inbox, work, ['--ref', ref, '--once'], 'a.md');
+    expect(id).toMatch(/^R-/);
+    expect(add(inbox, work, ['--ref', ref, '--once'], 'b.md')).toBe(
+      `EXISTS ${id}`,
+    );
+    run(inbox, ['withdraw', id]);
+    expect(add(inbox, work, ['--ref', ref, '--once'], 'c.md')).toBe(
+      `EXISTS ${id}`,
+    );
+    expect(readInbox(inbox).requests).toHaveLength(1);
+    // --once のない add は、取り下げたあとならもう一度足せる (これまでどおり)。
+    expect(add(inbox, work, ['--ref', ref], 'd.md')).toMatch(/^R-/);
+    expect(() => add(inbox, work, ['--once'], 'e.md')).toThrow(
+      /--once requires --ref/,
+    );
+  });
+});
+
 describe('定期タスクの手順書', () => {
   const read = (path: string) =>
     readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
@@ -1049,6 +1119,7 @@ const ATTENDED = [
   'fnm exec --using=26 pnpm --dir /Users/qsona/projects/daifugo-together exec vitest run scripts/lessons.test.ts',
   `${NODE}/lessons.mjs publish --id <教訓の番号>`,
   'fnm exec --using=26 node /Users/qsona/projects/daifugo-together/packages/pipeline/scripts/run-cli.mjs dist/factory-confirm-cli.js --request <id> --inbox-dir /Users/qsona/dev-state/daifugo-together/inbox/',
+  'fnm exec --using=26 node /Users/qsona/projects/daifugo-together/packages/pipeline/scripts/run-cli.mjs dist/factory-merge-cli.js --request <id> --inbox-dir /Users/qsona/dev-state/daifugo-together/inbox/',
 ];
 
 describe('手順書(I-1・I-2・M-4・M-6・M-7・M-9・N-2・A-2)', () => {

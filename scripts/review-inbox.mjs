@@ -9,7 +9,7 @@
 //   node scripts/review-inbox.mjs answer <id> [--choice <option>] [--text-file <path>]
 //   node scripts/review-inbox.mjs add --kind <kind> --requested-by <name> --file <body.md>
 //                                     [--options a,b] [--image <abs path>]... [--source-comment <key>]
-//                                     [--ref <key>]
+//                                     [--ref <key> [--once]]
 //   node scripts/review-inbox.mjs withdraw <id>
 //
 // 置き場所は `--dir <絶対パス>` か環境変数 REVIEW_INBOX_DIR で渡す。既定値はない。
@@ -99,8 +99,21 @@ const OPTION = /^[a-z0-9][a-z0-9-]{0,29}$/;
 const TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 const COUNT = /^[1-9]\d{0,5}$/;
 const COMMENT_KEY = /^github:(issue-comment|review-comment|review):([1-9]\d*)$/;
-/** 依頼と、依頼を出した側の記録を結ぶ印(いまは照合の番号だけ)。 */
-const REF_KEY = /^reconciliation:[1-9]\d{0,15}$/;
+/**
+ * 依頼と、依頼を出した側の記録を結ぶ印。
+ * - `reconciliation:<照合の番号>`: 審査の依頼 (factory:judge)
+ * - `pr:<PR の番号>@<先頭コミット>`: ルールの PR の承認パケット (factory:packets)
+ * - `<出来事>:<コミット>`、`<出来事>:<番号>@<コミット>`: 承認後の連鎖が止まったときの
+ *   知らせ (factory:advance)。出来事は決まった語だけ。
+ */
+const REF_KEY = new RegExp(
+  [
+    '^reconciliation:[1-9]\\d{0,15}$',
+    '^pr:[1-9]\\d{0,9}@[0-9a-f]{40}$',
+    '^(?:main-ci-failed|release-ci-failed|deploy-failed|version-record-missing):[0-9a-f]{40}$',
+    '^(?:pr-closed|merge-record-failed|deploy-blocked|release-check-failed|release-not-live):[1-9]\\d{0,9}@[0-9a-f]{40}$',
+  ].join('|'),
+);
 const IMAGE_PATH = /^\/[A-Za-z0-9._/-]+\.(png|jpe?g|gif|webp)$/i;
 // 先頭 0〜3 個の空白のあとの見出し。引用(`> `)の中の見出しは当たらない。
 const ANSWER_HEADING_LINE = new RegExp(`^ {0,3}#{1,6}[ \\t]*${ANSWER_WORDS}`);
@@ -849,7 +862,16 @@ export function newRequestId({
 
 export function addRequest(
   dir,
-  { kind, requestedBy, file, options = [], images = [], sourceComment, ref },
+  {
+    kind,
+    requestedBy,
+    file,
+    options = [],
+    images = [],
+    sourceComment,
+    ref,
+    once = false,
+  },
   now,
   random,
 ) {
@@ -887,7 +909,12 @@ export function addRequest(
     );
   }
   if (ref !== undefined && !REF_KEY.test(ref)) {
-    throw new InboxError('--ref must look like reconciliation:<id>');
+    throw new InboxError(
+      '--ref must look like reconciliation:<id>, pr:<number>@<sha>, or <event>:<sha>',
+    );
+  }
+  if (once && ref === undefined) {
+    throw new InboxError('--once requires --ref');
   }
   const body = `${readTextFile(file, MAX_BODY_BYTES, 'body').replace(/^\n+|\s+$/g, '')}\n`;
   if (!/^# \S/.test(body)) {
@@ -914,6 +941,12 @@ export function addRequest(
   }
   if (ref !== undefined) {
     const { requests } = readInbox(dir, now);
+    // --once: 取り下げたものも含め、同じ印の依頼が一度でもあれば、何も書かずに
+    // それを返す (同じ出来事を 1 回だけ知らせるため。呼んだ側は依頼を読まない)。
+    const earlier = once
+      ? requests.find((request) => request.ref === ref)
+      : undefined;
+    if (earlier) return { ...earlier, existed: true };
     const open = requests.find(
       (request) => request.ref === ref && request.status !== 'withdrawn',
     );
@@ -1006,7 +1039,7 @@ const USAGE = `usage: node scripts/review-inbox.mjs <command> [--dir <absolute p
   list [--status new,presented,answered,withdrawn] [--json]
   mark-presented <id> [<id> ...]
   answer <id> [--choice <option>] [--text-file ${ANSWER_DIR}/<file>]
-  add --kind <kind> --requested-by <name> --file <body.md> [--options a,b] [--image <abs path>]... [--source-comment <key>] [--ref <key>]
+  add --kind <kind> --requested-by <name> --file <body.md> [--options a,b] [--image <abs path>]... [--source-comment <key>] [--ref <key> [--once]]
   withdraw <id>`;
 
 const VALUE_OPTIONS = [
@@ -1049,7 +1082,7 @@ export function main(argv = process.argv.slice(2), io = {}) {
     if (
       arg.startsWith('--') &&
       !VALUE_OPTIONS.includes(arg) &&
-      !['--json', '--claim'].includes(arg)
+      !['--json', '--claim', '--once'].includes(arg)
     ) {
       throw new InboxError('unknown option');
     }
@@ -1152,11 +1185,12 @@ export function main(argv = process.argv.slice(2), io = {}) {
           images: optionValues(args, '--image'),
           sourceComment: optionValue(args, '--source-comment'),
           ref: optionValue(args, '--ref'),
+          once: args.includes('--once'),
         },
         now,
         io.random,
       );
-      out(`${request.id}\n`);
+      out(request.existed ? `EXISTS ${request.id}\n` : `${request.id}\n`);
       return;
     }
     case 'withdraw': {

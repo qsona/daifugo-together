@@ -92,6 +92,9 @@ function run(command, args) {
 const QUIET_TARGETS = new Set([
   resolve(packageRoot, 'dist/factory-judge-cli.js'),
   resolve(packageRoot, 'dist/factory-confirm-cli.js'),
+  resolve(packageRoot, 'dist/factory-packets-cli.js'),
+  resolve(packageRoot, 'dist/factory-merge-cli.js'),
+  resolve(packageRoot, 'dist/factory-advance-cli.js'),
 ]);
 
 if (QUIET_TARGETS.has(target)) {

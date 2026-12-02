@@ -9,6 +9,7 @@ import type {
   PendingCxJudgement,
   PendingLocalScreening,
   PendingSideJudgement,
+  PipelineJob,
   ReconciliationDetail,
 } from '@daifugo/server';
 
@@ -142,6 +143,40 @@ export class FactoryAdminClient {
     return (items[0] as ReconciliationDetail | undefined) ?? null;
   }
 
+  /**
+   * 進行中のジョブの行 (GET /admin/pipeline/jobs)。提案の本文は含まない。
+   * この入口がない古い版のサーバーでは `server-without-job-list`。
+   */
+  async jobs(
+    phases: readonly ('implementing' | 'pr_open' | 'merged')[],
+  ): Promise<ListedJob[]> {
+    let response: { status: number; body: unknown };
+    try {
+      response = await this.#request(
+        '/admin/pipeline/jobs',
+        { query: { phase: phases.join(',') } },
+        (code) => code === 200 || code === 404,
+      );
+    } catch (error) {
+      // この入口がない古い版のサーバーは、`/admin/` の知らない道を画面の HTML
+      // (200) で返す。JSON でない応答は、古い版のサーバーとして扱う。
+      if (
+        error instanceof FactoryError &&
+        error.kind === 'admin-api-non-json'
+      ) {
+        throw new FactoryError('server-without-job-list');
+      }
+      throw error;
+    }
+    const { status, body } = response;
+    if (status === 404) throw new FactoryError('server-without-job-list');
+    const items = object(body)?.items;
+    if (!Array.isArray(items) || !items.every(listedJob)) {
+      throw new FactoryError('admin-api-shape');
+    }
+    return items.filter((job) => phases.includes(job.phase as never));
+  }
+
   /** 確定の操作を 1 回送る。404 と 409 は、本文の status を返す。 */
   async confirm(request: AdminMutationRequest): Promise<string> {
     const { body } = await this.#request(
@@ -152,6 +187,48 @@ export class FactoryAdminClient {
     const status = object(body)?.status;
     return typeof status === 'string' ? status : 'unknown';
   }
+}
+
+/** 一覧の API が返すジョブの行 (内部向けのメモを除く)。 */
+export type ListedJob = Omit<PipelineJob, 'errorNote'>;
+
+const SHA = /^[0-9a-f]{40}$/u;
+
+function listedJob(value: unknown): value is ListedJob {
+  const job = object(value);
+  const sha = (field: unknown) =>
+    field === null || (typeof field === 'string' && SHA.test(field));
+  return (
+    job !== null &&
+    Number.isSafeInteger(job.id) &&
+    (job.id as number) > 0 &&
+    typeof job.proposalId === 'string' &&
+    typeof job.phase === 'string' &&
+    typeof job.ruleId === 'string' &&
+    (job.branch === null || typeof job.branch === 'string') &&
+    (job.prNumber === null ||
+      (Number.isSafeInteger(job.prNumber) && (job.prNumber as number) > 0)) &&
+    sha(job.headSha) &&
+    sha(job.mergeSha) &&
+    Number.isSafeInteger(job.attempt) &&
+    Number.isSafeInteger(job.implementationAttempt)
+  );
+}
+
+/** 管理 API の宛先とトークン (既存の implement:* と同じ API を、同じトークンで呼ぶため)。 */
+export function adminSettingsFromEnv(env: NodeJS.ProcessEnv): {
+  baseUrl: string;
+  token: string;
+} {
+  const token = env.ADMIN_PIPELINE_TOKEN?.trim();
+  if (!token) throw new FactoryError('config-token');
+  let baseUrl: URL;
+  try {
+    baseUrl = new URL(env.DAIFUGO_ADMIN_URL ?? 'http://127.0.0.1:3000');
+  } catch {
+    throw new FactoryError('config-admin-url');
+  }
+  return { baseUrl: baseUrl.toString().replace(/\/+$/u, ''), token };
 }
 
 export function adminClientFromEnv(
@@ -190,6 +267,11 @@ export interface InboxRequest {
 const REQUEST_ID = /^R-\d{8}-[0-9a-f]{6}$/u;
 
 /** このファイルから見た、リポジトリの scripts/review-inbox.mjs。 */
+export function repositoryRoot(): string {
+  // src/ と dist/ のどちらからでも、packages/pipeline/<dir>/ の 3 つ上が根。
+  return resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
+}
+
 export function defaultInboxScript(): string {
   // src/ と dist/ のどちらからでも、packages/pipeline/<dir>/ の 3 つ上が根。
   return resolve(
@@ -263,11 +345,19 @@ export class InboxClient {
   readonly #dir: string;
   readonly #script: string;
   readonly #node: string;
+  readonly #requestedBy: string;
 
-  constructor(options: { dir: string; script?: string; node?: string }) {
+  constructor(options: {
+    dir: string;
+    script?: string;
+    node?: string;
+    /** 依頼を出した側の名前 (既定は審査の工程)。 */
+    requestedBy?: string;
+  }) {
     this.#dir = options.dir;
     this.#script = options.script ?? defaultInboxScript();
     this.#node = options.node ?? process.execPath;
+    this.#requestedBy = options.requestedBy ?? 'factory-judge';
   }
 
   #run(command: string, args: string[]): Promise<string> {
@@ -326,26 +416,61 @@ export class InboxClient {
     ref: string;
     body: string;
   }): Promise<string> {
+    const output = await this.#add(input, false);
+    const id = output.trim();
+    if (!REQUEST_ID.test(id)) throw new FactoryError('inbox-add');
+    return id;
+  }
+
+  /**
+   * 同じ ref の依頼が一度もなければ足す (`add --once`)。取り下げたものも含め、
+   * あればそれの番号を `existed: true` で返す。依頼の中身は読まない。
+   */
+  async addOnce(input: {
+    kind: string;
+    options: readonly string[];
+    ref: string;
+    body: string;
+  }): Promise<{ id: string; existed: boolean }> {
+    const output = (await this.#add(input, true)).trim();
+    const existed = output.startsWith('EXISTS ');
+    const id = existed ? output.slice('EXISTS '.length) : output;
+    if (!REQUEST_ID.test(id)) throw new FactoryError('inbox-add');
+    return { id, existed };
+  }
+
+  async withdraw(id: string): Promise<void> {
+    if (!REQUEST_ID.test(id)) throw new FactoryError('usage-request-id');
+    await this.#run('withdraw', [id]);
+  }
+
+  async #add(
+    input: {
+      kind: string;
+      options: readonly string[];
+      ref: string;
+      body: string;
+    },
+    once: boolean,
+  ): Promise<string> {
     const work = await mkdtemp(join(tmpdir(), 'daifugo-factory-request-'));
     try {
       const file = join(work, 'body.md');
       await writeFile(file, input.body, { mode: 0o600 });
-      const output = await this.#run('add', [
+      return await this.#run('add', [
         '--kind',
         input.kind,
         '--requested-by',
-        'factory-judge',
+        this.#requestedBy,
         ...(input.options.length > 0
           ? ['--options', input.options.join(',')]
           : []),
         '--ref',
         input.ref,
+        ...(once ? ['--once'] : []),
         '--file',
         file,
       ]);
-      const id = output.trim();
-      if (!REQUEST_ID.test(id)) throw new FactoryError('inbox-add');
-      return id;
     } finally {
       await rm(work, { recursive: true, force: true });
     }

@@ -5,7 +5,7 @@ import { createHash, timingSafeEqual } from 'node:crypto';
  *
  * - full: ADMIN_PIPELINE_TOKEN。すべての入口が通る。
  * - judge: Claude の側の審査の実行用。判定すべき提案の一覧と、Claude の側の判定の記録だけ。
- * - read: 日次報告と監視用。信号と照合の集計だけ。提案の本文を返す入口は読めない。
+ * - read: 日次報告と監視用。信号と照合の集計と、実装のジョブの一覧だけ。提案の本文を返す入口は読めない。
  */
 export type AdminTokenScope = 'full' | 'judge' | 'read';
 export type ScopedAdminTokenScope = Exclude<AdminTokenScope, 'full'>;
@@ -20,6 +20,7 @@ export const ADMIN_ROUTES = [
   'pipeline.proposal.amendSpec',
   'pipeline.jobs.next',
   'pipeline.jobs.get',
+  'pipeline.jobs.list',
   'pipeline.jobs.update',
   'pipeline.jobs.fail',
   'pipeline.jobs.retry',
@@ -51,6 +52,8 @@ export const SCOPED_ROUTE_PERMISSIONS: Readonly<
   'pipeline.sideJudgements.pending': ['judge'],
   'pipeline.sideJudgement.record': ['judge'],
   'pipeline.reconciliations.stats': ['read'],
+  // ジョブの行だけ (提案の本文を含まない)。承認後の連鎖が、進める対象を探すため。
+  'pipeline.jobs.list': ['read'],
   'factory.signals': ['read'],
 };
 

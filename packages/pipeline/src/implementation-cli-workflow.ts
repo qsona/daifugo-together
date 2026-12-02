@@ -348,6 +348,11 @@ export async function deployMergedImplementation(options: {
   cwd: string;
   jobId: number;
   wait?: (delayMs: number) => Promise<void>;
+  /**
+   * 指定すると、取り直した origin/main がこのコミットでなければ、push せずに止める
+   * (呼んだ側が CI の成功を確かめたコミットだけを出すため)。省略すれば従来どおり。
+   */
+  expectedMainSha?: string;
 }): Promise<DeployMergedImplementationResult> {
   const item = await options.jobs.resume(options.jobId);
   if (!item) throw new Error('deploy job was not found');
@@ -388,6 +393,12 @@ export async function deployMergedImplementation(options: {
     return parsed.stdout.trim();
   };
   const mainSha = await resolveRef('refs/remotes/origin/main');
+  if (
+    options.expectedMainSha !== undefined &&
+    mainSha !== options.expectedMainSha
+  ) {
+    throw new Error('origin/main moved after its CI was checked');
+  }
   const previousReleaseSha = await resolveRef('refs/remotes/origin/release');
   const requireAncestor = async (
     ancestor: string,

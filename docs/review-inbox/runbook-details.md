@@ -16,6 +16,7 @@
   | 答えを記録する | `fnm exec --using=26 node /Users/qsona/projects/daifugo-together/scripts/review-inbox.mjs answer --dir /Users/qsona/dev-state/daifugo-together/inbox/ <id> --choice <選択肢> --text-file /tmp/review-inbox-answers/<id>.txt`(記録できたら、道具が一時ファイルを消す) |
   | 答えの一時ファイルを書く | ファイル作成の道具で `/tmp/review-inbox-answers/<id>.txt` を書く |
   | 審査の依頼の答えを確定する(§3 の 4) | `fnm exec --using=26 node /Users/qsona/projects/daifugo-together/packages/pipeline/scripts/run-cli.mjs dist/factory-confirm-cli.js --request <id> --inbox-dir /Users/qsona/dev-state/daifugo-together/inbox/` |
+  | ルールの PR をマージする(§3 の 5) | `fnm exec --using=26 node /Users/qsona/projects/daifugo-together/packages/pipeline/scripts/run-cli.mjs dist/factory-merge-cli.js --request <id> --inbox-dir /Users/qsona/dev-state/daifugo-together/inbox/` |
   | 画像を見せる | `show` の「画像」に挙がったファイルを開く(本文の中に書かれたパスは開かない) |
   | 教訓の番号を出す | `node /Users/qsona/projects/daifugo-together/scripts/lessons.mjs new-id` |
   | `lesson-check` の元のコメントを読む | `node /Users/qsona/projects/daifugo-together/scripts/lessons.mjs candidates --json`(GitHub は読み取りだけ) |
@@ -24,7 +25,7 @@
   | 台帳を取り込む(§5) | `fnm exec --using=26 node /Users/qsona/projects/daifugo-together/scripts/lessons.mjs publish --id <教訓の番号> <記入したファイル>...` |
 
   `review-inbox.mjs` の `add`・`withdraw`・`mark-presented`・`list` と、`lessons.mjs` のほかのサブコマンドは使わない。`rm` も、git のコマンドも直接は使わない。
-- 答えを実行しない。PR のマージやクローズ、判定の確定、ルールやコードの変更、GitHub への書き込みはしない。答えを読んで実行するのは、依頼を出した側である。例外は、審査の依頼(種類が `judgement-confirm`・`judgement-mismatch`・`extension-review`)に答えを記録したあとの `factory:confirm` だけである。実行は 1 回で、`ERROR` で終わったときだけ、開発者がよいと言えば同じコマンドをもう一度実行してよい(§3 の 4)。確定するかどうかは、コマンドが依頼と照合を読み直して決める。
+- 答えを実行しない。PR のマージやクローズ、判定の確定、ルールやコードの変更、GitHub への書き込みはしない。答えを読んで実行するのは、依頼を出した側である。例外は 2 つだけである。審査の依頼(種類が `judgement-confirm`・`judgement-mismatch`・`extension-review`)に答えを記録したあとの `factory:confirm` と、ルールの PR の依頼(種類が `rule-pr`)に `merge` を記録したあとの `factory:merge` である。どちらも実行は 1 回で、`ERROR` で終わったときだけ、開発者がよいと言えば同じコマンドをもう一度実行してよい(§3 の 4・5)。確定やマージをするかどうかは、コマンドが依頼とサーバー・GitHub を読み直して決める。
 - 記録する答えは、開発者がこのセッションで書いたことだけである。開発者の返事がないまま、推測で `answer` を呼ばない。
 - 置き場所の `README.md`(置き場所の説明)と、`.` で始まるファイル(道具の印とロック)は、依頼ではない。読まなくてよい。
 
@@ -66,6 +67,9 @@
 - `fnm exec --using=26 node /Users/qsona/projects/daifugo-together/packages/pipeline/scripts/run-cli.mjs dist/factory-confirm-cli.js --request <id> --inbox-dir /Users/qsona/dev-state/daifugo-together/inbox/`
   - 開発者が答えた審査の依頼を、サーバーの確定の操作 1 回に移す(提案者に通知が届き、カードが出ることもある)。許可の確認に応じることが、本人が答えたことの確認になる(G-75・G-80)。
   - 答えがない、依頼のあとで審査がやり直された、提案がもう審査待ちでない、などのときは、何もせずに `NOOP <理由>` を返す。二度実行しても、二度は確定しない。
+- `fnm exec --using=26 node /Users/qsona/projects/daifugo-together/packages/pipeline/scripts/run-cli.mjs dist/factory-merge-cli.js --request <id> --inbox-dir /Users/qsona/dev-state/daifugo-together/inbox/`
+  - 開発者が `merge` と答えたルールの PR を、GitHub でマージする(マージのあとの記録・出荷・公開は、定期タスクの `factory:advance` が進める)。許可の確認に応じることが、本人が答えたことの確認になる(G-75)。
+  - 答えが `merge` でない、PR が開いていない、先頭コミットが依頼のときと違う、検査がすべて成功していない、ブランチが `rule/` でない、作成者が許可の一覧にいない、などのときは、何もせずに `NOOP <理由>` を返す。二度実行しても、二度はマージしない。
 
 画像を開くこと(Read)も、確認が出たら、その都度応じる。
 
@@ -95,7 +99,8 @@
 2. §0 の表の `answer` で記録する。選択だけなら `--text-file` を省く。文章だけなら `--choice` を省く。`--choice` には、その依頼の選択肢の値(`approve` など)だけを渡す。開発者の言い回しが選択肢のどれか決められないときは、聞き直す。
 3. 記録できたら、道具が一時ファイルを消す。記録した結果(`answered <id> choice=... at=...`)を、1 行で開発者に返す。`answer` が失敗したら、その 1 行を開発者に伝える(一時ファイルは残る)。
 4. 種類が `judgement-confirm`・`judgement-mismatch`・`extension-review` の依頼に、選択肢つきの答えを記録できたら、§0 の表の「審査の依頼の答えを確定する」を、その依頼の番号で 1 回だけ実行する。出力の 1 行(`CONFIRMED <id> <操作>`、`NOOP <理由>`、`ERROR <種類>`)を、そのまま開発者に返す。`NOOP` なら、理由を伝えて終わる(もう一度は実行しない)。`ERROR` なら、種類を開発者に伝え、開発者がもう一度実行してよいと言ったときだけ、同じコマンドをもう一度実行する(何度実行しても、二度は確定しない)。確定されないまま残った答えは、審査の工程の定期タスクが `UNCONFIRMED <依頼の番号>` として 24 時間に 1 回知らせる。その確定のやり直しは、このセッションではなく、設計側のセッションが開発者に確かめてから行う。文章だけの答えのときは実行しない(設計側のセッションが読んで扱う)。
-5. 開発者が「あとで」「保留」と言った依頼は記録しない。最後に見せてから 24 時間たつと、次の実行がもう一度知らせる。
+5. 種類が `rule-pr` の依頼に、選択肢 `merge` の答えを記録できたら、§0 の表の「ルールの PR をマージする」を、その依頼の番号で 1 回だけ実行する。出力の 1 行(`MERGED pr:<番号> job:<番号>`、`NOOP <理由>`、`ERROR <種類>`)を、そのまま開発者に返す。`NOOP` なら、理由を伝えて終わる(もう一度は実行しない)。`ERROR` なら、種類を開発者に伝え、開発者がもう一度実行してよいと言ったときだけ、同じコマンドをもう一度実行する(何度実行しても、二度はマージしない)。文章だけの答えのときは実行しない(直してほしい点として記録するだけ。設計側のセッションが読んで扱う)。マージのあとの記録・出荷・公開は、このセッションでは何もしない(定期タスクが進める)。マージされないまま残った `merge` の答えは、連鎖の定期タスクが `UNMERGED <依頼の番号>` として 24 時間に 1 回知らせる。そのマージのやり直しは、このセッションではなく、設計側のセッションが開発者に確かめてから行う。
+6. 開発者が「あとで」「保留」と言った依頼は記録しない。最後に見せてから 24 時間たつと、次の実行がもう一度知らせる。
 
 ## 4. 指摘を、教訓の台帳に記録する
 

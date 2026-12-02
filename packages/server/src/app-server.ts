@@ -790,9 +790,11 @@ export function createAppServer(options: AppServerOptions): AppServer {
       pathname,
     );
     const jobGetMatch = /^\/admin\/pipeline\/jobs\/([1-9]\d*)$/u.exec(pathname);
+    const isJobList = pathname === '/admin/pipeline/jobs';
     if (
       !isListing &&
       !isNextJob &&
+      !isJobList &&
       !checkMatch &&
       !judgeMatch &&
       !approveSpecMatch &&
@@ -813,7 +815,8 @@ export function createAppServer(options: AppServerOptions): AppServer {
           jobUpdateMatch ||
           jobFailMatch ||
           jobRetryMatch ||
-          jobGetMatch
+          jobGetMatch ||
+          isJobList
         ? options.adminPipeline
         : (options.adminScreening ?? options.adminPipeline);
     if (!configuration) {
@@ -838,7 +841,9 @@ export function createAppServer(options: AppServerOptions): AppServer {
                     ? 'pipeline.jobs.fail'
                     : jobRetryMatch
                       ? 'pipeline.jobs.retry'
-                      : 'pipeline.jobs.get';
+                      : isJobList
+                        ? 'pipeline.jobs.list'
+                        : 'pipeline.jobs.get';
     if (
       !authorizeAdmin(request, response, screeningRoute, configuration.token)
     ) {
@@ -906,6 +911,38 @@ export function createAppServer(options: AppServerOptions): AppServer {
             : [`job ${String(job.id)} (${job.ruleId}) is already ${job.phase}`],
         );
       writeJson(response, 200, { item, warnings });
+      return true;
+    }
+    if (isJobList) {
+      // 進行中のジョブ (implementing / pr_open / merged) の行だけを返す。提案の本文、
+      // SPEC、内部向けのメモは含めない (読み取りの権限のトークンでも読めるようにするため)。
+      if (request.method !== 'GET') {
+        response.setHeader('allow', 'GET');
+        writeJson(response, 405, { error: 'method_not_allowed' });
+        return true;
+      }
+      const phaseParam = requestUrl.searchParams.get('phase');
+      const phases =
+        phaseParam === null ? null : new Set(phaseParam.split(','));
+      if (
+        phases &&
+        [...phases].some(
+          (phase) => !['implementing', 'pr_open', 'merged'].includes(phase),
+        )
+      ) {
+        writeJson(response, 400, { error: 'invalid_phase' });
+        return true;
+      }
+      const items = options
+        .adminPipeline!.jobs.active()
+        .filter((job) => !phases || phases.has(job.phase))
+        // 内部向けのメモ (errorNote) は返さない。
+        .map((job) => {
+          const listed: Partial<typeof job> = { ...job };
+          delete listed.errorNote;
+          return listed;
+        });
+      writeJson(response, 200, { items });
       return true;
     }
     if (jobGetMatch) {
