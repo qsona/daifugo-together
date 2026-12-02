@@ -82,7 +82,7 @@ export const rule: RuleModule = {
     ruleId: 'r0028-poisoned-bun',
     name: '毒まんじゅう',
     description:
-      '大貧民がスペード3を含む手を出した直後、ジョーカー返しでない場合に自動発動し、その時点の大富豪の手札から最も強いカード1枚を捨て札へ移して「毒まんじゅう」のカットインを表示する。',
+      '前ゲームの大貧民がスペードの3を含む手を出すと、大富豪の手札でいちばん強いカード1枚が自動で捨てられる。ジョーカーにスペ3返しをした場合は発動しない。',
     kind: 'original',
     proposalId: '01KZ4C5SSAPC6KTJ4NE9QWF26X',
     contractVersion: 1,

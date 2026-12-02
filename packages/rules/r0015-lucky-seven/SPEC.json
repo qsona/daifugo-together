@@ -1,7 +1,7 @@
 {
   "specVersion": 1,
   "name": "ラッキー7",
-  "summary": "自然なランク7を3枚以上同時に出したプレイヤーは、残り手札があれば1枚を必ず選び、捨て札へ移す。",
+  "summary": "7を3枚以上まとめて出したプレイヤーは、残りの手札があれば1枚を必ず選んで捨てる。ジョーカーを7の代わりに使った分は3枚に数えない。",
   "hooks": ["afterPlay"],
   "effects": ["requestChoice", "moveCards"],
   "engineFeatures": [],

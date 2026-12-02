@@ -19,7 +19,7 @@ export const rule: RuleModule = {
     ruleId: 'r0015-lucky-seven',
     name: 'ラッキー7',
     description:
-      '自然なランク7を3枚以上同時に出したプレイヤーは、残り手札があれば1枚を必ず選び、捨て札へ移す。',
+      '7を3枚以上まとめて出したプレイヤーは、残りの手札があれば1枚を必ず選んで捨てる。ジョーカーを7の代わりに使った分は3枚に数えない。',
     kind: 'local',
     proposalId: '01KZ0F33DXRJFH9QB47SSJEB3D',
     contractVersion: 2,

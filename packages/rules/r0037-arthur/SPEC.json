@@ -1,7 +1,7 @@
 {
   "specVersion": 1,
   "name": "アーサー",
-  "summary": "自然なKをちょうど3枚含む合法な手を出すと、そのゲームの終了まで、ジョーカーは組や階段で他のカードを代用できなくなり、単体および比較時の強さが10とJの間になる。",
+  "summary": "Kをちょうど3枚含む手を出すと、そのゲームが終わるまで、ジョーカーは組や階段でほかのカードの代わりに使えなくなり、強さが10とJの間になる。ジョーカーをKの代わりに使った分は数えない。",
   "hooks": ["modifyLegality", "modifyStrength", "afterPlay"],
   "effects": ["setMemory"],
   "engineFeatures": ["jokers"],

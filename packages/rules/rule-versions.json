@@ -6,9 +6,19 @@
   "r0007-spade-3-gaeshi": 2,
   "r0008-shibari-double-shibari": 4,
   "r0009-miyako-ochi": 4,
-  "r0011-seven-pass": 2,
-  "r0015-lucky-seven": 2,
-  "r0017-q-bomber": 3,
+  "r0010-ten-discard": 2,
+  "r0011-seven-pass": 3,
+  "r0015-lucky-seven": 3,
+  "r0017-q-bomber": 4,
+  "r0018-black-market": 2,
+  "r0020-nine-reverse": 2,
+  "r0023-k-skip": 2,
+  "r0026-rank-card-exchange": 2,
   "r0027-bomberman": 3,
-  "r0029-real-bomber": 2
+  "r0028-poisoned-bun": 2,
+  "r0029-real-bomber": 3,
+  "r0031-binary-quiz": 2,
+  "r0033-guillotine-clock": 2,
+  "r0037-arthur": 2,
+  "r0039-enhanced-j-back": 2
 }

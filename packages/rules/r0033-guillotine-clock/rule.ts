@@ -38,7 +38,7 @@ export const rule: RuleModule = {
     ruleId: 'r0033-guillotine-clock',
     name: 'ギロチン時計',
     description:
-      '初回ゲームでは発動しない。2ゲーム目以降の開始時、前ゲームの大貧民が4〜12からNを選ぶ。そのゲームで全員通算N回目の通常パスをしたプレイヤーを直ちに最低順位へ強制する。skipTurnsによる自動スキップは数えない。',
+      '初回ゲームでは発動しない。2ゲーム目以降の開始時、前ゲームの大貧民が4〜12からNを選ぶ。そのゲームで全員合わせてN回目のパスをしたプレイヤーは、その場で最下位になる。ほかのルールで手番を飛ばされた分はパスに数えない。',
     kind: 'local',
     proposalId: '01M079JQC6AC0JMCXNY9Y1BYZ0',
     contractVersion: 2,

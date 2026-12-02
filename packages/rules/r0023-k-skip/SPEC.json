@@ -1,7 +1,7 @@
 {
   "specVersion": 1,
   "name": "K-Skip",
-  "summary": "自然なランクKを含む手を出すと、その手に含まれるKの枚数と同じ人数分、現在の進行方向にいる後続プレイヤーの手番を飛ばす。",
+  "summary": "Kを含む手を出すと、出したKと同じ人数だけ、次の人から順に手番を飛ばす。ジョーカーをKの代わりに使った分は数えない。",
   "hooks": ["afterPlay"],
   "effects": ["skipTurns"],
   "engineFeatures": [],

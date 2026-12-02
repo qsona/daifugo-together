@@ -7,7 +7,7 @@ export const rule: RuleModule = {
     ruleId: 'r0010-ten-discard',
     name: '10捨て',
     description:
-      '自然なランク10を含む手を出したプレイヤーは、その手に含まれる10の枚数と残り手札枚数の小さい方と同じ枚数のカードを、残り手札から必ず選んで捨て札へ移す。',
+      '10を含む手を出したプレイヤーは、出した10と同じ枚数のカードを残りの手札から必ず選んで捨てる。残りの手札が足りなければ全部捨てる。ジョーカーを10の代わりに使った分は数えない。',
     kind: 'local',
     prefecture: '東京都',
     proposalId: '01KYSWRBH3YEVTAFC5NTR0TJ41',

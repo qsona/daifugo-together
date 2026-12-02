@@ -36,64 +36,64 @@
     "hash": "8c84af240195eabcb9a25909af8eae681daea02ae8eab5700825afe7a7a0154f"
   },
   "r0010-ten-discard": {
-    "version": 1,
-    "hash": "b023e599269fa6b1756a3fe58f5978e65b7b431bf18da472976e171b915984dc"
+    "version": 2,
+    "hash": "41dc2e8a381a9d0690c576b567a1f19be800b71226d036feb4e3f7785a726b23"
   },
   "r0011-seven-pass": {
-    "version": 2,
-    "hash": "c282fb48dbf915a7de2ed07e0361456cc42b3d85c980a5f43284b7f0686e3e23"
+    "version": 3,
+    "hash": "3d09d0ffbe95ffa19c7766938a323ee43ae72372cba884f124b26b4f842f1e73"
   },
   "r0015-lucky-seven": {
-    "version": 2,
-    "hash": "c4687dcdcc6765f38ae7a22109f4c8b783dd5ef05f36759948c019caf2c30d99"
+    "version": 3,
+    "hash": "a229c069aa9f8361f7f1237bf5bf5a3b9866d4dbd1b086218145dd12aa48e601"
   },
   "r0016-daifugo-murder-case": {
     "version": 1,
     "hash": "157987d49bab8e2d2cd2837be4332d658ac7cbbf0be46bdf2ac6736eaaf337dc"
   },
   "r0017-q-bomber": {
-    "version": 3,
-    "hash": "6cf3f4ba84e510cf6d7784e74a4239d06410470a86ad107991852b669bd70bae"
+    "version": 4,
+    "hash": "ff6cb6eed52664432cf22d14a12386a7bc546fcdeb440136892b8d6cbacfa9b4"
   },
   "r0018-black-market": {
-    "version": 1,
-    "hash": "d8d891eb61eb7cc5649988eeaa0152764f1c04044cdbcfbd30bf16242f4ce963"
+    "version": 2,
+    "hash": "c1ab4f20d4f6a493ddd591f565db3e35eacb02aa289a7f1a7a7514142d92bd32"
   },
   "r0019-6-modoshi": {
     "version": 1,
     "hash": "48d02d740cbc69beefaecc89f7c12508de311970f4d06c860c2ee8ed416a7eb2"
   },
   "r0020-nine-reverse": {
-    "version": 1,
-    "hash": "f26e1e348d37c5db0f634c605844415d3fd4556022e43c1ef6a0074023d92a79"
+    "version": 2,
+    "hash": "cbde40d5395effaf59a29d9b96949b311b107921a6135fd0d285ff3c85632459"
   },
   "r0023-k-skip": {
-    "version": 1,
-    "hash": "3f6f994c77636971ebbf8f13b26d644b577e8f7ac2a2f7dada8d86343dbad5e9"
+    "version": 2,
+    "hash": "99a1bb4540be8f3c5d295740afe8d8536c8e796984a29803d005b5fd38782c04"
   },
   "r0026-rank-card-exchange": {
-    "version": 1,
-    "hash": "cc1894d2c7d4ef54b2ed56e5a100538bf864e6ad6a0e1d90ef974e350147e5f8"
+    "version": 2,
+    "hash": "9a77b64df93cfccf3461c7a7fec427d3b91a86a21f280f4778a1af752459e245"
   },
   "r0027-bomberman": {
     "version": 3,
     "hash": "9c7552a7225b89bc53b1d4c36ac2de9a6e107927baf9f76a1c05605385679434"
   },
   "r0028-poisoned-bun": {
-    "version": 1,
-    "hash": "c221bd55db19a3c267c1058c6f756dfa428c3ed5e85efd1cf760f9eab07d490c"
+    "version": 2,
+    "hash": "74096340d2e19f3f27c81ee3232a6dd3d42d8c2c28d37022dac0a9873bc1fa84"
   },
   "r0029-real-bomber": {
-    "version": 2,
-    "hash": "e52457b7c6ad273b7de902a2dacadbd8eb118c25e258738d57355dc7eb7de1c5"
+    "version": 3,
+    "hash": "788cca81620e2eba4a3682c14a8fa80b8a641b1f8aa41ba3bf9b4572c1ea3830"
   },
   "r0031-binary-quiz": {
-    "version": 1,
-    "hash": "791d7a60765135cb0b200b70ebbb02e3a6909bf32ceabe7b0a4a9602ef0d28be"
+    "version": 2,
+    "hash": "bf3e67fcf347514fb9ef9c17f8fe03b0bb7dd80b39c316441f65926b5baa73b0"
   },
   "r0033-guillotine-clock": {
-    "version": 1,
-    "hash": "5c6aab3ccf26c23464ec4fa86264457817997554c87d72895ca42f05c53ce7c5"
+    "version": 2,
+    "hash": "1b79c911857d6ab8c5ebb5808d8e300bb90499a5aa55099f766cde127c6c420a"
   },
   "r0034-daifugo-no-yoyu": {
     "version": 1,
@@ -104,15 +104,15 @@
     "hash": "fafe26c7e5bedda7726639fbc57c80eec258d37a93998a4d73b3799a41035b67"
   },
   "r0037-arthur": {
-    "version": 1,
-    "hash": "f1ed8da06507cca0ea89b8883dcf31bb8203a384ae9c7724cffd621cfd5699ba"
+    "version": 2,
+    "hash": "07c7bdf54ff129946a58ccb4c2aa42751cea9e7f1bac607c3a7cc5a75b6115ac"
   },
   "r0038-q-toki": {
     "version": 1,
     "hash": "c6968b093cd56ee835b2a321d0883f001df9cfb163a5759946ef1d1f9ecc79ba"
   },
   "r0039-enhanced-j-back": {
-    "version": 1,
-    "hash": "e12ed93f8d1a208ea714b22c77b9ab2ff9b1bc8a44a54e94bba8f1435fc9b545"
+    "version": 2,
+    "hash": "5b7f96b991621f8d531f99e744d090059b87b9b59533a22e41d574b18a4c625e"
   }
 }

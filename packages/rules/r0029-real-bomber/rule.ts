@@ -41,7 +41,7 @@ export const rule: RuleModule = {
     ruleId: 'r0029-real-bomber',
     name: 'リアルボンバー',
     description:
-      '1セットで最初に自然な4を1枚で出したときだけ約17秒のボム投げミニゲームが始まり、勝者は手札を最大2枚捨てる。',
+      '1セットで最初に4を1枚だけで出したとき、約17秒のボム投げミニゲームが始まり、勝者は手札を最大2枚捨てる。',
     kind: 'original',
     proposalId: '01KZ4JJ2KM3F2BTS237DPGM478',
     contractVersion: 2,

@@ -72,7 +72,7 @@ export const rule: RuleModule = {
     ruleId: 'r0011-seven-pass',
     name: '7渡し',
     description:
-      '自然なランク7を含む手を出したプレイヤーは、その手に含まれる7の枚数と残り手札枚数の小さい方と同じ枚数のカードを残り手札から必ず選び、現在の進行方向で次のプレイヤーへ渡す。',
+      '7を含む手を出したプレイヤーは、出した7と同じ枚数のカードを残りの手札から必ず選び、進行方向で次のプレイヤーに渡す。足りなければ全部渡す。ジョーカーを7の代わりに使った分は数えない。',
     kind: 'local',
     proposalId: '01KYW5CDR00MKHZQ9WRE0KSJDN',
     contractVersion: 2,

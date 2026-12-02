@@ -76,7 +76,7 @@ describe('9-リバース', () => {
       ruleId: 'r0020-nine-reverse',
       name: '9-リバース',
       description:
-        '自然なランク9を含む手を出すと、現在の進行方向を1回反転する。同じ手に9が複数含まれていても、反転回数は増えない。',
+        '9を含む手を出すと、進行方向が逆になる。9を何枚含んでいても、逆になるのは1回だけ。ジョーカーを9の代わりに使った分は数えない。',
       kind: 'local',
       prefecture: '東京都',
       proposalId: '01KZ1FMS68BBPNVWX9G4CZG5JH',
