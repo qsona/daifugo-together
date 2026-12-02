@@ -714,7 +714,10 @@ function reducePlay(
     events.push(finished.event);
   }
 
-  if (config.ruleChain.some((entry) => entry.contractVersion === 2)) {
+  const choicePreviewed = config.ruleChain.some(
+    (entry) => entry.contractVersion === 2,
+  );
+  if (choicePreviewed) {
     const preview = executeEffectHook(
       config,
       nextState,
@@ -775,6 +778,7 @@ function reducePlay(
     'afterPlay',
     interpretedPlay,
     evaluated.strength,
+    { choicePreviewed },
   );
   nextState = effects.state;
   events.push(...effects.events);
@@ -924,6 +928,9 @@ function reduceGameStartRuleInput(
     currentEffects.state,
     continuedRuntime,
     'onGameStart',
+    undefined,
+    undefined,
+    { choicePreviewed: true },
   );
   return completeGameStart(
     config,
@@ -1218,6 +1225,7 @@ function reduceSingleRuleInput(
       'afterPlay',
       pending.play,
       pending.strength,
+      { choicePreviewed: true },
     );
     return completeAfterPlay(
       config,

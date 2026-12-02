@@ -1,6 +1,6 @@
 # 不具合修正: 効果の却下が、記録されずにルールを止める
 
-- 日付: 2026-12-01 / 状態: 実装中
+- 日付: 2026-12-01 / 状態: 完了(完了レビュー PASS / APPROVED。Q-ボンバーの修正は PR #52 で 2026-12-02 に main へ。エンジンと検査の修正は、そのあと main に入れた。本番には未出荷)
 - 関連: [epics/E12-tech-stack.md](../epics/E12-tech-stack.md)、[runbooks/E07-rule-rollback.md](../runbooks/E07-rule-rollback.md)、[2026-08-17-rule-balance-adjustment.md](2026-08-17-rule-balance-adjustment.md)(既存ルールを直す保守 PR の前例)、[2026-12-01-factory-rule-classification.md](2026-12-01-factory-rule-classification.md)(この不具合を見つけた作業)
 - 依頼先: Claude Opus 5.5 の実装エージェント / レビュー: 完了レビューのみ
 
@@ -83,18 +83,109 @@
 
 ## 8. 実装記録(実装担当が記入)
 
-- 着手時点のコミット:
+- 着手時点のコミット: `eddb237`(当時の `main`。区分判定の作業による `simulate.ts` の観測用の指定は、この時点で `main` に入っている)。作業中に `main` が `9dca49f` まで進んだ(サーバーと文書の変更と `packages/sim/src/classify.test.ts` の 1 行だけで、`packages/core`・`packages/rules` は変わっていない)ので、2 つのブランチは `9dca49f` の上に積み直した
+- ブランチ
+  - 保守 PR: `maintenance/rules/2026-12-01-silent-rule-disable-fix`(`9dca49f` の上に r0017 の修正 1 commit)
+  - エンジンとシミュレーション: 保守 PR のブランチの上に、この記録とエンジン・シミュレーションの修正を積む
+
+### 変更の要点
+
+**Q-ボンバー(r0017、v2 → v3)。** 手札が残っているプレイヤーが 1 人だけなら、選択の要求を出さずに空の効果を返す(`choices.length < 2`)。SPEC の `testPoints` と `notes` に、1 人だけ残ったときの扱いを書き足した。フック、効果の宣言、`source`、利用者に見える `name`・`description`・`messages` は変えていない。
+
+**エンジン。** `executeEffectHook` の 1 か所で、入力なしの下見(`previewChoice: true` かつ `input` なし)が選択の要求を見つけなかったときは、効果を適用せず、却下でルールを無効にもせずに返すようにした。入力なしの下見を呼ぶ 4 か所(`afterPlay` の最初と残り、`onGameStart` の最初と残り)は、どれも結果の `choiceRequests` だけを読み、要求がなければ結果を捨てて本実行を走らせる。このため 1 か所の変更で 4 か所とも同じ扱いになる。4 か所の本実行には `choicePreviewed` を渡し、下見が受け付けなかった選択の要求を、下見と同じ理由(`insufficient-choice-options` など)で却下として記録する。
+
+修正後、下見の中の却下は本実行で記録される。記録先は、v2 のルールがないチェーンと同じく、遷移の `effectRejected` イベント(`resolution: 'rejected'`)である。サーバーはこれをインシデント(`invalid_effect`)として記録して自動無効化の件数に数え、シミュレーションは `invalid-effect` の違反に数える。ルールの無効化は、本実行の末尾で行われる(v2 のルールがないチェーンと同じ時点)。
+
+**シミュレーション。** `invalid-effect` は、サーバーの `reportRuleIncidents` と同じ条件(`resolution === 'rejected'` かつ `detail` あり)だけを数える。`condition-unmet` は数えない。
 
 ### 置いた仮定
 
 | 仮定 | 理由 | 覆ったときの影響 |
 |---|---|---|
+| 保守 PR の `meta.json` には、`engineFeatures: []` を明示する差分だけを入れる(`rule.ts` の meta にも同じものを入れる) | 差分ガードは、宣言したルールの 4 ファイルすべてが変更(M)されていることを求める。一方 `name`・`description`・`messages` は利用者に見える文言で、§2 で変えられない。`[]` は未宣言と同じ意味である(`engineFeaturesOf`、サーバーのチェーン構築、シミュレーションのチェーン構築は、どれも空配列を省略と同じに扱う)。`loader.ts` は meta の一致を `isDeepStrictEqual` で見るので、`rule.ts` 側にも入れた | 別の形を望むなら、保守 PR の meta の差分を差し替える(版とハッシュの取り直しが要る)。差分ガードが「変更のない meta.json」を許すように変われば、この差分は不要になる |
+| 「手札が残っているのが 1 人だけ」は、Q-ボンバーが作る要求が 1 件以下になる局面として判定する | ルールは手札が空のプレイヤーを要求から外している。1 件だけ残るのは手札を持つのが 1 人だけのときで、そのゲームはその手で終わる。PRD §5 の「選択の要求が 1 件だけになる局面では、要求を出さない」と一致する | なし(PRD の指定どおり) |
+| 下見で選択肢が足りなかった要求は、本実行でも `insufficient-choice-options` として記録する(`choicePreviewed`) | 何もしないと、本実行の理由の判定で `unexpected-choice-request` が先に当たり、インシデントの理由が誤解を招く。下見のあとの本実行だけに限ったので、下見を持たないフック(`afterPass` など)の理由の名前は変わらない | 理由の文字列だけの問題で、却下の記録・無効化・状態は変わらない |
+| シミュレーションの port は、1 回の実行で 1 つのままにする(本番のようにセットごとには作り直さない) | 修正後、シミュレーションでルールが無効になるのは、却下(`invalid-effect` の違反)か例外(`executionIssues`)が記録されたときだけになる。どちらも違反として検査を落とすので、port の共有で失敗が隠れることはない。共有の影響は、最初の違反のあとの件数が少なく出ることだけである。作り直すには `SimulateOptions`、`simulateModules`、`runAiRuleSimulations` と無効化の集計を変える必要があり、合否が変わらない割に変更が大きい | 件数を本番に合わせたい場合は、別の変更で port の工場を渡す形にする。違反 0 の実行では出力は変わらない |
+| 本番でこの不具合が起きた回数は数えない | 下見のイベントは捨てられていたので記録が残っていない(PRD §7 の見込みどおり)。本番に触れない制約もある | なし |
 
 ### 詳細仕様の変更
 
 | 変更 | 理由 |
 |---|---|
+| 下見の扱いを、4 か所の呼び出し側ではなく `executeEffectHook` の 1 か所で変えた | 4 か所とも、要求がなければ結果を捨てて本実行を走らせる同じ形だった。1 か所なら 4 か所の扱いがずれない。入力つきの下見(要求がなければその結果が本実行になる)は対象外のまま |
+| 本実行に `choicePreviewed` を足した(PRD にない追加) | 仮定の 3 行目のとおり、却下の理由の名前を下見と同じにするため。契約(`contract.ts`)の型と語彙は変えていない。`EffectHookResult` の形も変えていない |
+| シミュレーションの port をセットごとに作り直す変更は入れなかった | 仮定の 4 行目のとおり |
+
+### 未決事項への回答
+
+- **下見の結果に依存する処理がほかにないか。** `previewChoice` と `disableRule` の利用を `packages` 全体で調べた。`previewChoice` を渡すのは `reducer.ts`(6 か所)と `start-game.ts`(1 か所)だけで、入力なしの 4 か所は `choiceRequests` だけを読む。`disableRule` を呼ぶのは `effects.ts` の末尾だけである(port の実装は in-process、信頼済みのシミュレーション、サーバーの `rulePortForSet` の包み)。ai と server は下見を直接呼ばない。直接呼んでいたテストは `trusted-simulation.test.ts` の 1 件で、下見と本実行を分けて検査する形に直した。
+- **フックの呼び出し回数と、乱数・メモリ。** 修正の前も後も、v2 のルールがあるチェーンでは、フックは下見と本実行で 2 回呼ばれる(下見が効果を適用していた点だけが違う)。下見は `hookCalls` を進めず(`prepareRuleInvocation` の非 authoritative)、状態・乱数・セットのメモリを返さない。修正の前も、要求がないときの下見の状態は捨てられていた。例外は、前と同じく下見の中で報告され、そこで無効になる。
+- **状態が変わりうる経路(完了レビューの指摘で書き直した)。** 修正の前は、下見で却下された効果を出したルールが下見の中で無効になり、本実行ではそのルールが丸ごと飛ばされた。修正後は、本実行でも走る。どの経路でも、修正後の結果は v2 のルールがないチェーンと同じになる。修正の前と後で結果が変わりうる経路は、次の 3 つである。
+  - **経路 A: 同じフックのほかの効果。** 却下された効果を出したルールが、同じフックで正しい効果も出していた場合。修正前は、その正しい効果も適用されなかった。修正後は適用される。
+  - **経路 B: 適用の段階で却下される効果の競合。** 適用の段階で却下される効果(`moveCards` の `no-matching-cards`・`same-zone`、`forceRank`・`skipTurns` の `unknown-player`、`setMemory` の容量超過、`clearSuitBinding` の `empty-field`、`announce` の `private-card-reference` など)は、適用の前の検査では見つからず、競合の解決に参加する。上位のルール X が、適用の段階で却下される `moveCards` を出し、同じカードを動かす下位のルール Y に競合で勝つ場合を考える。修正前は X が下見で無効になったので、本実行では Y の移動が適用された。修正後は X が競合で勝ってから却下され、Y の移動は適用されない。
+  - **経路 C: `onGameStart` の本実行の強さ。** `onGameStart` の本実行は `strength` を受け取らず、冒頭で `modifyStrength` を呼んで強さを決める。修正前は、下見で却下されたルールの `modifyStrength` がここで飛ばされていた。修正後は入る。合成したルールで動かして確かめた(却下を出すルールが `modifyStrength` で強さを逆転し、別のルールが `onGameStart` で最強のランクを記録する)。修正前のエンジンでは、v2 のルールがないチェーンで `'3'`、v2 のルールがあるチェーンで `'2'` が記録され、食い違った。修正後は、どちらのチェーンでも `'3'` が記録された。
+  - 不正な効果(`invalid-payload` など、適用の前の検査で見つかるもの)だけを出し、`modifyStrength` も持たないルールでは、状態は変わらない(不正な効果は競合の解決に入らず、無効化は後続のフックより前に済む)。Q-ボンバーの旧版がこれに当たる。下の比較で、既存のルールが経路 A・B・C のどれも通らないことを確かめた(状態とイベントが全遷移で一致)。
 
 ### 検証
 
+すべて Node.js 26.5.0。
+
+**ブランチ 1(保守 PR)単独。**
+
+- 差分ガード: `RULE_PR_BODY` に保守 PR の本文(`daifugo-rule-maintenance` ブロックを含む)、`RULE_PR_AUTHOR` と `RULE_PR_ALLOWED_AUTHORS` に手元の仮の値 `local-check` を入れて、`node scripts/diff-guard.mjs --base main --head maintenance/rules/2026-12-01-silent-rule-disable-fix --branch maintenance/rules/2026-12-01-silent-rule-disable-fix` を実行し、`差分ガード通過: mode=maintenance, directory=r0017-q-bomber, scaffold=-`、終了コード 0。対象は r0017 の 4 ファイルと `rule-versions.json`・`rule-bundles.json` の 6 件。作成者の照合は、本番の PR では GitHub の作成者で行われる
+- `pnpm rules:bump-changed` が r0017 だけを v2 → v3 にした。`pnpm rules:check-versions` は終了コード 0
+- `node scripts/check-rule-tests.mjs --rule r0017-q-bomber`: 終了コード 0(rule.ts の行 96.15%、分岐 77.27%)
+- r0017 のテスト: 7 件成功。追加した 2 件(1 人だけの局面で要求を出さない / 3 人目が Q で上がってもルールが無効にならず、同じ port の次のゲームで `pendingChoice` が立つ)は、修正前の `rule.ts` で 2 件とも落ちることを確かめた(後者は `disabledRuleIds` が `['r0017-q-bomber']` になる)
+- `vitest run packages/rules packages/sim scripts`: 50 files・417 tests 成功
+- 最終の commit(`9dca49f` の上に積み直し、テストの型の修正を含めたもの)で `pnpm verify` が成功(format / lint / design lint / typecheck / 193 test files・1535 tests / build)。`check-rule-tests`・`rules:check-versions` も終了コード 0、差分ガードも上と同じ結果で通過
+- 単体のシミュレーション(release の検査と同じ指定): `--mode invariants --rule r0017-q-bomber --configuration new-only --games 200 --seeds 5` で 5 seed とも 200 セット完了、違反 0、`disabledRuleIds` はすべて空。`--mode ai-smoke` の 20 セット × 1 seed も完了、違反 0、`fallbackRate` 0
+
+**ブランチ 2(エンジンとシミュレーション)。**
+
+- `pnpm verify`: 成功(format / lint / design lint / typecheck / 194 test files・1542 tests / build)
+- 追加したテスト `packages/core/src/engine/preview-rejection.test.ts`(6 件): v2 のルールがないチェーン、無操作の v2 のルールを足したチェーン、却下を出すルール自身が v2 のチェーンで、`afterPlay` と `onGameStart` の却下のイベントと `disabledRuleIds` が一致すること。選択の応答のあとの残りのルールの下見(`afterPlay`・`onGameStart`)でも同じ却下が記録されること。追加の要求がない「同時」の要求が `invalid-payload` として記録されること。選択肢不足が `insufficient-choice-options` として記録されること。6 件とも修正前のエンジンで落ちることを確かめた
+- 完了レビューの指摘で、同じファイルに「適用の段階で却下される効果」の 3 件を足した。3 件とも修正前のエンジンで落ち、修正後は通ることを確かめた
+  - `no-matching-cards: v2 のルールがあるチェーンでも、ないチェーンと同じ結果になる`: 状態、却下のイベント、無効になるルールが一致する
+  - `競合で勝ってから却下される移動は、負けた下位のルールの移動も適用しない(v2 のルールがないチェーンと同じ)`: 経路 B。X の `same-zone` の却下と、X に負けた Y の却下が記録され、カードは動かない
+  - `onGameStart の本実行の強さの計算に、下見で却下されたルールの modifyStrength も入る`: 経路 C
+- 受け入れ条件 1 のインシデントの記録を、サーバーのテストで直接固定した。`packages/server/src/rules/rules.test.ts` の `contract v2のルールでも、選択の下見で隠さずにinvalid Effectを記録して除去する` は、既存の v1 版のテストの contract v2 版である。修正前のエンジンでは落ち、修正後は通ることを確かめた(サーバーの実装は変えていない)
+- `packages/core/src/sim/simulate.test.ts` に、`condition-unmet` が起きても違反 0、不正な効果は `invalid-effect` として数えることを足した
+- 既存テストの変更: `packages/sim/src/runner.test.ts` の「黙って無効になったルールを指標に残す」は、黙って無効になる挙動を固定していたので、却下が `invalid-effect` の違反として出て、かつ無効になったことが指標に残る形に直した。`trusted-simulation.test.ts` は上の未決事項のとおり
+- 全ルール共存の AI 互換スモーク(`--mode ai-smoke --configuration all --games 20 --seeds 1`): 20 セット完了、違反 0、`disabledRuleIds` 空、`fallbackRate` 0
+
+**受け入れ条件 4: シミュレーションの修正前後の比較。** 全ルール共存(29 ルール)と各ルール単独(29 通り)の計 30 構成を、release の検査と同じ 200 セット × 5 seed で回した(seed の文字列も CLI と同じ)。「修正前」は当時の `main`(`eddb237`、エンジンも r0017 も修正前)。
+
+| 1 セットのゲーム数 | 修正前の違反 | 修正前に途中で無効になったルール | 修正後の違反 | 修正後に途中で無効になったルール |
+|---|---|---|---|---|
+| 1(いまの release の検査) | 0 | r0017(全ルール共存の 5 seed すべて、r0017 単独の 5 seed すべて) | 0 | なし |
+| 3(本番の既定) | 168(全ルール共存で、r0009 都落ちの `condition-unmet` 92 件と r0036 下剋上の `condition-unmet` 76 件。どちらも正しい動作) | r0017(同上) | 0 | なし |
+
+修正前に途中で無効になっていたのは r0017 だけである。
+
+**受け入れ条件 5: リプレイの再生結果。** 既存のリプレイのテスト(`packages/core/src/replay/replay.test.ts`、サーバーの永続化のテスト)は `pnpm verify` の中で成功した。加えて、シミュレーションの全遷移(状態と、その遷移のイベント)のハッシュを取って比べた。
+
+| 比べたもの | 構成 | 遷移の数 | 結果 |
+|---|---|---|---|
+| ブランチ 1(修正前のエンジン + r0017 v3)とブランチ 2(修正後のエンジン + r0017 v3) | 30 構成 × 50 セット × 2 seed(1 ゲーム/セット) | 411,576 | 状態・イベントとも 30 構成すべて一致。却下 0 件、無効化なし |
+| 同上 | 30 構成 × 20 セット × 2 seed(3 ゲーム/セット) | 467,912 | 同上 |
+| 修正前のエンジン + r0017 v2 と、修正後のエンジン + r0017 v2 | 30 構成 × 20 セット × 2 seed(3 ゲーム/セット) | 472,254 | 状態と公開イベントは 30 構成すべて一致。違うのは全ルール共存と r0017 単独の 2 構成で、修正後に内部イベント `effectRejected`(r0017 の `afterPlay`、`invalid-payload`)が計 3 件増えたことだけ。無効になる時点も同じ |
+
+`effectRejected` は対局の公開履歴(`public.history`)に入らないので、本番に残っている r0017 v2 のリプレイを修正後のエンジンで再生しても、状態は変わらない。ただし、v2 の記録を r0017 v3 のコードで再生すると、3 人目が Q で上がったあとのゲームで Q-ボンバーが発動するようになり、記録された操作と食い違いうる。これはルールの版を上げることによるもので、リプレイは `bundleHash` の不一致を警告として出す(既存の保守 PR と同じ扱い)。
+
+**修正のあとで新しく記録されるようになる却下。** 上の比較のとおり、既存のルール(r0017 v3 を含む)では、シミュレーションで新しく記録される却下は 0 件だった。ただし根拠はシミュレーションだけである。シミュレーションは 4 人全員が active のまま random-legal の手で進み、離脱(`retired`)、途中参加、AI の代打ち以外の人の選び方の局面は通らない。本番のチェーンには v2 のルールが含まれるので、これまでは全ルールの `afterPlay`・`onGameStart` の却下が下見の中で隠れていた。修正後、そうした局面でだけ起きる却下があれば、新しくインシデントとして記録され、自動無効化の件数に数えられる。r0017 の旧版(v2)が本番で動いている間にエンジンの修正が入ると、r0017 の `invalid-payload` がインシデントとして記録され、自動無効化の件数に数えられる。受け入れ条件 6 の順序(保守 PR を先に入れる)で避けられる。
+
 ### 積み残し・提案
+
+- **差分ガードへの提案(設計側に相談)。** 保守モードは 4 ファイルすべての変更を求めるので、文言を変えない修正でも `meta.json` に意味のない差分が要る。今回は `engineFeatures: []` で済ませた。保守モードでは `meta.json` と `SPEC.json` の「変更なし」を許すか、許す条件を決めてほしい(`scripts/diff-guard.mjs` は今回変えていない)
+- **差分ガードの版の検査(設計側への注意)。** `rule-versions.json`・`rule-bundles.json` は、merge-base ではなく base の先端と比べられる。PR を出す前に `main` でほかのルールの版が動くと落ちるので、その場合は保守 PR のブランチを rebase して確かめ直す必要がある(今回の作業中にも `main` が一度進んだ。ルールの版は動いていなかった)
+- **区分判定の記録が古くなる(相談)。** `2026-12-01-factory-rule-classification.md` の実測(競合 7 本。r0001 × r0009 の `condition-unmet` の違反と、r0017 が組み合わせの途中で無効になった 5 組を含む)は、修正前の挙動に基づく。修正後のブランチ 2 で `pnpm --filter @daifugo/sim classify -- --rule <id>` を回すと、r0001 は「競合」から「定型」(条件なし)に、r0017 は無効化と発動の割合の条件が消えて、r0033 との平均手数の差だけで「競合」になった。その PRD と `--all` のキャッシュは直していない
+- **マージの順序(完了レビューの注意)。** このブランチは保守 PR の commit を含む。保守 PR が `main` に入ったあとで、このブランチを `main` に積み直し、`git diff main <このブランチ> -- packages/rules` が空であることを確かめてから取り込む。エンジンの commit だけを先に入れてはいけない(修正後のエンジン + r0017 v2 では、全ルール共存のシミュレーションで違反が出る)。本番に出たあと 1 日ほど、`invalid_effect` のインシデントを見る
+- シミュレーションの port をセットごとに作り直す変更は入れていない(仮定の 4 行目)
+
+### main への取り込み(2026-12-02・設計側)
+
+- 保守 PR #52(Q-ボンバー、版 2 → 3)は、開発者が 2026-12-02 にマージした(`2f73601`)。
+- そのあとで、このブランチに `main` を取り込み、`git diff main <このブランチ> -- packages/rules` が空であることを確かめた。差分は、エンジン、シミュレーション、そのテスト、この文書の 10 ファイルだけである。
+- 取り込んだ状態で `pnpm verify` が成功した。全ルール共存のシミュレーション(`--configuration all --games 200 --seeds 5`)は、違反 0、途中で止まるルールなし(5 通りの乱数のすべてで `disabledRuleIds` が空)。
+- 本番に出たあとの 1 日は、`invalid_effect` の事象の数を見る(修正の前は記録されなかった却下が、記録されるようになるため)。
+

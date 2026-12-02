@@ -953,6 +953,12 @@ export function executeEffectHook(
   options: {
     previewChoice?: boolean;
     input?: { ruleId: string; value: RuleInput };
+    /**
+     * 入力なしの下見(選択の要求が見つからなかったもの)のあとの本実行で
+     * true にする。下見が受け付けなかった選択の要求を、下見と同じ理由で
+     * 却下として記録する(下見は記録も無効化もしない)。
+     */
+    choicePreviewed?: boolean;
   } = {},
 ): EffectHookResult {
   if (config.ruleChain.length === 0) {
@@ -1207,7 +1213,8 @@ export function executeEffectHook(
                     collectedEffects.length !== 1
                   ? 'choice-request-must-be-alone'
                   : effect.type === 'requestChoice' &&
-                      options.previewChoice !== true
+                      options.previewChoice !== true &&
+                      options.choicePreviewed !== true
                     ? 'unexpected-choice-request'
                     : effect.type === 'requestChoice' &&
                         (emission.resolvedChoices ?? []).some((request) =>
@@ -1223,7 +1230,12 @@ export function executeEffectHook(
                       ? 'insufficient-choice-options'
                       : !effectAllowed(hook, effect)
                         ? 'hook-not-allowed'
-                        : null;
+                        : effect.type === 'requestChoice' &&
+                            options.previewChoice !== true
+                          ? // 下見のあとの本実行で、下見では見つからなかった
+                            // 要求が現れた(フックが純粋でない)。適用しない。
+                            'unexpected-choice-request'
+                          : null;
         if (reason) {
           invalid.push({ emission, reason });
         } else {
@@ -1250,6 +1262,17 @@ export function executeEffectHook(
         events: [],
         clearRequested: false,
         choiceRequests,
+      };
+    }
+    if (options.input === undefined) {
+      // 入力なしの下見は、選択の要求を探すだけにする。要求がなければ、
+      // 効果を適用せず、却下でルールを無効にもせずに返す。呼び出し側は
+      // この結果を捨てて本実行を走らせるので、却下は本実行で記録される。
+      return {
+        state: invocation.state,
+        setMemory: runtime.setMemory,
+        events: [],
+        clearRequested: false,
       };
     }
   }

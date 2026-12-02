@@ -203,6 +203,39 @@ describe('trusted simulation rule path', () => {
 
     expect(fast).toEqual(safe);
     expect(fast.choiceRequests).toBeUndefined();
+    // 下見は要求を探すだけで、却下の記録も無効化もしない。
+    expect(fast.events).toEqual([]);
+    expect(fastPort.disabledRuleIds?.()).toEqual([]);
+
+    const safeMain = executeEffectHook(
+      config,
+      started.state,
+      { port: safePort, setHistory: [], setMemory: {} },
+      'afterPlay',
+      played,
+      undefined,
+      { choicePreviewed: true },
+    );
+    const fastMain = executeEffectHook(
+      config,
+      started.state,
+      { port: fastPort, setHistory: [], setMemory: {} },
+      'afterPlay',
+      played,
+      undefined,
+      { choicePreviewed: true },
+    );
+
+    expect(fastMain).toEqual(safeMain);
+    expect(fastMain.events).toMatchObject([
+      {
+        type: 'effectRejected',
+        ruleId: choiceModule.meta.ruleId,
+        resolution: 'rejected',
+        detail: { reason: 'invalid-payload' },
+      },
+    ]);
+    expect(safePort.disabledRuleIds?.()).toEqual([choiceModule.meta.ruleId]);
     expect(fastPort.disabledRuleIds?.()).toEqual([choiceModule.meta.ruleId]);
   });
 
