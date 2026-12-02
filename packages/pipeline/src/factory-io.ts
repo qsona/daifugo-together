@@ -190,7 +190,21 @@ export class FactoryAdminClient {
 }
 
 /** 一覧の API が返すジョブの行 (内部向けのメモを除く)。 */
-export type ListedJob = Omit<PipelineJob, 'errorNote'>;
+export type ListedJob = Pick<
+  PipelineJob,
+  | 'id'
+  | 'proposalId'
+  | 'phase'
+  | 'attempt'
+  | 'implementationAttempt'
+  | 'ruleId'
+  | 'branch'
+  | 'prNumber'
+  | 'headSha'
+  | 'mergeSha'
+  | 'createdAt'
+  | 'updatedAt'
+>;
 
 const SHA = /^[0-9a-f]{40}$/u;
 
@@ -215,6 +229,26 @@ function listedJob(value: unknown): value is ListedJob {
   );
 }
 
+/**
+ * 工場の入口の、管理 API の宛先。DAIFUGO_ADMIN_URL (なければ ADMIN_PIPELINE_URL)。
+ * 手元の既定値は使わない (設定の書き忘れで、別の宛先を見て依頼を取り下げたり、
+ * 何もないと判断したりしないため)。なければ `config-admin-url`。
+ */
+export function adminUrlFromEnv(env: NodeJS.ProcessEnv): URL {
+  const value =
+    env.DAIFUGO_ADMIN_URL?.trim() || env.ADMIN_PIPELINE_URL?.trim() || '';
+  if (value === '') throw new FactoryError('config-admin-url');
+  try {
+    const url = new URL(value);
+    if (url.protocol !== 'https:' && url.protocol !== 'http:') {
+      throw new Error('protocol');
+    }
+    return url;
+  } catch {
+    throw new FactoryError('config-admin-url');
+  }
+}
+
 /** 管理 API の宛先とトークン (既存の implement:* と同じ API を、同じトークンで呼ぶため)。 */
 export function adminSettingsFromEnv(env: NodeJS.ProcessEnv): {
   baseUrl: string;
@@ -222,12 +256,7 @@ export function adminSettingsFromEnv(env: NodeJS.ProcessEnv): {
 } {
   const token = env.ADMIN_PIPELINE_TOKEN?.trim();
   if (!token) throw new FactoryError('config-token');
-  let baseUrl: URL;
-  try {
-    baseUrl = new URL(env.DAIFUGO_ADMIN_URL ?? 'http://127.0.0.1:3000');
-  } catch {
-    throw new FactoryError('config-admin-url');
-  }
+  const baseUrl = adminUrlFromEnv(env);
   return { baseUrl: baseUrl.toString().replace(/\/+$/u, ''), token };
 }
 
@@ -237,12 +266,7 @@ export function adminClientFromEnv(
 ): FactoryAdminClient {
   const token = env.ADMIN_PIPELINE_TOKEN?.trim();
   if (!token) throw new FactoryError('config-token');
-  let baseUrl: URL;
-  try {
-    baseUrl = new URL(env.DAIFUGO_ADMIN_URL ?? 'http://127.0.0.1:3000');
-  } catch {
-    throw new FactoryError('config-admin-url');
-  }
+  const baseUrl = adminUrlFromEnv(env);
   return new FactoryAdminClient({
     baseUrl,
     token,

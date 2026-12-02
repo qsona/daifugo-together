@@ -1087,6 +1087,9 @@ export function main(argv = process.argv.slice(2), io = {}) {
       throw new InboxError('unknown option');
     }
   }
+  if (command !== 'add' && args.includes('--once')) {
+    throw new InboxError('--once is only for add');
+  }
   const dir = resolveInboxDir(args, env);
   const now = resolveNow(io, env);
   switch (command) {

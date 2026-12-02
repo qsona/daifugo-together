@@ -936,12 +936,22 @@ export function createAppServer(options: AppServerOptions): AppServer {
       const items = options
         .adminPipeline!.jobs.active()
         .filter((job) => !phases || phases.has(job.phase))
-        // 内部向けのメモ (errorNote) は返さない。
-        .map((job) => {
-          const listed: Partial<typeof job> = { ...job };
-          delete listed.errorNote;
-          return listed;
-        });
+        // 返す項目を列挙する (内部向けのメモ errorNote などは返さない。
+        // 行に項目が増えても、ここに書かない限り出ない)。
+        .map((job) => ({
+          id: job.id,
+          proposalId: job.proposalId,
+          phase: job.phase,
+          attempt: job.attempt,
+          implementationAttempt: job.implementationAttempt,
+          ruleId: job.ruleId,
+          branch: job.branch,
+          prNumber: job.prNumber,
+          headSha: job.headSha,
+          mergeSha: job.mergeSha,
+          createdAt: job.createdAt,
+          updatedAt: job.updatedAt,
+        }));
       writeJson(response, 200, { items });
       return true;
     }

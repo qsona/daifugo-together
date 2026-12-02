@@ -721,6 +721,14 @@ describe('ルールの PR と連鎖の ref、--once(2026-12-02 追記)', () => {
     expect(() => add(inbox, work, ['--once'], 'e.md')).toThrow(
       /--once requires --ref/,
     );
+    // add 以外のサブコマンドでは拒む。
+    for (const args of [
+      ['list', '--once'],
+      ['pending', '--claim', '--once'],
+      ['withdraw', id, '--once'],
+    ]) {
+      expect(() => run(inbox, args)).toThrow(/--once is only for add/);
+    }
   });
 });
 
@@ -1119,7 +1127,7 @@ const ATTENDED = [
   'fnm exec --using=26 pnpm --dir /Users/qsona/projects/daifugo-together exec vitest run scripts/lessons.test.ts',
   `${NODE}/lessons.mjs publish --id <教訓の番号>`,
   'fnm exec --using=26 node /Users/qsona/projects/daifugo-together/packages/pipeline/scripts/run-cli.mjs dist/factory-confirm-cli.js --request <id> --inbox-dir /Users/qsona/dev-state/daifugo-together/inbox/',
-  'fnm exec --using=26 node /Users/qsona/projects/daifugo-together/packages/pipeline/scripts/run-cli.mjs dist/factory-merge-cli.js --request <id> --inbox-dir /Users/qsona/dev-state/daifugo-together/inbox/',
+  'fnm exec --using=26 node /Users/qsona/projects/daifugo-together/packages/pipeline/scripts/run-cli.mjs dist/factory-merge-cli.js --request <id> --pr <PR の番号> --inbox-dir /Users/qsona/dev-state/daifugo-together/inbox/',
 ];
 
 describe('手順書(I-1・I-2・M-4・M-6・M-7・M-9・N-2・A-2)', () => {

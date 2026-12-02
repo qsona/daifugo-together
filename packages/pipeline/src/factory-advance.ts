@@ -3,7 +3,9 @@ import { tmpdir } from 'node:os';
 
 import { errorKind, FactoryError } from './factory-errors.js';
 import {
+  deployRunAfter,
   fetchMainAndRelease,
+  recentWorkflowRuns,
   hasVersionRecord,
   isAncestor,
   revParse,
@@ -437,16 +439,24 @@ async function releaseStep(
     return;
   }
   if (ci.state !== 'success') return;
-  // deploy.yml は workflow_run で起動するので、headBranch は release とは限らない。
-  // headSha (= release の先頭) で結ぶ。
-  const deploy = runsVerdict(
-    await workflowRuns(reader, 'deploy.yml', releaseSha),
+  // deploy.yml は workflow_run で起動し、その実行の headSha は起動した時点の main の
+  // 先頭になる (release の先頭とは限らない)。release の CI の実行が終わったあとで
+  // 最初に作られた実行で結ぶ。
+  const deployRun = deployRunAfter(
+    ci.run,
+    await recentWorkflowRuns(reader, 'deploy.yml'),
   );
-  if (deploy.state === 'failure') {
-    await notify(context, job, 'deploy-failed', releaseSha, deploy.run);
+  if (!deployRun || deployRun.status !== 'completed') return;
+  if (
+    ['failure', 'cancelled', 'timed_out', 'startup_failure'].includes(
+      deployRun.conclusion,
+    )
+  ) {
+    await notify(context, job, 'deploy-failed', releaseSha, deployRun);
     return;
   }
-  if (deploy.state !== 'success') return;
+  if (deployRun.conclusion !== 'success') return;
+  const deploy = { run: deployRun };
   const started = Date.parse(deploy.run.createdAt);
   if (
     result.reason !== 'api_unavailable' &&

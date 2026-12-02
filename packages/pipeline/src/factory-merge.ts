@@ -36,6 +36,7 @@ import { SpawnProcessPort, type ProcessPort } from './process.js';
  * マージの対象は、ref の PR の番号で引いたサーバーのジョブと、GitHub の PR から決め、
  * 次をすべて確かめてからマージする。1 つでも違えば、何もせずに `NOOP <理由>`。
  *
+ * - `--pr` の番号が、ref の PR の番号と同じ (許可の確認の画面に番号が出るように)
  * - 答えが `merge` である
  * - ジョブが「PR を開いた」で、ジョブの先頭コミット = ref の先頭コミット
  * - PR が開いていて、下書きでなく、先頭コミットが ref と同じ
@@ -59,7 +60,7 @@ export interface FactoryMergeIo {
   wait?: (delayMs: number) => Promise<void>;
 }
 
-const VALUE_OPTIONS = ['--request', '--inbox-dir'];
+const VALUE_OPTIONS = ['--request', '--pr', '--inbox-dir'];
 
 /** 許可の一覧 (diff-guard と同じ: リポジトリの持ち主と RULE_PR_ALLOWED_AUTHORS)。 */
 export function allowedAuthors(
@@ -89,6 +90,13 @@ export async function runFactoryMerge(
       io.stderr('ERROR usage-request\n');
       return 1;
     }
+    // 許可の確認の画面に、マージする PR の番号が出るように、番号を必須にする。
+    const prOption = optionValue(argv, '--pr');
+    if (!prOption || !/^[1-9]\d{0,9}$/u.test(prOption)) {
+      io.stderr('ERROR usage-pr\n');
+      return 1;
+    }
+    const expectedPr = Number(prOption);
     const repositoryUrl = repositoryUrlFrom(io.env);
     const inbox =
       io.inbox ?? new InboxClient({ dir: inboxDirFrom(argv, io.env) });
@@ -99,6 +107,7 @@ export async function runFactoryMerge(
     if (request.kind !== RULE_PR_KIND) return noop('not-a-rule-pr-request');
     const target = packetReferenceFrom(request.ref);
     if (!target) return noop('no-reference');
+    if (target.prNumber !== expectedPr) return noop('pr-mismatch');
     if (request.status !== 'answered') return noop('not-answered');
     if (request.answerChoice === null || request.answerChoice === undefined) {
       return noop('text-only-answer');

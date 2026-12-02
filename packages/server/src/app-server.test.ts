@@ -1109,7 +1109,23 @@ describe('production app server', () => {
       prNumber: 42,
       mergeSha: 'c'.repeat(40),
     });
-    expect(listedBody.items[0]).not.toHaveProperty('errorNote');
+    // 返すのは列挙した項目だけ (内部向けのメモや、ほかの行の項目を返さない)。
+    expect(Object.keys(listedBody.items[0]!).sort()).toEqual(
+      [
+        'attempt',
+        'branch',
+        'createdAt',
+        'headSha',
+        'id',
+        'implementationAttempt',
+        'mergeSha',
+        'phase',
+        'prNumber',
+        'proposalId',
+        'ruleId',
+        'updatedAt',
+      ].sort(),
+    );
     const onlyOpen = await fetch(
       `${baseUrl}/admin/pipeline/jobs?phase=pr_open`,
       {

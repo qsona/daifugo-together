@@ -40,6 +40,8 @@ REQUESTED 2
 - ほかの実行がロックを持っているとき(`$TMPDIR/daifugo-factory-judge.lock`)は、`NONE` を返す。止まった実行の残り(pid がいない、20 分より古い)は取り除く。
 - ソースが前回の build より新しいときは、最初の実行で build する。build の出力は捨て、失敗したときだけ `ERROR build-failed` を出す。`.env.local` がないときの Node の注意の 1 行も出さない(`run-cli.mjs` が、この 2 つの入口だけ、ファイルがあるときに `--env-file` で読む)。
 - 置き場所(`--inbox-dir`)は、すでにある通常のディレクトリでなければならない(作らない)。なければ `ERROR config-inbox-dir`。
+- 管理 API の宛先(`DAIFUGO_ADMIN_URL`、なければ `ADMIN_PIPELINE_URL`)がなければ、手元の既定値に向けずに `ERROR config-admin-url` で止まる(2026-12-02、承認の連鎖の完了レビューの M-2)。
+- リポジトリの現在のブランチが `main` でない、または `packages/` の下にコミットしていない変更があるときは、build も実行もせずに `ERROR checkout-not-clean` で止まる(同じく H-3)。
 
 主なエラーの種類:
 

@@ -929,7 +929,12 @@ describe('factory:confirm(受け入れ条件 8)', () => {
       const out = captured();
       const code = await runFactoryConfirm(argv, {
         ...out.io,
-        env: { ADMIN_PIPELINE_TOKEN: 'test-token', REVIEW_INBOX_DIR: inboxDir },
+        env: {
+          ADMIN_PIPELINE_TOKEN: 'test-token',
+          // 工場の入口は、宛先がなければ config-admin-url で止まる (承認の連鎖の M-2)。
+          DAIFUGO_ADMIN_URL: 'http://127.0.0.1:9',
+          REVIEW_INBOX_DIR: inboxDir,
+        },
         fetch: fakeAdmin().fetch,
       });
       expect(code).toBe(1);

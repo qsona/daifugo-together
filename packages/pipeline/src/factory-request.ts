@@ -275,14 +275,17 @@ export function safeToken(value: string | null | undefined): string {
 const LINE_BREAKS = new RegExp('\\r\\n?|[\\u0085\\u2028\\u2029]', 'gu');
 
 /** 外から来た文章を、各行 `> ` の引用にする (空行は `>`)。長すぎれば切る。 */
-export function quote(text: string | null | undefined): string {
+export function quote(
+  text: string | null | undefined,
+  maxChars = MAX_QUOTED_CHARS,
+): string {
   const normalized = (text ?? '')
     .replace(LINE_BREAKS, '\n')
     .replace(/\n+$/u, '');
   const chars = [...normalized];
   const limited =
-    chars.length > MAX_QUOTED_CHARS
-      ? `${chars.slice(0, MAX_QUOTED_CHARS).join('')}\n…(長いので、ここで切った)`
+    chars.length > maxChars
+      ? `${chars.slice(0, maxChars).join('')}\n…(長いので、ここで切った)`
       : normalized;
   if (limited === '') return '>';
   return limited

@@ -127,11 +127,11 @@
     - `fnm exec --using=26 node /Users/qsona/projects/daifugo-together/packages/pipeline/scripts/run-cli.mjs dist/factory-advance-cli.js --inbox-dir /Users/qsona/dev-state/daifugo-together/inbox/`
     - `fnm exec --using=26 node /Users/qsona/projects/daifugo-together/packages/pipeline/scripts/run-cli.mjs dist/factory-packets-cli.js --inbox-dir /Users/qsona/dev-state/daifugo-together/inbox/`
   - 窓口のセッションが使う 1 行([runbook-details.md](../review-inbox/runbook-details.md) §0・§3 の 5。「常に許可」にしない):
-    - `fnm exec --using=26 node /Users/qsona/projects/daifugo-together/packages/pipeline/scripts/run-cli.mjs dist/factory-merge-cli.js --request <id> --inbox-dir /Users/qsona/dev-state/daifugo-together/inbox/`
+    - `fnm exec --using=26 node /Users/qsona/projects/daifugo-together/packages/pipeline/scripts/run-cli.mjs dist/factory-merge-cli.js --request <id> --pr <PR の番号> --inbox-dir /Users/qsona/dev-state/daifugo-together/inbox/`(`--pr` は完了レビューの M-3 で足した)
   - `pnpm --filter @daifugo/pipeline factory:packets` / `factory:merge` / `factory:advance` も package.json にある。
 - `factory-packets.ts` / `factory-packet.ts`: 承認パケット(受け入れ条件 1〜4)。ref は `pr:<番号>@<先頭コミット>`、種類は `rule-pr`、選択肢は検査がすべて成功したときだけ `merge`。あわせて、`merge` と答えたのに PR が同じ先頭コミットで開いたままの依頼を、`UNMERGED <依頼の番号>` の行で 24 時間に 1 回知らせる(審査の工程の `UNCONFIRMED`、G-85 と同じ作り。マージはしない)。
 - `factory-pr-review.ts`: AI によるレビュー(§5.3)。審査の工程の `ClaudeCliCaller`(道具 0 個を毎回確かめる `claude -p`)を、別のシステムプロンプトと出力の形(指摘の一覧: 重さ・観点・場所・内容)で呼ぶ。教訓の台帳の `recorded` の教訓の「一般化した文」を渡す。
-- `factory-classify.ts`: 区分(`rules:classify`)を、PR の先頭コミットの一時 clone で、秘密を持たない環境変数で実行し、結果の JSON だけを検査して読む。
+- `factory-classify.ts`: 区分(`rules:classify`)を、PR の先頭コミットの一時 clone で、秘密を持たない環境変数で実行し、結果の JSON だけを検査して読む。完了レビューの裁定 H-1 で、既定では実行しない(`--classify` を明示したときだけ)。
 - `factory-merge.ts`: マージ(受け入れ条件 5)。
 - `factory-advance.ts`: 連鎖(受け入れ条件 6〜9)。既存の `recordMergedImplementation`・`deployMergedImplementation`・`releaseDeployedRule` をそのまま呼ぶ(待つ部分は使わない。公開の検査は `maxWaitMs: 0` で 1 回だけ)。
 - `factory-github.ts`: `gh`・`git` の読み取り(PR、検査、Actions の実行、祖先の判定、版の記録、コミットの一覧)。失敗は決まった語の種類だけにし、`gh`・`git` の標準エラーを出さない。
@@ -146,7 +146,7 @@
 
 | 仮定 | 理由 | 覆ったときの影響 |
 |---|---|---|
-| 区分は、検査がすべて通った PR だけ、PR の先頭コミットを一時ディレクトリに clone して、この Mac で実行する(`git clone` → `pnpm install --frozen-lockfile --prefer-offline` → `pnpm --filter @daifugo/sim classify -- --rule <id> --base-ref origin/main`)。子プロセスの環境変数は `PATH`・`HOME`・`USER`・`LOGNAME`・`TMPDIR`・`LANG` と `GIT_TERMINAL_PROMPT=0`・`CI=1` だけ。5 分(と 1 回の実行の残り時間)で、プロセスグループごと止める | PR の検査の結果に区分は含まれず、ワークフローは変えられない。区分は PR のルールのコードを実行する。差分ガードが通った PR は、変えたのがルールの 2 ファイルだけで、同じコードは `implement:submit` でも手元で実行されている。それでも、開発者のチェックアウトと、管理 API のトークンからは離した | `HOME` を渡すので、ルールのコードが `~/.config/gh` などを読めないわけではない(差分ガードと禁止語の検査が守り)。この Mac で動かしたくなければ、`--skip-classify` を登録の行に足すか、PR の検査のワークフローに区分を足す(別の PRD) |
+| 区分は、検査がすべて通った PR だけ、PR の先頭コミットを一時ディレクトリに clone して、この Mac で実行する(`git clone` → `pnpm install --frozen-lockfile --prefer-offline` → `pnpm --filter @daifugo/sim classify -- --rule <id> --base-ref origin/main`)。子プロセスの環境変数は `PATH`・`HOME`・`USER`・`LOGNAME`・`TMPDIR`・`LANG` と `GIT_TERMINAL_PROMPT=0`・`CI=1` だけ。5 分(と 1 回の実行の残り時間)で、プロセスグループごと止める | PR の検査の結果に区分は含まれず、ワークフローは変えられない。区分は PR のルールのコードを実行する。差分ガードが通った PR は、変えたのがルールの 2 ファイルだけで、同じコードは `implement:submit` でも手元で実行されている。それでも、開発者のチェックアウトと、管理 API のトークンからは離した | `HOME` を渡すので、ルールのコードは `~/.config/gh` などを読める。差分ガードと検査が通っても、この Mac の秘密については何も保証しない(ESLint の検査は、`globalThis` 経由の `process`・`fetch` と、行内の `eslint-disable` を通す)。**完了レビューの裁定 H-1 で、既定では実行しないことにした**(下の「完了レビューへの対応」) |
 | 選択肢から `hold` を外した(`merge` だけ。答えないことが保留で、24 時間後にもう一度届く) | G-86 と同じ理由。`hold` を答えとして記録すると、窓口は二度と見せず、同じ `ref` の依頼も出し直せない | `hold` を足すなら、答えた依頼を出し直す仕組みが要る |
 | 「main の CI が、そのマージと版の記録のコミットを含むコミットで成功している」を、「いまの origin/main の先頭が、マージのコミットを祖先に持ち、その `packages/rules/rule-bundles.json` にルールの版と hash があり、その先頭の `ci.yml`(main の push か workflow_dispatch)の実行が 1 つでも成功している」と読んだ。release に出すのは、確かめたその先頭のコミットだけ | 2026-08-31 の #51 で確かめると、マージのコミットそのものの CI は版の検査で失敗し(push)、版の記録のコミットの CI は `workflow_dispatch` で成功していた。既存の `implement:deploy` は origin/main をまるごと出すので、先頭の CI を見る必要がある | 先頭に CI がまだないコミットが積まれ続けると、出荷が遅れる(次の実行で見直す) |
 | 「release に出したか」は、マージのコミットが origin/release の祖先かで決める(release と main が同じか、ではない) | デプロイが失敗したジョブが「マージ済み」に残っていても、main の新しいコミットを毎回出し直さないため | — |
@@ -166,7 +166,7 @@
 
 | 変更 | 理由 |
 |---|---|
-| コマンドは 1 つにまとめず、`factory:advance`・`factory:packets` の 2 つを、手順書で順に実行する | 連鎖(advance)は窓口を読まない、パケット(packets)は窓口を読み書きする、と分けたほうが、受け入れ条件 6 をコードの形で守れる。段階ごとに止めるには、`--skip-record`・`--skip-deploy`・`--skip-enable`・`--skip-review`・`--skip-classify` を使う |
+| コマンドは 1 つにまとめず、`factory:advance`・`factory:packets` の 2 つを、手順書で順に実行する | 連鎖(advance)は窓口を読まない、パケット(packets)は窓口を読み書きする、と分けたほうが、受け入れ条件 6 をコードの形で守れる。段階ごとに止めるには、`--skip-record`・`--skip-deploy`・`--skip-enable`・`--skip-review` を使う(区分は H-1 で `--classify` を付けたときだけ実行する) |
 | 選択肢は `merge` だけ(`hold` を外した) | 上の仮定の 2 行目 |
 | ジョブの一覧は、サーバーに読み取りの入口を足して取る | §5.2 の「サーバーを変えずに済む方法」は見つからなかった。PR の本文の `Proposal:` の行から提案はわかるが、提案からジョブを引く入口がない。`/admin/pipeline/next` の警告の文は「マージ済み」のジョブを 48 時間たつまで出さない |
 | 止まったときの `ref` は、`main-ci-failed:<SHA>`・`release-ci-failed:<SHA>`・`deploy-failed:<SHA>`・`version-record-missing:<SHA>` と、`pr-closed:<PR の番号>@<SHA>`・`merge-record-failed`・`deploy-blocked`・`release-check-failed`・`release-not-live`(`<ジョブ>@<SHA>`)にした | §5.5 の「出来事ごとに決める」。CI とデプロイは release・main のコミットごと、ジョブに固有のものはジョブとコミットの組で、1 回だけにする |
@@ -215,3 +215,34 @@
 
 - `pnpm verify`(format:check / lint / lint:design / typecheck / test / build)は終了コード 0。テストの末尾は `Test Files  198 passed (198)` / `Tests  1761 passed (1761)`。
 - 入口の手での確認(設定の誤りの経路だけ。本物の `gh`・`git`・サーバーには届かない): この worktree には `.env.local` がない。`env -i PATH HOME` で `node packages/pipeline/scripts/run-cli.mjs dist/factory-advance-cli.js --inbox-dir /nonexistent-inbox/` は `ERROR config-repository-url`、`dist/factory-packets-cli.js` は `ERROR config-inbox-dir`、`dist/factory-merge-cli.js --request R-20261202-abcdef ...` は `ERROR config-repository-url` の 1 行だけを出し、終了コード 1 だった(build の出力も、`.env.local` がないときの Node の注意も出ない)。
+
+### 完了レビューへの対応(2026-12-02)
+
+完了レビューの結果は、要件適合 PARTIAL、品質 CHANGES REQUESTED(Important 2 件、Minor 7 件、裁定 6 件)。誤って push・公開する方向の欠陥はなく、「止まる・届かない」側の指摘だった。すべて直した。
+
+| 指摘 | 対応 |
+|---|---|
+| I-1 デプロイの実行を headSha で結んでいた | `deploy.yml` の実行の headSha は、起動した時点の main の先頭になる(release の先頭とは限らない)。release の先頭の CI の実行(`ci.yml`、`headBranch: release`、push)が終わったあと(`updatedAt` から 2 分の幅)で最初に作られた `workflow_run` の実行を、`gh run list --workflow deploy.yml` の最近 30 件から探して結ぶ(`deployRunAfter`)。CI の開始より前に作られた実行は拾わない。テスト: main が進んで headSha が main の先頭のときも `deploy-failed` を出す、同じ headSha の古い成功した実行を拾わず誤った `release-not-live` を出さない、結び方の単体のテスト。2026-12-02 の失敗の再現のテストも通る |
+| I-2 本文が 64 KB を超えうる | 本文を 60,000 バイトまでにする。超えるときは、引用 1 つあたりの文字数・載せる指摘の件数・コミットの件数を 4 段階で減らして作り直し、本文に「引用と一覧を短く切った」「指摘 N 件のうち M 件だけを載せた」と書く。それでも窓口に足せなければ、AI のレビューを「載せられなかった」にして 1 回だけ出し直す。失敗した候補は `--limit` に数えず、後ろの PR に進む。テスト: 指摘 20 件 × 1,000 文字 + 長い題のコミット 50 件で、60,000 バイト以内に収まり、外から来た文章は引用の中だけ。足すのに 1 回失敗すると、レビューを載せずに出し直す。前のジョブの PR の読み取りが失敗しても、後ろの PR に依頼を出す |
+| M-1 閉じた PR の依頼が残る | 答えていない依頼の PR を `gh pr view` で見て、`CLOSED` なら取り下げる。手順書と実装記録の記述を、実装に合わせた |
+| M-2 重複の判定、空の一覧、宛先の既定値 | 重複は、取り下げていない依頼だけで数える。ジョブの一覧が空で返ったときは、取り下げをしない。工場の 5 つの入口は、`DAIFUGO_ADMIN_URL`(なければ `ADMIN_PIPELINE_URL`)がなければ `ERROR config-admin-url` で止まる(手元の既定値を使わない。http・https 以外も拒む)。既存の `judge` などの入口は変えていない |
+| M-3 マージする PR の番号が許可の画面に出ない | `factory:merge` に `--pr <番号>` を必須で足し、`ref` の PR の番号と違えば `NOOP pr-mismatch`。形が違えば `ERROR usage-pr`。手順書(rule-pr-chain.md、runbook-details.md の表と (b) の一覧、review-inbox.test.ts の一覧の検査)を直した |
+| M-4 作った日時と、出荷のときに出るもの | 依頼に「この依頼を作った日時(日本時間)」を書く。見出しを「main にあって release にないコミット(この依頼を作った時点)」にし、「出荷のときは、その時点の main の先端が出る」と添えた |
+| M-5 一覧の入口の項目 | 返す項目を列挙する形にした(`id`・`proposalId`・`phase`・`attempt`・`implementationAttempt`・`ruleId`・`branch`・`prNumber`・`headSha`・`mergeSha`・`createdAt`・`updatedAt`)。テストは、返る項目の一覧そのものを確かめる |
+| M-6 `--once` | `add` 以外のサブコマンドでは `--once is only for add` で拒む |
+| M-7 実装記録の記述 | 仮定の表の 1 行目を直した(検査の成功は、この Mac の秘密について何も保証しない) |
+
+裁定への対応:
+
+| 裁定 | 対応 |
+|---|---|
+| H-1 区分を既定で切る | `--skip-classify` をなくし、`--classify` を明示したときだけ一時 clone で区分を実行する。既定では、区分の欄に「この Mac では PR のコードを実行しないため、区分は載せていない」と書き、PR の検査(シミュレーションを含む)の成否だけを載せる。受け入れ条件 2 の「ルールの区分」は、PR の検査のワークフローに区分のジョブを足す作業(別の PRD)まで見送る(受け入れ条件の書き換えは設計側が行う)。区分のコードは残した |
+| H-2 承認のあとで main に入った変更も出る | 変えない。M-4 の記述で伝える |
+| H-3 作業中のチェックアウトを動かさない | `run-cli.mjs` が、工場の 5 つの入口だけ、build の前に `scripts/factory-checkout.mjs` の検査を行う。現在のブランチが `main` でない、または `git status --porcelain --untracked-files=all -- packages/` が空でなければ、build も実行もせずに `ERROR checkout-not-clean`。`packages/` の外は見ない。テストでは、git を呼ぶ関数を差し替えて確かめる(検査を切る環境変数もあるが、手順書には書かない。手順書に書いていないことをテストで確かめる) |
+| H-4 最初の登録 | 手順書に「最初は 1 つ目の行に `--skip-deploy --skip-enable` を付けて登録し、記録だけが進むことを確かめてから外す」と書いた。コードは変えていない |
+| H-5 同じ先頭コミットで検査の結果が変わった | 答えていない依頼で、検査の結果(すべて成功か)が依頼の選択肢(`merge` があるか)と合わなくなったら、取り下げて出し直す。`ref` は同じ `pr:<番号>@<先頭コミット>` のまま(取り下げ済みは重複に数えない)。テスト: 失敗で出した依頼が、同じ先頭コミットで検査が通ると取り下げられ、`merge` つきの依頼が出る。結果が変わらなければ何もしない |
+| H-6 同じ対象での失敗の再発 | 変えない(同じ出来事は 1 回だけ) |
+
+- `pnpm verify` は終了コード 0。テストの末尾は `Test Files  198 passed (198)` / `Tests  1775 passed (1775)`。
+- 追加したテストは `factory-chain.test.ts` の「完了レビューへの対応」の 3 つの describe(H-1、M-1、M-2(重複・空の一覧・宛先)、H-5、I-2(上限・出し直し・失敗した候補)、I-1、H-3)と、M-3(`factory:merge` の `--pr`)、M-5(`app-server.test.ts`)、M-6(`review-inbox.test.ts`)。既存のテストで変えたのは、`factory.test.ts` の `factory:confirm` の引数の検査のテストに `DAIFUGO_ADMIN_URL` を足したこと(M-2 で、宛先がないと先に `config-admin-url` で止まるため)と、`factory-chain.test.ts` の既存の区分のテストに `--classify` を足したことだけ。
+- 入口の手での確認(前回の節)は、H-3 のあとでは、この worktree のブランチが `main` でないので `ERROR checkout-not-clean` になる。

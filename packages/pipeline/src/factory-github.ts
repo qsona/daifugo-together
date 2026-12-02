@@ -263,35 +263,17 @@ export interface WorkflowRun {
   headSha: string;
   headBranch: string;
   createdAt: string;
+  /** 最後に更新された時刻 (終わった実行では、ほぼ終わった時刻)。 */
+  updatedAt: string;
 }
 
 export type WorkflowFile = 'ci.yml' | 'deploy.yml' | 'rule-version-bump.yml';
 
-/** そのコミットで走った、ワークフローの実行 (新しい順)。 */
-export async function workflowRuns(
-  reader: GitHubReader,
-  workflow: WorkflowFile,
-  sha: string,
-): Promise<WorkflowRun[]> {
-  if (!SHA.test(sha)) throw new FactoryError('git-sha');
-  const result = await run(
-    reader,
-    'gh',
-    [
-      'run',
-      'list',
-      '--workflow',
-      workflow,
-      '--commit',
-      sha,
-      '--limit',
-      '20',
-      '--json',
-      'databaseId,event,status,conclusion,headSha,headBranch,createdAt',
-    ],
-    'gh-run-list',
-  );
-  const runs = parseJson(result.stdout || '[]', 'gh-run-list');
+const RUN_FIELDS =
+  'databaseId,event,status,conclusion,headSha,headBranch,createdAt,updatedAt';
+
+function parseRuns(stdout: string): WorkflowRun[] {
+  const runs = parseJson(stdout || '[]', 'gh-run-list');
   if (!Array.isArray(runs)) throw new FactoryError('gh-run-list');
   return (runs as unknown[])
     .map(object)
@@ -313,13 +295,102 @@ export async function workflowRuns(
       headSha: value.headSha as string,
       headBranch: value.headBranch as string,
       createdAt: value.createdAt as string,
+      updatedAt:
+        typeof value.updatedAt === 'string'
+          ? value.updatedAt
+          : (value.createdAt as string),
     }))
-    .filter((value) => value.headSha === sha)
     .sort(
       (left, right) =>
         Date.parse(right.createdAt) - Date.parse(left.createdAt) ||
         right.id - left.id,
     );
+}
+
+/** そのコミットで走った、ワークフローの実行 (新しい順)。 */
+export async function workflowRuns(
+  reader: GitHubReader,
+  workflow: WorkflowFile,
+  sha: string,
+): Promise<WorkflowRun[]> {
+  if (!SHA.test(sha)) throw new FactoryError('git-sha');
+  const result = await run(
+    reader,
+    'gh',
+    [
+      'run',
+      'list',
+      '--workflow',
+      workflow,
+      '--commit',
+      sha,
+      '--limit',
+      '20',
+      '--json',
+      RUN_FIELDS,
+    ],
+    'gh-run-list',
+  );
+  return parseRuns(result.stdout).filter((value) => value.headSha === sha);
+}
+
+/** ワークフローの最近の実行 (コミットで絞らない。新しい順)。 */
+export async function recentWorkflowRuns(
+  reader: GitHubReader,
+  workflow: WorkflowFile,
+  limit = 30,
+): Promise<WorkflowRun[]> {
+  const result = await run(
+    reader,
+    'gh',
+    [
+      'run',
+      'list',
+      '--workflow',
+      workflow,
+      '--limit',
+      String(limit),
+      '--json',
+      RUN_FIELDS,
+    ],
+    'gh-run-list',
+  );
+  return parseRuns(result.stdout);
+}
+
+/** 起動の遅れや時計のずれの幅。 */
+const DEPLOY_LINK_SLACK_MS = 2 * 60 * 1000;
+
+/**
+ * release の CI の実行のあとで起動した、デプロイ (`deploy.yml`) の実行を探す。
+ * deploy.yml は workflow_run で起動し、その実行の headSha は、起動した時点の
+ * main の先頭になる (release の先頭とは限らない)。そのため、headSha ではなく、
+ * release の CI の実行が終わったあとで最初に作られた workflow_run の実行で結ぶ。
+ * 見つからなければ null (まだ起動していない)。
+ */
+export function deployRunAfter(
+  releaseCi: WorkflowRun,
+  deployRuns: readonly WorkflowRun[],
+): WorkflowRun | null {
+  const started = Date.parse(releaseCi.createdAt);
+  const finished = Date.parse(releaseCi.updatedAt);
+  if (!Number.isFinite(started) || !Number.isFinite(finished)) return null;
+  const after = deployRuns
+    .filter((candidate) => {
+      const created = Date.parse(candidate.createdAt);
+      return (
+        candidate.event === 'workflow_run' &&
+        Number.isFinite(created) &&
+        created > started &&
+        created >= finished - DEPLOY_LINK_SLACK_MS
+      );
+    })
+    .sort(
+      (left, right) =>
+        Date.parse(left.createdAt) - Date.parse(right.createdAt) ||
+        left.id - right.id,
+    );
+  return after[0] ?? null;
 }
 
 export type RunsVerdict =

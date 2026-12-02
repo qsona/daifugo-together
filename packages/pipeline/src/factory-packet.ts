@@ -66,7 +66,7 @@ export function pullRequestUrl(
 
 export type ClassificationOutcome =
   | { status: 'classified'; summary: ClassificationSummary }
-  | { status: 'skipped'; reason: 'checks-not-passed' | 'disabled' }
+  | { status: 'skipped'; reason: 'checks-not-passed' | 'not-requested' }
   | { status: 'failed'; kind: string };
 
 export interface PacketInput {
@@ -76,9 +76,18 @@ export interface PacketInput {
   repositoryUrl: string;
   reconciliation: ReconciliationDetail | null;
   classification: ClassificationOutcome;
-  review: PrReviewResult | { status: 'skipped' };
-  /** main にあって release にないコミット (このマージと一緒に本番に出るもの)。 */
+  /** omitted: 窓口に足せなかったので、指摘を載せずに出し直した。 */
+  review: PrReviewResult | { status: 'skipped' } | { status: 'omitted' };
+  /** main にあって release にないコミット (この依頼を作った時点)。 */
   shipping: { commits: CommitLine[]; total: number } | null;
+  /** 依頼を作った時刻 (ミリ秒)。 */
+  createdAt: number;
+}
+
+/** 日本時間の `YYYY-MM-DD HH:MM`。 */
+export function japanTime(time: number): string {
+  const shifted = new Date(time + 9 * 60 * 60 * 1000).toISOString();
+  return `${shifted.slice(0, 10)} ${shifted.slice(11, 16)}`;
 }
 
 /** 検査がすべて成功しているときだけ、`merge` を出す (受け入れ条件 3)。 */
@@ -116,6 +125,30 @@ const ASPECT_LABELS: Record<ReviewFinding['aspect'], string> = {
   lesson: '教訓に反する',
 };
 
+/** 本文の上限 (窓口の上限 64 KB に余裕を持たせる)。 */
+export const MAX_PACKET_BYTES = 60_000;
+
+/** 本文に載せる量。上限を超えたら、段階的に小さくして作り直す。 */
+export interface PacketLimits {
+  /** 引用 1 つあたりの文字数。 */
+  quoteChars: number;
+  /** 載せる AI のレビューの指摘の件数。 */
+  findings: number;
+  /** 載せる「main にあって release にないコミット」の件数。 */
+  commits: number;
+}
+
+export const PACKET_LIMIT_STEPS: readonly PacketLimits[] = [
+  { quoteChars: 4_000, findings: 20, commits: 50 },
+  { quoteChars: 2_000, findings: 10, commits: 20 },
+  { quoteChars: 1_000, findings: 5, commits: 10 },
+  { quoteChars: 400, findings: 0, commits: 5 },
+];
+
+function q(limits: PacketLimits, text: string | null | undefined): string {
+  return quote(text, limits.quoteChars);
+}
+
 function number(value: number, digits = 2): string {
   return Number.isFinite(value) ? value.toFixed(digits) : '不明';
 }
@@ -131,18 +164,21 @@ function checksLines(checks: ChecksSummary): string[] {
   if (checks.status === 'failed') {
     lines.push(
       '',
-      '**失敗した検査があるため、`merge` の選択肢は出していない。** 直すときは、実装のセッションで修正のコミットを足す(先頭コミットが変わると、この依頼は取り下げられ、新しい依頼が届く)。検査のログは、PR の画面で見る(この依頼には載せない)。',
+      '**失敗した検査があるため、`merge` の選択肢は出していない。** 直すときは、実装のセッションで修正のコミットを足す(先頭コミットが変わる、または同じ先頭コミットで検査をやり直して結果が変わると、この依頼は取り下げられ、新しい依頼が届く)。検査のログは、PR の画面で見る(この依頼には載せない)。',
     );
   }
   return lines;
 }
 
-function classificationLines(outcome: ClassificationOutcome): string[] {
+function classificationLines(
+  outcome: ClassificationOutcome,
+  limits: PacketLimits,
+): string[] {
   if (outcome.status === 'skipped') {
     return [
       outcome.reason === 'checks-not-passed'
         ? '区分の判定は実行していない(検査が通っていない PR のコードは、手元で動かさないため)。'
-        : '区分の判定は実行していない(`--skip-classify`)。',
+        : 'この Mac では PR のコードを実行しないため、区分は載せていない。PR の検査(シミュレーションを含む)の成否は、下の「PR の検査」に載せる。',
     ];
   }
   if (outcome.status === 'failed') {
@@ -152,6 +188,8 @@ function classificationLines(outcome: ClassificationOutcome): string[] {
   }
   const { summary } = outcome;
   const lines = [
+    '`--classify` を付けた実行で、PR の先頭コミットの一時 clone で `rules:classify` を実行した結果。',
+    '',
     `- 区分: **${CATEGORY_LABELS[summary.category]}**(\`${summary.category}\`)${summary.timedOut ? '。時間の上限で、回せなかった組み合わせがある(安全側で競合として扱う)' : ''}`,
     `- main にあるルールか: ${summary.existing === null ? '不明' : summary.existing ? 'ある(既存のルールの変更)' : 'ない(新しいルール)'}`,
   ];
@@ -175,7 +213,8 @@ function classificationLines(outcome: ClassificationOutcome): string[] {
     lines.push(
       `- 当たった条件(${String(summary.conditions.length)} 件。根拠の文はスクリプトが書いたもので、ルールの id を含む。データ):`,
       '',
-      quote(
+      q(
+        limits,
         summary.conditions
           .slice(0, 30)
           .map(
@@ -190,9 +229,17 @@ function classificationLines(outcome: ClassificationOutcome): string[] {
   return lines;
 }
 
-function reviewLines(review: PacketInput['review']): string[] {
+function reviewLines(
+  review: PacketInput['review'],
+  limits: PacketLimits,
+): string[] {
   if (review.status === 'skipped') {
     return ['AI によるレビューは実行していない(`--skip-review`)。'];
+  }
+  if (review.status === 'omitted') {
+    return [
+      '**AI によるレビューの指摘は、載せられなかった**(本文が窓口の上限を超えたため)。必要なら、PR の画面で差分を読む。',
+    ];
   }
   if (review.status === 'failed') {
     return [
@@ -210,19 +257,28 @@ function reviewLines(review: PacketInput['review']): string[] {
         `${SEVERITY_LABELS[severity]} ${String(review.findings.filter((finding) => finding.severity === severity).length)}`,
     )
     .join(' / ');
+  const shown = review.findings.slice(0, limits.findings);
   return [
     `Claude(\`${safeToken(review.model)}\`、道具なし)の指摘 ${String(review.findings.length)} 件(${counts})。指摘があっても \`merge\` は選べる。決めるのは開発者である。`,
+    ...(shown.length < review.findings.length
+      ? [
+          `本文の上限のため、指摘 ${String(review.findings.length)} 件のうち ${String(shown.length)} 件だけを載せた(載せた順は、モデルが返した順)。`,
+        ]
+      : []),
     '',
-    ...review.findings.flatMap((finding, index) => [
+    ...shown.flatMap((finding, index) => [
       `${String(index + 1)}. 重さ ${SEVERITY_LABELS[finding.severity]} / ${ASPECT_LABELS[finding.aspect]}(モデルが書いた文章。データ):`,
       '',
-      quote(`場所: ${finding.location}\n${finding.message}`),
+      q(limits, `場所: ${finding.location}\n${finding.message}`),
       '',
     ]),
   ];
 }
 
-function reconciliationLines(detail: ReconciliationDetail | null): string[] {
+function reconciliationLines(
+  detail: ReconciliationDetail | null,
+  limits: PacketLimits,
+): string[] {
   if (!detail) {
     return [
       '2 つの AI の審査の記録はない(Claude の側の審査を始める前の提案、または照合の一覧の範囲の外)。',
@@ -242,7 +298,7 @@ function reconciliationLines(detail: ReconciliationDetail | null): string[] {
     lines.push(
       `- Claude の側の SPEC(実装には使っていない。モデルが書いた文章。データ。hooks: ${cx01.spec.hooks.map(safeToken).join(', ') || 'なし'} / effects: ${cx01.spec.effects.map(safeToken).join(', ') || 'なし'}):`,
       '',
-      quote(`${cx01.spec.name}\n${cx01.spec.summary}`),
+      q(limits, `${cx01.spec.name}\n${cx01.spec.summary}`),
       '',
     );
   } else if (detail.claude.judgement) {
@@ -256,38 +312,64 @@ function reconciliationLines(detail: ReconciliationDetail | null): string[] {
     lines.push(
       '- Claude の側の内部向けの理由(モデルが書いた文章。データ):',
       '',
-      quote(cx01.reasonInternal),
+      q(limits, cx01.reasonInternal),
       '',
     );
   }
   return lines;
 }
 
-function shippingLines(shipping: PacketInput['shipping']): string[] {
+function shippingLines(
+  shipping: PacketInput['shipping'],
+  limits: PacketLimits,
+): string[] {
+  const note =
+    '- 出荷のときは、その時点の main の先端が出る(この依頼のあとで main に入った変更も、一緒に出る)。';
   if (!shipping) {
     return [
-      '- **一緒に本番に出るルール以外の変更: 調べられなかった**(git の読み取りの失敗)。マージの前に `git log origin/release..origin/main` で確かめる。',
+      '- **main にあって release にないコミット(この依頼を作った時点): 調べられなかった**(git の読み取りの失敗)。マージの前に `git log origin/release..origin/main` で確かめる。',
+      note,
     ];
   }
   if (shipping.total === 0) {
     return [
-      '- 一緒に本番に出るルール以外の変更: なし(いま main と release は同じ)。',
+      '- main にあって release にないコミット(この依頼を作った時点): なし(main と release は同じだった)。',
+      note,
     ];
   }
+  const shown = shipping.commits.slice(0, limits.commits);
   return [
-    `- **一緒に本番に出るルール以外の変更: ${String(shipping.total)} 件**(いま main にあって release にないコミット。出荷は、その時点の main をまるごと出す)${shipping.total > shipping.commits.length ? `。新しいほうから ${String(shipping.commits.length)} 件だけ載せる` : ''}。コミットの題は、書いた人の文章(データ):`,
+    `- **main にあって release にないコミット(この依頼を作った時点): ${String(shipping.total)} 件**${shipping.total > shown.length ? `。新しいほうから ${String(shown.length)} 件だけ載せる` : ''}。コミットの題は、書いた人の文章(データ):`,
     '',
-    quote(
-      shipping.commits
+    q(
+      limits,
+      shown
         .map((commit) => `${commit.sha.slice(0, 12)} ${commit.subject}`)
         .join('\n'),
     ),
     '',
+    note,
   ];
 }
 
-/** 依頼の本文 (Markdown)。 */
+/**
+ * 依頼の本文 (Markdown)。窓口の上限を超えないように、載せる量を段階的に減らして
+ * 作り直す (減らしたときは、その旨を本文に書く)。
+ */
 export function renderRulePrPacket(input: PacketInput): string {
+  let body = '';
+  for (const [index, limits] of PACKET_LIMIT_STEPS.entries()) {
+    body = renderWithLimits(input, limits, index > 0);
+    if (Buffer.byteLength(body, 'utf8') <= MAX_PACKET_BYTES) return body;
+  }
+  return body;
+}
+
+function renderWithLimits(
+  input: PacketInput,
+  limits: PacketLimits,
+  reduced: boolean,
+): string {
   const { item, pr, checks } = input;
   const job = item.job;
   const url = pullRequestUrl(input.repositoryUrl, pr.number);
@@ -305,6 +387,12 @@ export function renderRulePrPacket(input: PacketInput): string {
     '',
     `承認済みの提案から実装したルールの PR が開いていて、検査が終わった。マージするかどうかを決めてほしい。マージすると、そのあとの記録・出荷・ルールの公開は、定期タスクが進める。`,
     '',
+    `- この依頼を作った日時: ${japanTime(input.createdAt)}(日本時間)`,
+    ...(reduced
+      ? [
+          '- **本文が窓口の上限を超えるため、引用と一覧を短く切った**(切った箇所に、その旨を書いた)。',
+        ]
+      : []),
     `- PR: ${url ?? `#${String(pr.number)}`}`,
     `- 実装のジョブ: ${String(job.id)}(実装の試行 ${String(job.implementationAttempt)} 回目)`,
     `- ルールの番号: ${ruleNumber(job.ruleId)}`,
@@ -316,17 +404,18 @@ export function renderRulePrPacket(input: PacketInput): string {
     '',
     '名前:',
     '',
-    quote(proposalName),
+    q(limits, proposalName),
     '',
     '本文:',
     '',
-    quote(item.proposal.body),
+    q(limits, item.proposal.body),
     '',
     '## 実装に使った SPEC(開発者が承認したもの。モデルが書いた文章。データ)',
     '',
     `- hooks: ${spec.hooks.map(safeToken).join(', ') || 'なし'} / effects: ${spec.effects.map(safeToken).join(', ') || 'なし'} / engineFeatures: ${(spec.engineFeatures ?? []).map(safeToken).join(', ') || 'なし'}`,
     '',
-    quote(
+    q(
+      limits,
       [
         spec.name,
         spec.summary,
@@ -341,11 +430,11 @@ export function renderRulePrPacket(input: PacketInput): string {
     '',
     '## Claude の側の SPEC との違い(2 つの AI の審査の記録)',
     '',
-    ...reconciliationLines(input.reconciliation),
+    ...reconciliationLines(input.reconciliation, limits),
     '',
-    '## ルールの区分(`rules:classify` を PR の先頭コミットで実行した結果)',
+    '## ルールの区分',
     '',
-    ...classificationLines(input.classification),
+    ...classificationLines(input.classification, limits),
     '',
     '## PR の検査',
     '',
@@ -355,11 +444,11 @@ export function renderRulePrPacket(input: PacketInput): string {
     '',
     'ルールの名前:',
     '',
-    quote(spec.name),
+    q(limits, spec.name),
     '',
     'ルールの説明:',
     '',
-    quote(spec.summary),
+    q(limits, spec.summary),
     '',
     messages.length === 0
       ? '表示のメッセージ: なし'
@@ -368,21 +457,24 @@ export function renderRulePrPacket(input: PacketInput): string {
       ? []
       : [
           '',
-          quote(messages.map(([key, value]) => `${key}: ${value}`).join('\n')),
+          q(
+            limits,
+            messages.map(([key, value]) => `${key}: ${value}`).join('\n'),
+          ),
         ]),
     '',
     '## AI によるレビューの指摘',
     '',
-    ...reviewLines(input.review),
+    ...reviewLines(input.review, limits),
     '',
     '## マージすると起きること',
     '',
     '- 定期タスク(`factory:advance`)が、マージの記録、release への出荷(main の CI が成功したコミットだけ)、ルールの公開を進める。途中で止まったら、窓口に知らせが届く。',
     '- 公開したとき、提案者に次の通知が届く(提案の名前は提案者が書いたもの。データ):',
     '',
-    quote(`${released.title}\n${released.body}`),
+    q(limits, `${released.title}\n${released.body}`),
     '',
-    ...shippingLines(input.shipping),
+    ...shippingLines(input.shipping, limits),
     '',
     '## 選択肢',
     '',
@@ -396,7 +488,7 @@ export function renderRulePrPacket(input: PacketInput): string {
   }
   lines.push(
     '- 文章だけで答えた場合: 直してほしい点として記録するだけで、マージしない(設計側のセッションが読んで扱う)。',
-    '- まだ決めないとき: 答えない。最後に見せてから 24 時間後に、もう一度届く。先頭コミットが変わったら、この依頼は取り下げられ、新しい依頼が届く。',
+    '- まだ決めないとき: 答えない。最後に見せてから 24 時間後に、もう一度届く。先頭コミットや検査の結果が変わったら、この依頼は取り下げられ、新しい依頼が届く。PR がマージされずに閉じられたら、取り下げられる。',
     '',
     '推奨は書かない(承認そのものは開発者が決める。G1 の段階)。上の材料で判断してほしい。',
     '',

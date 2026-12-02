@@ -3,6 +3,8 @@ import { dirname, extname, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
+import { checkoutProblem } from './factory-checkout.mjs';
+
 const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const repositoryRoot = resolve(packageRoot, '../..');
 const target = resolve(packageRoot, process.argv[2] ?? '');
@@ -98,6 +100,13 @@ const QUIET_TARGETS = new Set([
 ]);
 
 if (QUIET_TARGETS.has(target)) {
+  // 作業中のチェックアウト (main でない、packages/ にコミットしていない変更がある)
+  // のコードは、build も実行もしない。
+  const problem = checkoutProblem(repositoryRoot);
+  if (problem) {
+    process.stderr.write(`ERROR ${problem}\n`);
+    process.exit(1);
+  }
   if (await buildIsStale()) {
     const build = spawnSync('pnpm', ['build'], {
       cwd: packageRoot,

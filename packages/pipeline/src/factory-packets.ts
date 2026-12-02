@@ -97,7 +97,7 @@ export interface FactoryPacketsIo {
 }
 
 const VALUE_OPTIONS = ['--inbox-dir', '--limit'];
-const FLAGS = ['--skip-review', '--skip-classify'];
+const FLAGS = ['--skip-review', '--classify'];
 
 export function defaultPacketsLockPath(): string {
   return join(tmpdir(), 'daifugo-factory-packets.lock');
@@ -164,7 +164,7 @@ export async function runFactoryPackets(
         limit,
         repositoryUrl,
         skipReview: argv.includes('--skip-review'),
-        skipClassify: argv.includes('--skip-classify'),
+        classify: argv.includes('--classify'),
         deadline: startedAt + DEFAULT_PACKET_BUDGET_MS,
         now,
       });
@@ -185,7 +185,7 @@ async function runLocked(context: {
   limit: number;
   repositoryUrl: string;
   skipReview: boolean;
-  skipClassify: boolean;
+  classify: boolean;
   deadline: number;
   now: () => number;
 }): Promise<number> {
@@ -198,43 +198,80 @@ async function runLocked(context: {
   let withdrawn = 0;
   let requested = 0;
   let failed = 0;
-
-  // 1. 取り下げ: 答えていない rule-pr の依頼で、いまの PR の先頭コミットを指して
-  //    いないもの (修正が積まれた、マージされた、閉じられた)。
+  const reader: GitHubReader = {
+    process: io.process ?? new SpawnProcessPort(),
+    cwd: io.cwd ?? repositoryRoot(),
+    ...(io.wait ? { wait: io.wait } : {}),
+  };
   const openJobs = active.filter(
     (job) =>
       job.phase === 'pr_open' && job.prNumber !== null && job.headSha !== null,
   );
-  for (const request of requests) {
-    if (request.status !== 'new' && request.status !== 'presented') continue;
-    const target = packetReferenceFrom(request.ref);
-    if (!target) continue;
-    const current = openJobs.some(
-      (job) =>
-        job.prNumber === target.prNumber && job.headSha === target.headSha,
-    );
-    if (current) continue;
+  const withdrawnIds = new Set<string>();
+  const withdraw = async (request: InboxRequest, prNumber: number) => {
     try {
       await inbox.withdraw(request.id);
+      withdrawnIds.add(request.id);
       withdrawn += 1;
-      rows.push({
-        jobId: 0,
-        prNumber: target.prNumber,
-        result: `withdrew:${request.id}`,
-      });
+      rows.push({ jobId: 0, prNumber, result: `withdrew:${request.id}` });
     } catch (error) {
       failed += 1;
-      rows.push({
-        jobId: 0,
-        prNumber: target.prNumber,
-        result: `failed(${errorKind(error)})`,
-      });
+      rows.push({ jobId: 0, prNumber, result: `failed(${errorKind(error)})` });
+    }
+  };
+
+  // 1. 取り下げ (答えていない rule-pr の依頼だけ)。ジョブの一覧が空で返ったとき
+  //    (誤った宛先、一時的な障害など) は、取り下げない。
+  if (active.length > 0) {
+    for (const request of requests) {
+      if (request.status !== 'new' && request.status !== 'presented') continue;
+      const target = packetReferenceFrom(request.ref);
+      if (!target) continue;
+      const job = openJobs.find(
+        (candidate) =>
+          candidate.prNumber === target.prNumber &&
+          candidate.headSha === target.headSha,
+      );
+      // 先頭コミットが変わった、マージされた。
+      if (!job) {
+        await withdraw(request, target.prNumber);
+        continue;
+      }
+      // PR がマージされずに閉じられた (M-1)。検査の結果が、依頼を出したときと
+      // 変わった (H-5。依頼を出し直す)。
+      try {
+        const pr = await viewPr(reader, target.prNumber);
+        if (pr.state === 'CLOSED') {
+          await withdraw(request, target.prNumber);
+          continue;
+        }
+        if (pr.state !== 'OPEN' || pr.headRefOid !== target.headSha) continue;
+        const checks = summarizeChecks(await prChecks(reader, target.prNumber));
+        if (checks.status === 'pending') continue;
+        const offered = request.options.includes(MERGE_CHOICE);
+        if (offered !== (checks.status === 'passed')) {
+          await withdraw(request, target.prNumber);
+        }
+      } catch (error) {
+        failed += 1;
+        rows.push({
+          jobId: job.id,
+          prNumber: target.prNumber,
+          result: `failed(${errorKind(error)})`,
+        });
+      }
     }
   }
 
-  // 2. 新しい依頼。同じ ref の依頼が (取り下げたものも含め) あれば、出さない。
+  // 2. 新しい依頼。同じ ref の依頼が、取り下げていないものにあれば出さない。
   const existingRefs = new Set(
-    requests.map((request) => request.ref).filter((ref) => ref !== null),
+    requests
+      .filter(
+        (request) =>
+          request.status !== 'withdrawn' && !withdrawnIds.has(request.id),
+      )
+      .map((request) => request.ref)
+      .filter((ref) => ref !== null),
   );
   const candidates = openJobs
     .filter(
@@ -243,11 +280,6 @@ async function runLocked(context: {
         !existingRefs.has(packetReference(job.prNumber!, job.headSha!)),
     )
     .sort((left, right) => left.id - right.id);
-  const reader: GitHubReader = {
-    process: io.process ?? new SpawnProcessPort(),
-    cwd: io.cwd ?? repositoryRoot(),
-    ...(io.wait ? { wait: io.wait } : {}),
-  };
   let handled = 0;
   for (const job of candidates) {
     if (handled >= context.limit) break;
@@ -259,9 +291,12 @@ async function runLocked(context: {
       result = `failed(${errorKind(error)})`;
     }
     if (result === 'waiting') continue;
-    handled += 1;
+    // 失敗した候補は上限に数えず、後ろの PR に進む (I-2)。
     if (result.startsWith('failed')) failed += 1;
-    else requested += 1;
+    else {
+      requested += 1;
+      handled += 1;
+    }
     rows.push({ jobId: job.id, prNumber: job.prNumber!, result });
   }
 
@@ -319,7 +354,7 @@ async function packetFor(context: {
   inbox: InboxClient;
   repositoryUrl: string;
   skipReview: boolean;
-  skipClassify: boolean;
+  classify: boolean;
   deadline: number;
   now: () => number;
   reader: GitHubReader;
@@ -350,10 +385,11 @@ async function packetFor(context: {
     item.proposal.id,
   );
 
-  // 区分: PR のコードを動かすので、検査がすべて通ったときだけ。
+  // 区分: PR のコードをこの Mac で動かすので、既定では実行しない (H-1)。
+  // `--classify` を明示したときだけ、検査がすべて通った PR で実行する。
   let classification: ClassificationOutcome;
-  if (context.skipClassify) {
-    classification = { status: 'skipped', reason: 'disabled' };
+  if (!context.classify) {
+    classification = { status: 'skipped', reason: 'not-requested' };
   } else if (checks.status !== 'passed') {
     classification = { status: 'skipped', reason: 'checks-not-passed' };
   } else {
@@ -402,21 +438,34 @@ async function packetFor(context: {
   const again = await viewPr(reader, prNumber);
   if (again.state !== 'OPEN' || again.headRefOid !== headSha) return 'waiting';
 
-  const id = await context.inbox.add({
-    kind: RULE_PR_KIND,
-    options: packetOptions(checks),
-    ref: packetReference(prNumber, headSha),
-    body: renderRulePrPacket({
-      item,
-      pr,
-      checks,
-      repositoryUrl: context.repositoryUrl,
-      reconciliation,
-      classification,
-      review,
-      shipping,
-    }),
-  });
+  const input: PacketInput = {
+    item,
+    pr,
+    checks,
+    repositoryUrl: context.repositoryUrl,
+    reconciliation,
+    classification,
+    review,
+    shipping,
+    createdAt: now(),
+  };
+  const add = (body: string) =>
+    context.inbox.add({
+      kind: RULE_PR_KIND,
+      options: packetOptions(checks),
+      ref: packetReference(prNumber, headSha),
+      body,
+    });
+  let id: string;
+  try {
+    id = await add(renderRulePrPacket(input));
+  } catch {
+    // 本文の上限などで足せなかった。AI のレビューを「載せられなかった」にして、
+    // 1 回だけ出し直す (I-2)。
+    id = await add(
+      renderRulePrPacket({ ...input, review: { status: 'omitted' } }),
+    );
+  }
   return `request:${id}${checks.status === 'passed' ? '' : '(checks-failed)'}`;
 }
 

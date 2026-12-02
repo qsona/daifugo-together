@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import type {
@@ -20,15 +20,24 @@ import {
   type GroupRunner,
   type RuleClassifier,
 } from './factory-classify.js';
-import { summarizeChecks, runsVerdict } from './factory-github.js';
 import {
+  deployRunAfter,
+  runsVerdict,
+  summarizeChecks,
+} from './factory-github.js';
+import {
+  adminUrlFromEnv,
   defaultInboxScript,
   InboxClient,
   type FetchLike,
 } from './factory-io.js';
 import { acquireLock } from './factory-judge.js';
 import { runFactoryMerge } from './factory-merge.js';
-import { packetReference, ruleNumber } from './factory-packet.js';
+import {
+  MAX_PACKET_BYTES,
+  packetReference,
+  ruleNumber,
+} from './factory-packet.js';
 import { repositoryUrlFrom, runFactoryPackets } from './factory-packets.js';
 import {
   parsePrReview,
@@ -98,6 +107,7 @@ interface FakeRun {
   headSha: string;
   headBranch: string;
   createdAt: string;
+  updatedAt?: string;
 }
 
 interface World {
@@ -119,6 +129,10 @@ interface World {
   /** 2 回目の `git fetch` のあとに main を動かす (CI を確かめたあとで動いた場合)。 */
   moveMainOnFetch: string | null;
   login: string;
+  /** `gh pr view` が失敗する PR の番号。 */
+  failingPrs: Set<number>;
+  /** 一覧に足すジョブ (ジョブ 7 のほかに)。 */
+  extraJobs: PipelineJob[];
   writes: string[];
   commands: string[];
   enables: number;
@@ -177,6 +191,8 @@ function world(overrides: Partial<World> = {}): World {
     },
     moveMainOnFetch: null,
     login: 'qsona',
+    failingPrs: new Set(),
+    extraJobs: [],
     writes: [],
     commands: [],
     enables: 0,
@@ -241,6 +257,7 @@ function processFor(state: World): ProcessPort {
         return ok(`${state.login}\n`);
       }
       if (command === 'gh' && args[0] === 'pr' && args[1] === 'view') {
+        if (state.failingPrs.has(Number(args[2]))) return ok('', 1);
         return ok(
           JSON.stringify({
             number: Number(args[2]),
@@ -282,15 +299,20 @@ function processFor(state: World): ProcessPort {
       }
       if (command === 'gh' && args[0] === 'run' && args[1] === 'list') {
         const workflow = args[args.indexOf('--workflow') + 1];
-        const commit = args[args.indexOf('--commit') + 1];
+        const commit = args.includes('--commit')
+          ? args[args.indexOf('--commit') + 1]
+          : null;
         return ok(
           JSON.stringify(
             state.runs
               .filter(
-                (run) => run.workflow === workflow && run.headSha === commit,
+                (run) =>
+                  run.workflow === workflow &&
+                  (commit === null || run.headSha === commit),
               )
               .map((run) => ({
                 ...run,
+                updatedAt: run.updatedAt ?? run.createdAt,
                 workflow: undefined,
                 displayTitle: CHAIN_MARK.commit,
               })),
@@ -379,9 +401,9 @@ function adminFor(
         );
       }
       const phases = (url.searchParams.get('phase') ?? '').split(',');
-      const jobs = phases.includes(state.job.phase)
-        ? [{ ...state.job, errorNote: undefined }]
-        : [];
+      const jobs = [...state.extraJobs, state.job]
+        .filter((job) => phases.includes(job.phase))
+        .map((job) => ({ ...job, errorNote: undefined }));
       return response(200, { items: jobs });
     }
     if (url.pathname === `/admin/pipeline/jobs/${String(state.job.id)}`) {
@@ -588,7 +610,9 @@ describe('factory:packets(受け入れ条件 1〜4)', () => {
     const dir = inboxDir();
     const classifier = fakeClassifier();
     const claude = fakeReviewer();
-    const first = await packets(state, dir, { classifier, claude });
+    const first = await packets(state, dir, { classifier, claude }, [
+      '--classify',
+    ]);
     expect(first.code).toBe(0);
     expectQuiet(first.text());
     expect(first.out.join('')).toMatch(
@@ -602,7 +626,9 @@ describe('factory:packets(受け入れ条件 1〜4)', () => {
       ref: packetReference(12, HEAD),
     });
     // 二度目は足さない (モデルも区分も呼ばない)。
-    const second = await packets(state, dir, { classifier, claude });
+    const second = await packets(state, dir, { classifier, claude }, [
+      '--classify',
+    ]);
     expect(second.out.join('')).toBe('NONE\n');
     expect(classifier.calls).toHaveLength(1);
     expect(claude.prompts).toHaveLength(1);
@@ -618,13 +644,27 @@ describe('factory:packets(受け入れ条件 1〜4)', () => {
   it('本文: 見出しは PR とルールの番号だけ。外から来た文章はすべて引用で、材料がそろっている', async () => {
     const state = world();
     const dir = inboxDir();
-    await packets(state, dir, {
-      classifier: fakeClassifier(),
-      claude: fakeReviewer(),
-    });
+    await packets(
+      state,
+      dir,
+      {
+        classifier: fakeClassifier(),
+        claude: fakeReviewer(),
+        now: () => Date.parse('2026-12-02T03:04:00Z'),
+      },
+      ['--classify'],
+    );
     const [request] = await inbox(dir).list();
     const body = (request as unknown as { body: string }).body;
     const lines = body.split('\n');
+    // 作った日時 (日本時間) と、出荷のときの注意 (M-4)。
+    expect(body).toContain(
+      '- この依頼を作った日時: 2026-12-02 12:04(日本時間)',
+    );
+    expect(body).toContain(
+      'main にあって release にないコミット(この依頼を作った時点): 1 件',
+    );
+    expect(body).toContain('出荷のときは、その時点の main の先端が出る');
     expect(lines[0]).toBe('# ルールの PR の承認: PR #12(r0042)');
     expect(lines[0]).not.toContain(CHAIN_MARK.slug);
     // 外から来た文章の行は、すべて `> ` の引用の中にある。
@@ -660,7 +700,6 @@ describe('factory:packets(受け入れ条件 1〜4)', () => {
     expect(body).toContain('https://github.com/qsona/daifugo-together/pull/12');
     expect(body).toContain(`\`${HEAD}\``);
     expect(body).toContain('+120 / -3(2 ファイル)');
-    expect(body).toContain('一緒に本番に出るルール以外の変更: 1 件');
     expect(body).toContain('照合 #3');
     expect(body).toContain('提案がルールになったよ！');
     expect(body).toContain('`merge`: この PR を');
@@ -671,10 +710,12 @@ describe('factory:packets(受け入れ条件 1〜4)', () => {
     state.checks[2] = { name: 'rule-tests', bucket: 'fail' };
     const dir = inboxDir();
     const classifier = fakeClassifier();
-    const result = await packets(state, dir, {
-      classifier,
-      claude: fakeReviewer(),
-    });
+    const result = await packets(
+      state,
+      dir,
+      { classifier, claude: fakeReviewer() },
+      ['--classify'],
+    );
     expect(result.out.join('')).toContain('(checks-failed)');
     const [request] = await inbox(dir).list();
     expect(request!.options).toEqual([]);
@@ -1024,20 +1065,48 @@ async function merge(
   dir: string,
   id: string,
   env: Record<string, string> = {},
+  pr = '12',
 ) {
   const io = capture();
-  const code = await runFactoryMerge(['--request', id, '--inbox-dir', dir], {
-    ...io,
-    env: { ...ENV, ...env },
-    fetch: adminFor(state),
-    process: processFor(state),
-    cwd: '/nonexistent-repository',
-    wait: noWait,
-  });
+  const code = await runFactoryMerge(
+    ['--request', id, '--pr', pr, '--inbox-dir', dir],
+    {
+      ...io,
+      env: { ...ENV, ...env },
+      fetch: adminFor(state),
+      process: processFor(state),
+      cwd: '/nonexistent-repository',
+      wait: noWait,
+    },
+  );
   return { code, ...io };
 }
 
 describe('factory:merge(受け入れ条件 5)', () => {
+  it('--pr は必須で、依頼の PR の番号と違えばマージしない(M-3)', async () => {
+    const state = world();
+    const dir = inboxDir();
+    const id = await answeredPacket(dir, { choice: 'merge' });
+    const mismatch = await merge(state, dir, id, {}, '13');
+    expect(mismatch.out.join('')).toBe('NOOP pr-mismatch\n');
+    expect(state.commands).toEqual([]);
+    const io = capture();
+    expect(
+      await runFactoryMerge(['--request', id, '--inbox-dir', dir], {
+        ...io,
+        env: ENV,
+      }),
+    ).toBe(1);
+    expect(io.err.join('')).toBe('ERROR usage-pr\n');
+    const bad = capture();
+    await runFactoryMerge(['--request', id, '--pr', '0', '--inbox-dir', dir], {
+      ...bad,
+      env: ENV,
+    });
+    expect(bad.err.join('')).toBe('ERROR usage-pr\n');
+    expect(state.writes).toEqual([]);
+  });
+
   it('すべて確かめてから、先頭コミットを指定してマージする', async () => {
     const state = world();
     const dir = inboxDir();
@@ -1145,15 +1214,20 @@ describe('factory:merge(受け入れ条件 5)', () => {
 
   it('答えが merge でない、答えがない、種類が違う、ジョブのない PR は、GitHub を見ずに何もしない', async () => {
     const dir = inboxDir();
-    const cases: Array<[Promise<string>, string]> = [
-      [answeredPacket(dir, { text: 'まだ' }), 'text-only-answer'],
-      [answeredPacket(dir, { ref: packetReference(13, HEAD) }), 'not-answered'],
+    const cases: Array<[Promise<string>, string, string]> = [
+      [answeredPacket(dir, { text: 'まだ' }), 'text-only-answer', '12'],
+      [
+        answeredPacket(dir, { ref: packetReference(13, HEAD) }),
+        'not-answered',
+        '13',
+      ],
       [
         answeredPacket(dir, {
           choice: 'merge',
           ref: packetReference(99, HEAD),
         }),
         'job-not-found',
+        '99',
       ],
       [
         answeredPacket(dir, {
@@ -1162,11 +1236,12 @@ describe('factory:merge(受け入れ条件 5)', () => {
           ref: packetReference(14, HEAD),
         }),
         'not-a-rule-pr-request',
+        '14',
       ],
     ];
-    for (const [pending, reason] of cases) {
+    for (const [pending, reason, pr] of cases) {
       const state = world();
-      const result = await merge(state, dir, await pending);
+      const result = await merge(state, dir, await pending, {}, pr);
       expect(result.out.join('')).toBe(`NOOP ${reason}\n`);
       expect(state.commands).toEqual([]);
     }
@@ -1181,10 +1256,13 @@ describe('factory:merge(受け入れ条件 5)', () => {
     expect(state.writes).toEqual([]);
     const io = capture();
     expect(
-      await runFactoryMerge(['--request', id, '--inbox-dir', dir, '--force'], {
-        ...io,
-        env: ENV,
-      }),
+      await runFactoryMerge(
+        ['--request', id, '--pr', '12', '--inbox-dir', dir, '--force'],
+        {
+          ...io,
+          env: ENV,
+        },
+      ),
     ).toBe(1);
     expect(io.err.join('')).toBe('ERROR usage-unknown-argument\n');
   });
@@ -1601,6 +1679,417 @@ describe('factory:advance(受け入れ条件 6〜9)', () => {
   });
 });
 
+// ---------------------------------------------------------------------------
+// 完了レビューへの対応 (2026-12-02)
+
+describe('完了レビューへの対応: factory:packets', () => {
+  it('H-1: 既定では区分を実行せず、載せていないと書く', async () => {
+    const state = world();
+    const dir = inboxDir();
+    const classifier = fakeClassifier();
+    await packets(state, dir, { classifier, claude: fakeReviewer() });
+    expect(classifier.calls).toEqual([]);
+    const [request] = await inbox(dir).list();
+    const body = (request as unknown as { body: string }).body;
+    expect(body).toContain(
+      'この Mac では PR のコードを実行しないため、区分は載せていない',
+    );
+    // --skip-classify は、もう受け付けない。
+    const old = await packets(state, inboxDir(), {}, ['--skip-classify']);
+    expect(old.err.join('')).toBe('ERROR usage-unknown-argument\n');
+  });
+
+  it('M-1: マージされずに閉じた PR の、答えていない依頼を取り下げる', async () => {
+    const state = world();
+    const dir = inboxDir();
+    await packets(state, dir, { claude: fakeReviewer() });
+    state.pr.state = 'CLOSED';
+    const result = await packets(state, dir, { claude: fakeReviewer() });
+    expect(result.out.join('')).toMatch(/withdrawn=1/u);
+    const [request] = await inbox(dir).list();
+    expect(request!.status).toBe('withdrawn');
+    // 閉じた PR に、新しい依頼は出さない。
+    expect(await inbox(dir).list()).toHaveLength(1);
+  });
+
+  it('M-2: 重複は取り下げていない依頼だけで数える。ジョブの一覧が空なら取り下げない', async () => {
+    const state = world();
+    const dir = inboxDir();
+    await packets(state, dir, { claude: fakeReviewer() });
+    const [first] = await inbox(dir).list();
+    await inbox(dir).withdraw(first!.id);
+    const again = await packets(state, dir, { claude: fakeReviewer() });
+    expect(again.out.join('')).toMatch(/requested=1/u);
+    const live = (await inbox(dir).list()).filter(
+      (request) => request.status !== 'withdrawn',
+    );
+    expect(live).toHaveLength(1);
+    // 一覧が空で返った (宛先の誤りや一時的な障害): 依頼を取り下げない。
+    state.job = { ...state.job, phase: 'implementing' };
+    const empty = await packets(state, dir, { claude: fakeReviewer() });
+    expect(empty.out.join('')).toBe('NONE\n');
+    expect(
+      (await inbox(dir).list()).filter(
+        (request) => request.status !== 'withdrawn',
+      ),
+    ).toHaveLength(1);
+  });
+
+  it('M-2: 管理 API の宛先がなければ、既定の手元に向けずに config-admin-url で止まる', async () => {
+    const state = world();
+    for (const run of [
+      () =>
+        runFactoryPackets(['--inbox-dir', inboxDir()], {
+          ...capture(),
+          env: { ...ENV, DAIFUGO_ADMIN_URL: '' },
+          process: processFor(state),
+        }),
+      () =>
+        runFactoryAdvance([], {
+          ...capture(),
+          env: { ...ENV, DAIFUGO_ADMIN_URL: '' },
+          process: processFor(state),
+          notices: writeOnlyNotices(),
+        }),
+    ]) {
+      expect(await run()).toBe(1);
+    }
+    const io = capture();
+    await runFactoryAdvance([], {
+      ...io,
+      env: { ...ENV, DAIFUGO_ADMIN_URL: '' },
+      notices: writeOnlyNotices(),
+    });
+    expect(io.err.join('')).toBe('ERROR config-admin-url\n');
+    // ADMIN_PIPELINE_URL があれば、それを使う。
+    expect(
+      adminUrlFromEnv({ ADMIN_PIPELINE_URL: 'http://127.0.0.1:9' }).toString(),
+    ).toBe('http://127.0.0.1:9/');
+    expect(() => adminUrlFromEnv({})).toThrow('config-admin-url');
+    expect(() => adminUrlFromEnv({ DAIFUGO_ADMIN_URL: 'file:///x' })).toThrow(
+      'config-admin-url',
+    );
+    expect(state.commands).toEqual([]);
+  });
+
+  it('H-5: 検査に失敗して出した依頼は、同じ先頭コミットで検査が通ったら取り下げて出し直す(merge つき)', async () => {
+    const state = world();
+    state.checks[2] = { name: 'rule-tests', bucket: 'fail' };
+    const dir = inboxDir();
+    await packets(state, dir, { claude: fakeReviewer() });
+    expect((await inbox(dir).list())[0]!.options).toEqual([]);
+    // 変わらなければ、何もしない。
+    expect(
+      (await packets(state, dir, { claude: fakeReviewer() })).out.join(''),
+    ).toBe('NONE\n');
+    state.checks[2] = { name: 'rule-tests', bucket: 'pass' };
+    const result = await packets(state, dir, { claude: fakeReviewer() });
+    expect(result.out.join('')).toMatch(/requested=1 withdrawn=1/u);
+    const requests = await inbox(dir).list();
+    expect(
+      requests.map((request) => [request.status, request.options]).sort(),
+    ).toEqual(
+      [
+        ['new', ['merge']],
+        ['withdrawn', []],
+      ].sort(),
+    );
+    expect(new Set(requests.map((request) => request.ref))).toEqual(
+      new Set([packetReference(12, HEAD)]),
+    );
+  });
+
+  it('I-2: 指摘 20 件 × 1,000 文字でも、本文を上限に収めて依頼を出す', async () => {
+    const state = world();
+    const dir = inboxDir();
+    const long = `${CHAIN_MARK.review}${'長い指摘の文。'.repeat(160)}`.slice(
+      0,
+      1000,
+    );
+    const findings = Array.from({ length: 20 }, () => ({
+      severity: 'low',
+      aspect: 'wording',
+      location: 'rule.ts',
+      message: long,
+    }));
+    state.commits = Array.from({ length: 50 }, (_, index) => ({
+      sha: index.toString(16).padStart(40, '0'),
+      subject: `${CHAIN_MARK.commit} ${'題'.repeat(200)}`,
+    }));
+    const result = await packets(state, dir, {
+      claude: fakeReviewer(JSON.stringify({ findings })),
+    });
+    expect(result.out.join('')).toMatch(/requested=1/u);
+    const [request] = await inbox(dir).list();
+    const body = (request as unknown as { body: string }).body;
+    expect(Buffer.byteLength(body)).toBeLessThanOrEqual(MAX_PACKET_BYTES);
+    expect(body).toContain(
+      '本文が窓口の上限を超えるため、引用と一覧を短く切った',
+    );
+    expect(body).toMatch(/指摘 20 件のうち \d+ 件だけを載せた/u);
+    // 切っても、外から来た文章は引用の中だけ。
+    for (const line of body.split('\n')) {
+      if (
+        line.includes(CHAIN_MARK.review) ||
+        line.includes(CHAIN_MARK.commit)
+      ) {
+        expect(line.startsWith('> ')).toBe(true);
+      }
+    }
+  });
+
+  it('I-2: 窓口に足せなければ、レビューを載せずに 1 回だけ出し直す', async () => {
+    const state = world();
+    const dir = inboxDir();
+    const real = inbox(dir);
+    const bodies: string[] = [];
+    let attempts = 0;
+    const flaky = Object.assign(Object.create(real) as InboxClient, {
+      list: () => real.list(),
+      withdraw: (id: string) => real.withdraw(id),
+      add: (input: Parameters<InboxClient['add']>[0]) => {
+        attempts += 1;
+        bodies.push(input.body);
+        if (attempts === 1) return Promise.reject(new Error('inbox-add'));
+        return real.add(input);
+      },
+    });
+    const result = await packets(state, dir, {
+      inbox: flaky,
+      claude: fakeReviewer(),
+    });
+    expect(result.out.join('')).toMatch(/requested=1/u);
+    expect(attempts).toBe(2);
+    expect(bodies[1]).toContain('AI によるレビューの指摘は、載せられなかった');
+    expect(bodies[1]).not.toContain(CHAIN_MARK.review);
+  });
+
+  it('I-2: 失敗した候補は上限に数えず、後ろの PR に進む', async () => {
+    const state = world();
+    state.extraJobs = [
+      {
+        ...state.job,
+        id: 6,
+        prNumber: 11,
+        ruleId: 'r0041-other',
+        branch: 'rule/r0041-other',
+      },
+    ];
+    state.failingPrs.add(11);
+    const dir = inboxDir();
+    const result = await packets(state, dir, { claude: fakeReviewer() });
+    expect(result.out.join('')).toMatch(
+      /^PACKETS requested=1 withdrawn=0 failed=1\njob:6\tpr:11\tfailed\(gh-pr-view\)\njob:7\tpr:12\trequest:R-/u,
+    );
+  });
+});
+
+describe('完了レビューへの対応: factory:advance(I-1 デプロイの実行の結び方)', () => {
+  /** release の CI は成功。本番はまだ前の版。 */
+  function releasedWorld(): World {
+    const state = mergedWorld();
+    state.refs.release = BUMP;
+    state.rule = {
+      found: true,
+      status: 'disabled',
+      disabledReason: 'pending_enable',
+      current: null,
+    };
+    state.runs.push(
+      run('ci.yml', BUMP, {
+        databaseId: 100,
+        headBranch: 'release',
+        createdAt: '2026-12-02T01:00:00Z',
+        updatedAt: '2026-12-02T01:20:00Z',
+      }),
+    );
+    return state;
+  }
+
+  it('release の CI のあとで main が進み、デプロイの実行の headSha が main の先頭でも、失敗を知らせる', async () => {
+    const state = releasedWorld();
+    state.runs.push(
+      run('deploy.yml', OTHER, {
+        databaseId: 101,
+        event: 'workflow_run',
+        conclusion: 'failure',
+        createdAt: '2026-12-02T01:20:05Z',
+      }),
+    );
+    const result = await advance(state);
+    expect(result.notices.calls.map((call) => call.ref)).toEqual([
+      `deploy-failed:${BUMP}`,
+    ]);
+    expect(result.notices.calls[0]!.body).toContain('/actions/runs/101');
+  });
+
+  it('同じ headSha の古い成功したデプロイは拾わない(誤った release-not-live を出さない)', async () => {
+    const state = releasedWorld();
+    state.runs.push(
+      // release の CI より前の、古いデプロイ (同じコミットを前に出したとき)。
+      run('deploy.yml', BUMP, {
+        databaseId: 90,
+        event: 'workflow_run',
+        createdAt: '2026-12-01T10:00:00Z',
+      }),
+    );
+    const late = await advance(
+      state,
+      writeOnlyNotices(),
+      Date.parse('2026-12-02T05:00:00Z'),
+    );
+    expect(late.out.join('')).toBe('NONE\n');
+    expect(late.notices.calls).toEqual([]);
+    // 新しいデプロイが成功して 20 分たっても一致しなければ、知らせる。
+    state.runs.push(
+      run('deploy.yml', OTHER, {
+        databaseId: 102,
+        event: 'workflow_run',
+        createdAt: '2026-12-02T01:20:30Z',
+      }),
+    );
+    const after = await advance(
+      state,
+      writeOnlyNotices(),
+      Date.parse('2026-12-02T05:00:00Z'),
+    );
+    expect(after.notices.calls.map((call) => call.ref)).toEqual([
+      `release-not-live:7@${MERGE}`,
+    ]);
+  });
+
+  it('デプロイの実行の結び方: release の CI のあとで最初に作られた workflow_run', () => {
+    const ci = {
+      id: 1,
+      event: 'push',
+      status: 'completed',
+      conclusion: 'success',
+      headSha: BUMP,
+      headBranch: 'release',
+      createdAt: '2026-12-02T01:00:00Z',
+      updatedAt: '2026-12-02T01:20:00Z',
+    };
+    const deploy = (id: number, createdAt: string, event = 'workflow_run') => ({
+      ...ci,
+      id,
+      event,
+      headSha: OTHER,
+      headBranch: 'main',
+      createdAt,
+      updatedAt: createdAt,
+    });
+    expect(
+      deployRunAfter(ci, [
+        deploy(3, '2026-12-02T02:00:00Z'),
+        deploy(2, '2026-12-02T01:20:10Z'),
+        deploy(4, '2026-12-02T01:20:01Z', 'workflow_dispatch'),
+        deploy(1, '2026-12-01T00:00:00Z'),
+      ])?.id,
+    ).toBe(2);
+    expect(deployRunAfter(ci, [deploy(1, '2026-12-01T00:00:00Z')])).toBeNull();
+  });
+});
+
+describe('完了レビューへの対応: H-3 作業中のチェックアウトでは動かさない', () => {
+  type Spawn = (
+    command: string,
+    args: string[],
+  ) => { status: number; stdout: string; error?: Error };
+  const load = async () =>
+    (await import(
+      new URL('../scripts/factory-checkout.mjs', import.meta.url).href
+    )) as {
+      checkoutProblem: (
+        root: string,
+        env: Record<string, string>,
+        run: Spawn,
+      ) => string | null;
+    };
+  const fakeGit =
+    (branch: string, status: string): Spawn =>
+    (_command, args) =>
+      args.includes('symbolic-ref')
+        ? { status: 0, stdout: `${branch}\n` }
+        : { status: 0, stdout: status };
+
+  it('main で、packages/ にコミットしていない変更がなければ通す。そうでなければ checkout-not-clean', async () => {
+    const { checkoutProblem } = await load();
+    const calls: string[][] = [];
+    const spy: Spawn = (command, args) => {
+      calls.push([command, ...args]);
+      return fakeGit('main', '')(command, args);
+    };
+    expect(checkoutProblem('/repo', {}, spy)).toBeNull();
+    // packages/ の下だけを見る (docs/ などの変更は見ない)。
+    expect(calls[1]).toEqual([
+      'git',
+      '-C',
+      '/repo',
+      'status',
+      '--porcelain=v1',
+      '--untracked-files=all',
+      '--',
+      'packages/',
+    ]);
+    expect(checkoutProblem('/repo', {}, fakeGit('feature/x', ''))).toBe(
+      'checkout-not-clean',
+    );
+    expect(
+      checkoutProblem(
+        '/repo',
+        {},
+        fakeGit('main', ' M packages/core/src/a.ts\n'),
+      ),
+    ).toBe('checkout-not-clean');
+    expect(
+      checkoutProblem('/repo', {}, fakeGit('main', '?? packages/rules/x.ts\n')),
+    ).toBe('checkout-not-clean');
+    expect(
+      checkoutProblem('/repo', {}, () => ({ status: 128, stdout: '' })),
+    ).toBe('checkout-not-clean');
+    expect(
+      checkoutProblem(
+        '/repo',
+        { DAIFUGO_FACTORY_SKIP_CHECKOUT_CHECK: '1' },
+        fakeGit('feature/x', 'x'),
+      ),
+    ).toBeNull();
+  });
+
+  it('run-cli.mjs が、工場の 5 つの入口だけ、build の前に検査する', () => {
+    const runner = readFileSync(
+      new URL('../scripts/run-cli.mjs', import.meta.url),
+      'utf8',
+    );
+    for (const entry of [
+      'factory-judge-cli.js',
+      'factory-confirm-cli.js',
+      'factory-packets-cli.js',
+      'factory-merge-cli.js',
+      'factory-advance-cli.js',
+    ]) {
+      expect(runner).toContain(`'dist/${entry}'`);
+    }
+    const quiet = runner.slice(
+      runner.indexOf('if (QUIET_TARGETS.has(target))'),
+    );
+    expect(quiet.indexOf('checkoutProblem(repositoryRoot)')).toBeGreaterThan(0);
+    expect(quiet.indexOf('checkoutProblem(repositoryRoot)')).toBeLessThan(
+      quiet.indexOf('buildIsStale()'),
+    );
+    // 検査を切る変数は、定期タスクの手順書に書かない。
+    for (const doc of [
+      '../../../docs/factory/rule-pr-chain.md',
+      '../../../docs/factory/judge-station.md',
+      '../../../docs/review-inbox/runbook-details.md',
+    ]) {
+      expect(readFileSync(new URL(doc, import.meta.url), 'utf8')).not.toContain(
+        'DAIFUGO_FACTORY_SKIP_CHECKOUT_CHECK',
+      );
+    }
+  });
+});
+
 describe('小さな部品', () => {
   it('ルールの番号だけを出す', () => {
     expect(ruleNumber(RULE_ID)).toBe('r0042');
@@ -1627,6 +2116,7 @@ describe('小さな部品', () => {
       event: 'push',
       headSha: HEAD,
       headBranch: 'main',
+      updatedAt: '2026-12-02T01:00:00Z',
     };
     expect(runsVerdict([]).state).toBe('none');
     expect(
