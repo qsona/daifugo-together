@@ -1128,6 +1128,7 @@ const ATTENDED = [
   `${NODE}/lessons.mjs publish --id <教訓の番号>`,
   'fnm exec --using=26 node /Users/qsona/projects/daifugo-together/packages/pipeline/scripts/run-cli.mjs dist/factory-confirm-cli.js --request <id> --inbox-dir /Users/qsona/dev-state/daifugo-together/inbox/',
   'fnm exec --using=26 node /Users/qsona/projects/daifugo-together/packages/pipeline/scripts/run-cli.mjs dist/factory-merge-cli.js --request <id> --pr <PR の番号> --inbox-dir /Users/qsona/dev-state/daifugo-together/inbox/',
+  'fnm exec --using=26 node /Users/qsona/projects/daifugo-together/packages/pipeline/scripts/run-cli.mjs dist/factory-implement-resolve-cli.js --request <id> --inbox-dir /Users/qsona/dev-state/daifugo-together/inbox/',
 ];
 
 describe('手順書(I-1・I-2・M-4・M-6・M-7・M-9・N-2・A-2)', () => {

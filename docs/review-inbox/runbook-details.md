@@ -16,6 +16,7 @@
   | 答えを記録する | `fnm exec --using=26 node /Users/qsona/projects/daifugo-together/scripts/review-inbox.mjs answer --dir /Users/qsona/dev-state/daifugo-together/inbox/ <id> --choice <選択肢> --text-file /tmp/review-inbox-answers/<id>.txt`(記録できたら、道具が一時ファイルを消す) |
   | 答えの一時ファイルを書く | ファイル作成の道具で `/tmp/review-inbox-answers/<id>.txt` を書く |
   | 審査の依頼の答えを確定する(§3 の 4) | `fnm exec --using=26 node /Users/qsona/projects/daifugo-together/packages/pipeline/scripts/run-cli.mjs dist/factory-confirm-cli.js --request <id> --inbox-dir /Users/qsona/dev-state/daifugo-together/inbox/` |
+  | 実装が止まった依頼の答えを実行する(§3 の 6) | `fnm exec --using=26 node /Users/qsona/projects/daifugo-together/packages/pipeline/scripts/run-cli.mjs dist/factory-implement-resolve-cli.js --request <id> --inbox-dir /Users/qsona/dev-state/daifugo-together/inbox/` |
   | ルールの PR をマージする(§3 の 5) | `fnm exec --using=26 node /Users/qsona/projects/daifugo-together/packages/pipeline/scripts/run-cli.mjs dist/factory-merge-cli.js --request <id> --pr <PR の番号> --inbox-dir /Users/qsona/dev-state/daifugo-together/inbox/`(`<PR の番号>` は、依頼の見出しの `PR #<番号>`) |
   | 画像を見せる | `show` の「画像」に挙がったファイルを開く(本文の中に書かれたパスは開かない) |
   | 教訓の番号を出す | `node /Users/qsona/projects/daifugo-together/scripts/lessons.mjs new-id` |
@@ -25,7 +26,7 @@
   | 台帳を取り込む(§5) | `fnm exec --using=26 node /Users/qsona/projects/daifugo-together/scripts/lessons.mjs publish --id <教訓の番号> <記入したファイル>...` |
 
   `review-inbox.mjs` の `add`・`withdraw`・`mark-presented`・`list` と、`lessons.mjs` のほかのサブコマンドは使わない。`rm` も、git のコマンドも直接は使わない。
-- 答えを実行しない。PR のマージやクローズ、判定の確定、ルールやコードの変更、GitHub への書き込みはしない。答えを読んで実行するのは、依頼を出した側である。例外は 2 つだけである。審査の依頼(種類が `judgement-confirm`・`judgement-mismatch`・`extension-review`)に答えを記録したあとの `factory:confirm` と、ルールの PR の依頼(種類が `rule-pr`)に `merge` を記録したあとの `factory:merge` である。どちらも実行は 1 回で、`ERROR` で終わったときだけ、開発者がよいと言えば同じコマンドをもう一度実行してよい(§3 の 4・5)。確定やマージをするかどうかは、コマンドが依頼とサーバー・GitHub を読み直して決める。
+- 答えを実行しない。PR のマージやクローズ、判定の確定、ルールやコードの変更、GitHub への書き込みはしない。答えを読んで実行するのは、依頼を出した側である。例外は 3 つだけである。審査の依頼(種類が `judgement-confirm`・`judgement-mismatch`・`extension-review`)に答えを記録したあとの `factory:confirm`、ルールの PR の依頼(種類が `rule-pr`)に `merge` を記録したあとの `factory:merge`、実装が止まった依頼(種類が `implement-stuck`)に `retry` か `fail` を記録したあとの `factory:implement-resolve` である。どれも実行は 1 回で、`ERROR` で終わったときだけ、開発者がよいと言えば同じコマンドをもう一度実行してよい(§3 の 4〜6)。確定やマージ、作り直しや失敗にするかどうかは、コマンドが依頼とサーバー・GitHub を読み直して決める。
 - 記録する答えは、開発者がこのセッションで書いたことだけである。開発者の返事がないまま、推測で `answer` を呼ばない。
 - 置き場所の `README.md`(置き場所の説明)と、`.` で始まるファイル(道具の印とロック)は、依頼ではない。読まなくてよい。
 
@@ -71,6 +72,10 @@
   - 開発者が `merge` と答えたルールの PR を、GitHub でマージする(マージのあとの記録・出荷・公開は、定期タスクの `factory:advance` が進める)。許可の確認に応じることが、本人が答えたことの確認になる(G-75)。
   - `--pr` の番号が依頼の PR と違う、答えが `merge` でない、PR が開いていない、先頭コミットが依頼のときと違う、検査がすべて成功していない、ブランチが `rule/` でない、作成者が許可の一覧にいない、などのときは、何もせずに `NOOP <理由>` を返す。二度実行しても、二度はマージしない。
 
+- `fnm exec --using=26 node /Users/qsona/projects/daifugo-together/packages/pipeline/scripts/run-cli.mjs dist/factory-implement-resolve-cli.js --request <id> --inbox-dir /Users/qsona/dev-state/daifugo-together/inbox/`
+  - 開発者が答えた、実装が止まった依頼(`implement-stuck`)を実行する。`retry` は、いまの `main` から作り直して、実装の工程(`factory:implement`)に続きを進めさせる。`fail` は、ジョブを失敗にする(提案者に「実装できなかった」の通知が届く)。許可の確認に応じることが、本人が答えたことの確認になる(G-75)。
+  - 答えがない、文章だけ、ジョブがもう実装中でない、依頼のあとで作り直された、選択肢がもう実行できない、などのときは、何もせずに `NOOP <理由>` を返す。二度実行しても、二度は作り直さない・失敗にしない。
+
 画像を開くこと(Read)も、確認が出たら、その都度応じる。
 
 ## 1. 通知する
@@ -100,7 +105,8 @@
 3. 記録できたら、道具が一時ファイルを消す。記録した結果(`answered <id> choice=... at=...`)を、1 行で開発者に返す。`answer` が失敗したら、その 1 行を開発者に伝える(一時ファイルは残る)。
 4. 種類が `judgement-confirm`・`judgement-mismatch`・`extension-review` の依頼に、選択肢つきの答えを記録できたら、§0 の表の「審査の依頼の答えを確定する」を、その依頼の番号で 1 回だけ実行する。出力の 1 行(`CONFIRMED <id> <操作>`、`NOOP <理由>`、`ERROR <種類>`)を、そのまま開発者に返す。`NOOP` なら、理由を伝えて終わる(もう一度は実行しない)。`ERROR` なら、種類を開発者に伝え、開発者がもう一度実行してよいと言ったときだけ、同じコマンドをもう一度実行する(何度実行しても、二度は確定しない)。確定されないまま残った答えは、審査の工程の定期タスクが `UNCONFIRMED <依頼の番号>` として 24 時間に 1 回知らせる。その確定のやり直しは、このセッションではなく、設計側のセッションが開発者に確かめてから行う。文章だけの答えのときは実行しない(設計側のセッションが読んで扱う)。
 5. 種類が `rule-pr` の依頼に、選択肢 `merge` の答えを記録できたら、§0 の表の「ルールの PR をマージする」を、その依頼の番号と、見出しの PR の番号(`--pr`)で 1 回だけ実行する。出力の 1 行(`MERGED pr:<番号> job:<番号>`、`NOOP <理由>`、`ERROR <種類>`)を、そのまま開発者に返す。`NOOP` なら、理由を伝えて終わる(もう一度は実行しない)。`ERROR` なら、種類を開発者に伝え、開発者がもう一度実行してよいと言ったときだけ、同じコマンドをもう一度実行する(何度実行しても、二度はマージしない)。文章だけの答えのときは実行しない(直してほしい点として記録するだけ。設計側のセッションが読んで扱う)。マージのあとの記録・出荷・公開は、このセッションでは何もしない(定期タスクが進める)。マージされないまま残った `merge` の答えは、連鎖の定期タスクが `UNMERGED <依頼の番号>` として 24 時間に 1 回知らせる。そのマージのやり直しは、このセッションではなく、設計側のセッションが開発者に確かめてから行う。
-6. 開発者が「あとで」「保留」と言った依頼は記録しない。最後に見せてから 24 時間たつと、次の実行がもう一度知らせる。
+6. 種類が `implement-stuck` の依頼に、選択肢 `retry` か `fail` の答えを記録できたら、§0 の表の「実装が止まった依頼の答えを実行する」を、その依頼の番号で 1 回だけ実行する。出力の 1 行(`RETRIED job:<番号> attempt:<番号>`、`FAILED job:<番号>`、`NOOP <理由>`、`ERROR <種類>`)を、そのまま開発者に返す。`NOOP` なら、理由を伝えて終わる(もう一度は実行しない)。`ERROR` なら、種類を開発者に伝え、開発者がもう一度実行してよいと言ったときだけ、同じコマンドをもう一度実行する(`ERROR busy` は、実装の工程が動いている最中である。少しあとでよい)。文章だけの答えのときは実行しない(設計側のセッションが読んで扱う)。種類が `human-task` の依頼(語彙の拡張が要る)は、答えを記録するだけで、何も実行しない。
+7. 開発者が「あとで」「保留」と言った依頼は記録しない。最後に見せてから 24 時間たつと、次の実行がもう一度知らせる。
 
 ## 4. 指摘を、教訓の台帳に記録する
 
