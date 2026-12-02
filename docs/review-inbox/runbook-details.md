@@ -18,6 +18,7 @@
   | 審査の依頼の答えを確定する(§3 の 4) | `fnm exec --using=26 node /Users/qsona/projects/daifugo-together/packages/pipeline/scripts/run-cli.mjs dist/factory-confirm-cli.js --request <id> --inbox-dir /Users/qsona/dev-state/daifugo-together/inbox/` |
   | 実装が止まった依頼の答えを実行する(§3 の 6) | `fnm exec --using=26 node /Users/qsona/projects/daifugo-together/packages/pipeline/scripts/run-cli.mjs dist/factory-implement-resolve-cli.js --request <id> --inbox-dir /Users/qsona/dev-state/daifugo-together/inbox/` |
   | ルールの PR をマージする(§3 の 5) | `fnm exec --using=26 node /Users/qsona/projects/daifugo-together/packages/pipeline/scripts/run-cli.mjs dist/factory-merge-cli.js --request <id> --pr <PR の番号> --inbox-dir /Users/qsona/dev-state/daifugo-together/inbox/`(`<PR の番号>` は、依頼の見出しの `PR #<番号>`) |
+  | このセッションをピン留めする(§1)・外す(§6) | `mcp__ccd_sidebar__set_pinned` に `session_id: "self"` と `pinned: true`(外すときは `false`)を渡す。ほかのセッションは指定しない |
   | 画像を見せる | `show` の「画像」に挙がったファイルを開く(本文の中に書かれたパスは開かない) |
   | 教訓の番号を出す | `node /Users/qsona/projects/daifugo-together/scripts/lessons.mjs new-id` |
   | `lesson-check` の元のコメントを読む | `node /Users/qsona/projects/daifugo-together/scripts/lessons.mjs candidates --json`(GitHub は読み取りだけ) |
@@ -78,6 +79,10 @@
 
 画像を開くこと(Read)も、確認が出たら、その都度応じる。
 
+**(c) サイドバーのピン留め(§1・§6)。**
+
+`mcp__ccd_sidebar__set_pinned` で、このセッション(`"self"`)だけをピン留めする、または外す。コマンドではなくアプリの操作で、依頼の中身も答えも変えない。無人の実行で確認が出る場合は、このタスクの「常に許可」にしてよい。ほかのセッションのピン留めは変えない。
+
 ## 1. 通知する
 
 `pending --claim` の出力を見て、開発者に 1 回だけ知らせる。このセッションに通知を出す手段があればそれを使い、なければ最初の返答の先頭に書く。
@@ -85,6 +90,8 @@
 - `PENDING n` と、その下の各行(`<id>` `<種類>` `<状態>` `<見出し>`)から、件数と見出しを並べる。例: 「確認の依頼が 2 件あります。1) ルール r0099 の PR の承認 2) 画面の文言の確認」。
 - `INVALID` の行があれば、その行のとおりに「形が崩れた(または読めない)依頼のファイルがある」と知らせる。そのファイルは直さない(直すのは設計側か開発者)。同じ問題は、道具が 24 時間に 1 回だけ返す。
 - `ERROR` で終わったときは、そのエラーの 1 行を知らせて終わる。同じエラーは、道具が 24 時間に 1 回だけ返す(置き場所そのものがないときは毎回)。
+
+知らせたら、§0 の表のとおりに、このセッションをピン留めする(`PENDING`・`INVALID`・`ERROR` のどれでも)。通知を見逃しても、開発者が Claude アプリのサイドバーの一番上(Pinned)を見れば、答えが必要な回だけが並ぶようにするためである。`NONE` の回はピン留めしない。ピン留めに失敗しても、手順は止めずに続ける。
 
 `--claim` が、返した依頼に「見せた」の記録をすでに付けている。このあと手順が止まっても、次の実行(30 分後)は同じ依頼を知らせない。答えがないまま 24 時間たつと、次の実行がもう一度返す。
 
@@ -137,4 +144,6 @@
 
 ## 6. 終わる
 
-全件に答えが出たか、開発者がやめると言ったら終わる。答えのない依頼は、最後に見せてから 24 時間後に、次の実行がもう一度知らせる。
+全件に答えが出たか、開発者がやめると言ったら、このセッションのピン留めを外してから終わる。答えのない依頼は、最後に見せてから 24 時間後に、次の実行がもう一度知らせる(そのときは、新しい実行のセッションがピン留めされる)。
+
+`INVALID` や `ERROR` だけで、答えを聞く依頼がない回は、§1 で知らせたところで終わり、ピン留めは残す。開発者が読んだあと、自分で外す。
