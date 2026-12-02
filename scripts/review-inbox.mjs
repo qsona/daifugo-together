@@ -107,8 +107,9 @@ const COMMENT_KEY = /^github:(issue-comment|review-comment|review):([1-9]\d*)$/;
  * - `<出来事>:<コミット>`、`<出来事>:<番号>@<コミット>`: 承認後の連鎖が止まったときの
  *   知らせ (factory:advance)。出来事は決まった語だけ。
  * - `implement:<ジョブ>@<試行>:<出来事>`: 実装の工程が止まったときの依頼と、
- *   同じ失敗が続いたときの知らせ (factory:implement)。出来事は決まった語か、
- *   `failing-<エラーの種類>`。
+ *   誰にも進められていないジョブの知らせ (factory:implement)。出来事は決まった語だけ。
+ * - `implement-run:<日付>:failing`: 実装の工程の実行の失敗が続いたときの知らせ
+ *   (1 日に 1 回)。
  */
 const REF_KEY = new RegExp(
   [
@@ -116,7 +117,8 @@ const REF_KEY = new RegExp(
     '^pr:[1-9]\\d{0,9}@[0-9a-f]{40}$',
     '^(?:main-ci-failed|release-ci-failed|deploy-failed|version-record-missing):[0-9a-f]{40}$',
     '^(?:pr-closed|merge-record-failed|deploy-blocked|release-check-failed|release-not-live):[1-9]\\d{0,9}@[0-9a-f]{40}$',
-    '^implement:[1-9]\\d{0,9}@[1-9]\\d{0,3}:(?:verify-exhausted|vocabulary-gap|secret-found|sandbox-unverified|failing-[a-z][a-z0-9-]{0,39})$',
+    '^implement:[1-9]\\d{0,9}@[1-9]\\d{0,3}:(?:verify-exhausted|vocabulary-gap|secret-found|sandbox-unverified|orphaned)$',
+    '^implement-run:\\d{8}:failing$',
   ].join('|'),
 );
 const IMAGE_PATH = /^\/[A-Za-z0-9._/-]+\.(png|jpe?g|gif|webp)$/i;
@@ -915,7 +917,7 @@ export function addRequest(
   }
   if (ref !== undefined && !REF_KEY.test(ref)) {
     throw new InboxError(
-      '--ref must look like reconciliation:<id>, pr:<number>@<sha>, <event>:<sha>, or implement:<job>@<attempt>:<event>',
+      '--ref must look like reconciliation:<id>, pr:<number>@<sha>, <event>:<sha>, implement:<job>@<attempt>:<event>, or implement-run:<date>:failing',
     );
   }
   if (once && ref === undefined) {

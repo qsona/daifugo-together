@@ -10,7 +10,9 @@ import { FactoryError } from './factory-errors.js';
  * macOS の `sandbox-exec` の中で実行する。Codex のモデルは使わない。
  *
  * - 通信はすべて断る。
- * - 書き込みは、検収用のディレクトリ (verify/) の中だけ。そのうえで、検収の対象の
+ * - 書き込みは、検収用のディレクトリ (verify/) の中の、検収が書く必要のある場所だけ
+ *   (VERIFY_WRITABLE と vite の一時・cache の場所)。node_modules の道具、設定のファイル、
+ *   packages/ の下のソースには書けない。そのうえで、検収の対象の
  *   2 ファイルと、その親のディレクトリ (verify/ まで) への書き込みを断る (書き換え、
  *   rename での差し替え、親のディレクトリの付け替えを防ぐ。M-3)。
  * - 読み取りは、禁止の一覧の方式: ホーム・主のチェックアウト・確認の窓口・$TMPDIR・
@@ -34,6 +36,41 @@ export interface SandboxPolicy {
   unreadable: readonly string[];
   /** 書き込みを断るファイル (検収の対象の 2 ファイル。workspace の中)。 */
   protectedFiles?: readonly string[];
+  /**
+   * 書き込みを許す場所 (workspace の中の相対パス)。指定すれば、workspace の全体では
+   * なく、ここと vite の一時・cache の場所 (どの深さの `node_modules/.vite`・
+   * `node_modules/.vite-temp` も) だけに書ける。省略すれば workspace の全体。
+   */
+  writable?: readonly string[];
+}
+
+/** 検収が書く必要のある場所 (2026-12-02 の実測で、6 項目がこれだけで通った)。 */
+export const VERIFY_WRITABLE = [
+  '.sandbox-home',
+  '.sandbox-tmp',
+  'packages/core/dist',
+  'packages/rules/generated',
+] as const;
+
+/** Seatbelt の正規表現の中で、パスを文字どおりに比べるための逃がし。 */
+function regexLiteral(path: string): string {
+  return path.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+}
+
+function writeRules(policy: SandboxPolicy): string {
+  const workspace = quote(policy.workspace);
+  if (policy.writable === undefined) return `(subpath ${workspace})`;
+  const root = resolve(policy.workspace);
+  return [
+    ...policy.writable.map((path) => {
+      const absolute = resolve(root, path);
+      if (!absolute.startsWith(`${root}/`)) {
+        throw new FactoryError('sandbox-path');
+      }
+      return `(subpath ${quote(absolute)})`;
+    }),
+    `(regex #"^${regexLiteral(root)}/(.*/)?node_modules/\\.vite(-temp)?(/|$)")`,
+  ].join(' ');
 }
 
 /** 守るファイルと、その親のディレクトリ (workspace まで)。 */
@@ -77,7 +114,7 @@ export function sandboxProfile(
     '(allow default)',
     '(deny network*)',
     '(deny file-write*)',
-    `(allow file-write* (subpath ${workspace}) (literal "/dev/null") (literal "/dev/tty") (regex #"^/dev/fd/"))`,
+    `(allow file-write* ${writeRules(policy)} (literal "/dev/null") (literal "/dev/tty") (regex #"^/dev/fd/"))`,
     ...policy.unreadable.map(
       (path) =>
         `(deny file-read-data file-read-xattr (subpath ${quote(path)}))`,

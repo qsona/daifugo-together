@@ -44,14 +44,40 @@ export interface JobState {
   stuck: { event: StuckEvent; requestId: string | null } | null;
   /** factory:implement-resolve が retry したあとの attempt (これと同じなら引き継ぐ)。 */
   adoptAttempt: number | null;
-  /** 続いている段階の失敗 (種類、続いた実行の回数、知らせたか)。 */
-  failure: { kind: string; count: number; notified: boolean } | null;
+  /** いまの Codex の作業ディレクトリの名前 (codex-<n>)。 */
+  codexDir: string | null;
+  /** この試行で作った Codex の作業ディレクトリの数 (名前の連番)。 */
+  codexSerial: number;
   updatedAt: number;
+}
+
+export interface RunFailures {
+  /** 実行の全体が失敗で終わった回数 (続けて)。 */
+  count: number;
+  /** 続いた失敗の種類 (決まった語)。 */
+  kinds: string[];
+  /** 知らせを出した日 (日本時間の YYYYMMDD)。 */
+  notifiedDay: string | null;
 }
 
 export interface StationState {
   version: 1;
   jobs: JobState[];
+  runFailures?: RunFailures;
+}
+
+function validRunFailures(value: unknown): value is RunFailures {
+  const failures = value as RunFailures | null;
+  return (
+    typeof failures === 'object' &&
+    failures !== null &&
+    Number.isSafeInteger(failures.count) &&
+    Array.isArray(failures.kinds) &&
+    failures.kinds.every((kind) => /^[a-z][a-z0-9-]{0,39}$/u.test(kind)) &&
+    (failures.notifiedDay === null ||
+      (typeof failures.notifiedDay === 'string' &&
+        /^\d{8}$/u.test(failures.notifiedDay)))
+  );
 }
 
 export const STATE_FILE_NAME = 'daifugo-factory-implement-state.json';
@@ -89,6 +115,7 @@ export function loadState(path: string): StationState {
     const parsed = JSON.parse(readFileSync(path, 'utf8')) as {
       version?: unknown;
       jobs?: unknown;
+      runFailures?: unknown;
     };
     if (parsed.version !== 1 || !Array.isArray(parsed.jobs)) {
       return { version: 1, jobs: [] };
@@ -100,8 +127,18 @@ export function loadState(path: string): StationState {
         hashes: job.hashes ?? null,
         stuck: job.stuck ?? null,
         adoptAttempt: job.adoptAttempt ?? null,
-        failure: job.failure ?? null,
+        codexDir:
+          typeof job.codexDir === 'string' &&
+          /^codex-\d{1,6}-[0-9a-f]{8}$/u.test(job.codexDir)
+            ? job.codexDir
+            : null,
+        codexSerial: Number.isSafeInteger(job.codexSerial)
+          ? job.codexSerial
+          : 0,
       })),
+      ...(validRunFailures(parsed.runFailures)
+        ? { runFailures: parsed.runFailures }
+        : {}),
     };
   } catch {
     return { version: 1, jobs: [] };
@@ -139,7 +176,8 @@ export function newJobState(
     hashes: null,
     stuck: null,
     adoptAttempt: null,
-    failure: null,
+    codexDir: null,
+    codexSerial: 0,
     updatedAt: now,
   };
 }

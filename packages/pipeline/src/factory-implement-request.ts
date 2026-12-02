@@ -46,13 +46,14 @@ const REFERENCE = new RegExp(
   'u',
 );
 
-/** 同じ種類の段階の失敗が続いたときの知らせの ref (M-7)。 */
-export function failureReference(
-  jobId: number,
-  attempt: number,
-  kind: string,
-): string {
-  return `implement:${String(jobId)}@${String(attempt)}:failing-${kind}`;
+/** 誰にも進められていない、この工程のジョブの知らせの ref (N-12)。 */
+export function orphanReference(jobId: number, attempt: number): string {
+  return `implement:${String(jobId)}@${String(attempt)}:orphaned`;
+}
+
+/** 実行の全体の失敗が続いたときの知らせの ref (1 日に 1 回。N-13)。 */
+export function runFailureReference(day: string): string {
+  return `implement-run:${day}:failing`;
 }
 
 /** 段階の失敗の種類の意味 (知らせの本文に書く)。 */
@@ -76,37 +77,62 @@ const FAILURE_MEANING: Record<string, string> = {
   network: '管理 API に届かない。',
 };
 
-export function renderFailureNotice(input: {
-  jobId: number;
-  ruleId: string;
-  attempt: number;
-  stage: string;
-  kind: string;
-  runs: number;
-}): string {
-  const meaning =
-    FAILURE_MEANING[input.kind] ??
-    (input.kind.startsWith('admin-api-')
+function meaningOf(kind: string): string {
+  return (
+    FAILURE_MEANING[kind] ??
+    (kind.startsWith('admin-api-')
       ? '管理 API がエラーを返した。'
-      : '決まった意味の説明がない種類。原因は、設計側のセッションが手で調べる。');
+      : '決まった意味の説明がない種類。原因は、設計側のセッションが手で調べる。')
+  );
+}
+
+export function renderRunFailureNotice(input: {
+  runs: number;
+  kinds: readonly string[];
+}): string {
   return `${[
-    `# 実装の工程が同じ失敗を繰り返している: ジョブ #${String(input.jobId)}(${ruleNumber(input.ruleId)})`,
+    `# 実装の工程の実行が ${String(input.runs)} 回続けて失敗している`,
     '',
     '## 何が起きているか',
     '',
-    `実装の工程(\`factory:implement\`)が、ジョブ #${String(input.jobId)}(試行 ${String(input.attempt)})の段階 \`${input.stage}\` で、同じ種類の失敗 \`${input.kind}\` を ${String(input.runs)} 回の実行で続けて出した。`,
+    `実装の工程(\`factory:implement\`)の定期の実行が、${String(input.runs)} 回続けて失敗で終わった(引き取りの前の確かめ、\`gh\` の一覧、管理 API、ジョブの段階の失敗を含む)。続いた失敗の種類:`,
     '',
-    `- \`${input.kind}\`: ${meaning}`,
+    ...input.kinds.map((kind) => `- \`${kind}\`: ${meaningOf(kind)}`),
+    '',
+    '## いまの状態',
+    '',
+    '- 実装の工程は、このあとも定期の実行のたびにやり直す。原因が直れば、そのまま進む(成功した実行で、数は 0 に戻る)。',
+    '- 進めている途中のジョブがあれば、そのジョブは `implementing` のまま。提案者には、まだ何も届いていない。',
+    '- 失敗が続くあいだ、この知らせは 1 日に 1 回まで届く。',
+    '',
+    '## すること',
+    '',
+    '選択肢はない。原因を直すのは、開発者か設計側のセッション(たとえば `codex-auth` なら、開発者がターミナルで Codex にログインし直す。`gh-login` なら `gh auth login`)。ジョブをやめるときは、設計側のセッションが開発者に確かめてから、手の経路(`implement:fail`)で失敗にする(提案者に「実装できなかった」の通知が出る)。',
+    '',
+    '文章で答えた場合は、記録だけする(設計側のセッションが読んで扱う)。',
+  ].join('\n')}\n`;
+}
+
+export function renderOrphanNotice(input: {
+  jobId: number;
+  ruleId: string;
+  attempt: number;
+}): string {
+  return `${[
+    `# 誰にも進められていない実装のジョブ: ジョブ #${String(input.jobId)}(${ruleNumber(input.ruleId)})`,
+    '',
+    '## 何が起きているか',
+    '',
+    `ジョブ #${String(input.jobId)}(試行 ${String(input.attempt)})は、実装の工程(\`factory:implement\`)が引き取ったか、工程の依頼への \`retry\` の答えで作り直されたジョブだが、工程の状態ファイルに引き継ぐ印がない(状態ファイルが消えた、壊れた、など)。工程は、開発者の手の経路のジョブと見分けられないので、このジョブを進めない。`,
     '',
     '## いまの状態',
     '',
     '- ジョブは `implementing` のまま。提案者には、まだ何も届いていない。',
-    '- 実装の工程は、このあとも定期の実行のたびにやり直す。原因が直れば、そのまま進む。',
-    '- このジョブが進んでいるあいだ、実装の工程は新しいジョブを引き取らない。',
+    '- 実装の工程は、条件を満たせば、ほかの `queued` のジョブを引き取る。',
     '',
     '## すること',
     '',
-    '選択肢はない。原因を直すのは、開発者か設計側のセッション(たとえば `codex-auth` なら、開発者がターミナルで Codex にログインし直す。`gh-login` なら `gh auth login`)。このジョブをやめるときは、設計側のセッションが開発者に確かめてから、手の経路(`implement:fail`)で失敗にする(提案者に「実装できなかった」の通知が出る)。',
+    '選択肢はない。設計側のセッションが、手の経路(`$implement-rule` の `implement:resume` または `implement:retry --kind administrative`)で扱う。',
     '',
     '文章で答えた場合は、記録だけする(設計側のセッションが読んで扱う)。',
   ].join('\n')}\n`;
