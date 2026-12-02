@@ -1,6 +1,6 @@
 # 工場: 審査の工程を無人で回す(2 つの AI の審査の実行と、開発者への確認)
 
-- 日付: 2026-12-02 / 状態: 実装完了(完了レビュー待ち)
+- 日付: 2026-12-02 / 状態: 完了(完了レビュー PASS / APPROVED、2026-12-02。再レビューを 1 回経た。定期タスクの登録と、実際の `claude -p` での確認は、開発者のログインのあとで設計側のセッションが行う)
 - 関連: [decision-log.md](../decision-log.md) G-35〜G-44・G-63・G-65・G-75・G-77・G-78、[software-factory-elements.md](../software-factory-elements.md) 要素 2、[2026-12-01-factory-dual-judgment.md](2026-12-01-factory-dual-judgment.md)、[2026-12-01-factory-review-inbox.md](2026-12-01-factory-review-inbox.md)
 - 依頼先: Claude Opus 5.5 の実装エージェント / レビュー: 完了レビューのみ
 
@@ -313,5 +313,7 @@ Claude の側の審査は、`claude -p`(画面なしでモデルを呼ぶ使い�
 | N-2 手順書の食い違い | runbook-details.md §0 の例外の文を、§3 の 4(`ERROR` のときは、開発者がよいと言えばもう一度実行してよい)に合わせた。`UNCONFIRMED` のあとは、定期タスク(審査)のセッションは出力をそのまま返すだけで確定のコマンドを実行せず、確定のやり直しは設計側のセッションが開発者に確かめてから `factory:confirm` を同じ依頼の番号で行う、と judge-station.md と runbook-details.md に書いた。judge-station.md の手順は「出力をそのまま返す」に 1 本化した |
 | N-3 間引きの印の時刻が、いまより先 | 印の時刻がいまより先なら、知らせる側に倒す。テストを 1 件足した |
 
-- 積み残しに足すもの: N-4、N-5(再レビューの Minor。設計側の指示により、直さずに積み残しとする。内容はレビューの記録を参照。この依頼の文面には内容が含まれていなかったため、ここでは番号だけを記す)。
+- 積み残し(再レビューの Minor。直していない)。
+  - N-4: 親のプロセスが SIGKILL で止められると、別のプロセスグループにした `claude` と `judge` は残る(SIGTERM・SIGINT・SIGHUP なら止まる)。残った `claude` の結果は記録されず、`judge` の記録はサーバーが重複を断る。一時ディレクトリは残る。本体の終了のあとにもグループを止めるので、pid が使い回された場合に、同じ利用者の別のグループへ届く余地が理論上ある。
+  - N-5: `ERROR build-failed` の経路は、実行では確かめていない。build の失敗の理由は出力しないので、原因は手で build して調べる。
 - `pnpm verify` は終了コード 0。テストの末尾は `Test Files  196 passed (196)` / `Tests  1702 passed (1702)`。
