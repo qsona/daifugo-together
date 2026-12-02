@@ -9,7 +9,7 @@ Claude アプリの定期タスクのセッションが読む。このセッシ�
    ```
 
 2. 出力が `NONE` の 1 行なら、`NONE` とだけ返して終わる。
-3. それ以外なら、出力をそのまま返して終わる(`STUCK` の行も、そのまま返す)。出力の行の意味を調べたり、ほかのコマンドを実行したりしない。`factory:implement-resolve` は実行しない。
+3. それ以外なら、出力をそのまま返して終わる(`STUCK`・`UNRESOLVED` の行も、そのまま返す)。出力の行の意味を調べたり、ほかのコマンドを実行したりしない。`factory:implement-resolve` は実行しない。
 
 ---
 
@@ -23,7 +23,7 @@ Claude アプリの定期タスクのセッションが読む。このセッシ�
 
 | 段階 | すること | 出力の `stage:` |
 |---|---|---|
-| 引き取り | 開いているルールの PR が 5 件未満で、この工程が進めている途中のジョブがなければ、いちばん古い `queued` のジョブを取る。`publish/` に main を clone し、既存の `prepareImplementation` と同じ遷移で scaffold を push して `implementing` にする(版は `cx02-v6`) | `claimed` |
+| 引き取り | 開いているルールの PR が 5 件未満で、この工程が進めている途中のジョブがなければ、いちばん古い `queued` のジョブを取る。取る前に、Codex の sandbox を確かめる(下の「Codex の sandbox」。通らなければ取らずに `ERROR sandbox-unverified`)。`publish/` に main を clone し、既存の `prepareImplementation` と同じ遷移で scaffold を push して `implementing` にする(版は `cx02-v6`) | `claimed` |
 | 準備 | `base/` に main を clone して install し、その複製を `codex/` にする。`codex/` からは `AGENTS.md`・`CLAUDE.md`・`.agents/`・`.claude/`・`.codex/` を取り除く | `prepared` |
 | 実装 | sandbox の確かめ(下の「Codex の sandbox」)のあと、`codex exec` を 1 回実行する。時間切れなら、次の実行が同じ `codex/` で続ける | `implemented`(時間切れは `implementing … codex:timeout`) |
 | 検収 | `codex/` から 2 ファイルだけを内容として読み、`base/` の新しい複製 `verify-<n>/` に写して、検収の sandbox の中で既存と同じ項目を通す。通らなければ、違反を `codex/VIOLATIONS.txt` に書いて実装に戻る(1 つの試行につき 3 回まで) | `verified`(落ちたら `rejected … round:<n>`) |
@@ -41,7 +41,8 @@ STUCK job:36 rule:r0042 event:verify-exhausted request:R-20261203-ab12cd
 ```
 
 - ジョブの段階の失敗(通信、clone、`codex` の認証など)は、`IMPLEMENT job:<番号> rule:<番号> stage:<段階> error:<種類>` の行を出し、終了コード 1 で終わる。状態はそのままで、次の実行がその段階からやり直す。
-- 全体の失敗は、標準エラーに `ERROR <種類>` の 1 行を出し、終了コード 1 で終わる。
+- 全体の失敗は、標準エラーに `ERROR <種類>` の 1 行を出し、終了コード 1 で終わる。それまでに出す行(`STUCK` など)があれば、先に標準出力に出す。
+- `UNRESOLVED <依頼の番号>`: `retry` か `fail` と答えたのに、ジョブが同じ試行の `implementing` のままの依頼(`factory:implement-resolve` が実行されなかった、`ERROR` で終わった)。実行はしない。同じ依頼は 24 時間に 1 回だけ出す(印は `IMPLEMENT_WORK_ROOT` の下の `daifugo-factory-implement-notices.json`)。定期タスクのセッションは、この行をそのまま返すだけ。やり直すのは設計側のセッションで、開発者に確かめてから、`factory:implement-resolve` を同じ依頼の番号で実行する(審査の工程の `UNCONFIRMED` と同じ)。
 - ほかの実行がロックを持っているとき(`$TMPDIR/daifugo-factory-implement.lock`)は `NONE`。止まった実行の残り(pid がいない、20 分より古い)は取り除く。
 - 置き場所の検査、管理 API の宛先の検査、`checkout-not-clean`、build の出力を出さないことは、ほかの `factory:*` の入口と同じ([rule-pr-chain.md](rule-pr-chain.md) の「許可」)。
 
@@ -51,7 +52,7 @@ STUCK job:36 rule:r0042 event:verify-exhausted request:R-20261203-ab12cd
 
 | 出来事 | いつ | 依頼の種類と選択肢 |
 |---|---|---|
-| `verify-exhausted` | 検収に 3 回落ちた。または Codex を 6 回実行しても検収まで届かなかった | `implement-stuck`: `retry`(失敗による作り直しが残っていれば)、`fail` |
+| `verify-exhausted` | 検収に 3 回落ちた。または Codex を 6 回実行しても検収まで届かなかった(時間切れも数える。認証や起動の失敗で終わった実行は数えない) | `implement-stuck`: `retry`(失敗による作り直しが残っていれば)、`fail` |
 | `vocabulary-gap` | Codex が、最後の文章の最後の行に `VOCABULARY_GAP` と書いた | `human-task`(選択肢なし)。語彙の拡張はしない |
 | `secret-found` | 公開の前の秘密の検査に当たった(push していない) | `implement-stuck`: `retry`、`fail` |
 | `sandbox-unverified` | sandbox の確かめに失敗した、`codex exec` の出力に Web 検索・MCP などの道具の項目が出た | `implement-stuck`: `retry`、`fail` |
@@ -115,14 +116,16 @@ macOS の `sandbox-exec` の中で、`verify-<n>/` に対して、既存の検�
 1. `prettier --check`(2 ファイル)
 2. `@daifugo/core` の build(`tsc -p tsconfig.build.json`)
 3. `@daifugo/rules` の registry の生成(`scripts/generate-registry.mjs`)と typecheck(`tsc --noEmit`)
-4. 対象のテスト(`vitest run packages/rules/<id>/rule.test.ts`)
+4. `rule.meta` と `meta.json` の一致(CI と同じ registry の検査。`vitest run packages/rules/src/registry-generator.test.ts -t meta.json`)
+5. 対象のテスト(`vitest run packages/rules/<id>/rule.test.ts`)
 
 あわせて、sandbox の外で、2 ファイルだけの差分(ルールのディレクトリに 4 つのファイルだけ)、`meta.json`・`SPEC.json` の不変、禁止の import と語、大きさ、`export const rule` を、既存の `inspectGeneratedRule` で `verify-<n>/` のコピーに対して確かめる(ファイルを読むだけ)。
 
 sandbox の profile:
 
 - 通信はすべて断る。書き込みは `verify-<n>/` の中だけ。
-- 中身の読み取りを断る: ホーム、主のチェックアウト、確認の窓口、`IMPLEMENT_WORK_ROOT`(`codex/`・`publish/`・状態ファイルを含む)。そのあとで、node の置き場所と `verify-<n>/` だけ読み取りを許す。ディレクトリの属性(stat)は許す。
+- 中身の読み取りを断る: ホーム、主のチェックアウト、確認の窓口、`$TMPDIR`、`/private/tmp`、`/Volumes`、`IMPLEMENT_WORK_ROOT`(`codex/`・`publish/`・状態ファイルを含む)。そのあとで、node の置き場所と `verify-<n>/` だけ読み取りを許す。ディレクトリの属性(stat)は許す。パスは実パスで、末尾の `/` を落として書く。
+- 実行できるのは node の実体だけ(`sh`・`open` などを起動できない)。mach のサービスの参照も断る。
 - 子プロセスの環境変数は `PATH=/usr/bin:/bin`、`verify-<n>/` の中を指す `HOME` と `TMPDIR`、`LANG`、`CI` だけ。
 - 検収のコマンドの出力は、依頼の本文と `VIOLATIONS.txt` にだけ、長さを切って載せる。定期実行の出力には出さない。
 
@@ -145,6 +148,7 @@ push の前に、2 ファイルの内容に次が含まれないことを確か�
 - 1 回の実行は 9 分まで。段階を始めるのに要る残り時間の目安: 引き取り 1 分半、準備 2 分半、実装 4 分(Codex のあとに検収の 2 分を残す)、検収 1 分半、公開 1 分半。
 - `codex exec` の時間の上限は、残り時間から検収の 2 分を引いたもの(8 分まで、1 分より短くしない)。時間切れで止めた実装は、次の実行が同じ `codex/` で続ける。
 - clone は 3 分、install は 5 分、検収は 5 分まで(どれも残り時間で縮める)。
+- sandbox の外の子プロセス(git・gh・pnpm・cp)は、1 回の実行の期限までの残り時間で止める。期限を過ぎていれば起動しない(再試行を含めて期限を越えないため)。入口には番人があり、9 分半たっても終わらなければ、子プロセスを止めてロックを外し、`ERROR budget-exceeded` で終わる。
 - 実行の道具が途中で止めた場合: SIGTERM・SIGINT・SIGHUP を受け取れば、`codex` と検収の子プロセスを止めてロックを外す。状態は段階ごとに保存してあるので、次の実行が続きから進める。
 
 ## 許可

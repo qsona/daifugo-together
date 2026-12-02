@@ -100,7 +100,7 @@ const OUTPUT_MARKS = [
 ];
 
 const OUTPUT_LINE =
-  /^(NONE|IMPLEMENT job:\d+ rule:r\d{4} stage:[a-z_]+( attempt:\d+)?( round:\d+)?( pr:\d+)?( codex:timeout)?( error:[a-z0-9-]+)?|STUCK job:\d+ rule:r\d{4} event:[a-z-]+ request:(R-\d{8}-[0-9a-f]{6}|failed\([a-z0-9-]+\)))$/u;
+  /^(NONE|UNRESOLVED R-\d{8}-[0-9a-f]{6}|IMPLEMENT job:\d+ rule:r\d{4} stage:[a-z_]+( attempt:\d+)?( round:\d+)?( pr:\d+)?( codex:timeout)?( error:[a-z0-9-]+)?|STUCK job:\d+ rule:r\d{4} event:[a-z-]+ request:(R-\d{8}-[0-9a-f]{6}|failed\([a-z0-9-]+\)))$/u;
 
 function job(overrides: Partial<PipelineJob> = {}): PipelineJob {
   return {
@@ -592,7 +592,9 @@ function fakeSandbox(
         args: input.args,
         workspace: input.policy.workspace,
       });
-      const isTest = input.args[0]?.includes('vitest') ?? false;
+      const isTest =
+        (input.args[0]?.includes('vitest') ?? false) &&
+        input.args.some((arg) => arg.endsWith('rule.test.ts'));
       if (!isTest) {
         return Promise.resolve({ exitCode: 0, output: '', timedOut: false });
       }
@@ -757,7 +759,15 @@ describe('factory:implement: 無人で PR まで進む(受け入れ条件 1・5�
       'scripts/generate-registry.mjs',
       '../../node_modules/typescript/bin/tsc',
       'node_modules/vitest/vitest.mjs',
+      'node_modules/vitest/vitest.mjs',
     ]);
+    // rule.meta と meta.json の一致 (registry の検査) と、対象のテスト。
+    expect(s.sandbox.calls[4]!.args).toContain(
+      'packages/rules/src/registry-generator.test.ts',
+    );
+    expect(s.sandbox.calls[5]!.args).toContain(
+      `packages/rules/${RULE_ID}/rule.test.ts`,
+    );
     for (const call of s.sandbox.calls) {
       expect(call.workspace).toMatch(/\/verify-1$/u);
       expect(call.cwd.startsWith(call.workspace)).toBe(true);
@@ -927,10 +937,129 @@ describe('factory:implement: 止まったとき(受け入れ条件 9)', () => {
   });
 
   it('sandbox の確かめに失敗したら、Codex を動かさずに止まる', async () => {
-    const s = await station([{ probe: 'fail' }]);
+    // 1 回目の確かめ (引き取りの前) は通り、2 回目 (Codex の前) が失敗する。
+    const s = await station([{ probe: 'ok' }, { probe: 'fail' }]);
     const result = await runStation(s);
     expect(result.out.join('')).toMatch(/event:sandbox-unverified request:R-/u);
     expect(s.codex.prompts).toEqual([]);
+  });
+
+  it('引き取りの前の確かめに失敗したら、引き取らずに ERROR(待ち行列のジョブを順に止めない)', async () => {
+    const s = await station([{ probe: 'fail' }]);
+    const result = await runStation(s);
+    expect(result.err.join('')).toBe('ERROR sandbox-unverified\n');
+    expect(s.world.jobs[0]!.phase).toBe('queued');
+    expect(s.world.updates).toEqual([]);
+    expect(await new InboxClient({ dir: s.inboxDir }).list()).toEqual([]);
+  });
+
+  it('Codex の認証の失敗は、何回続いても止まった扱いにしない(Codex の実行の回数に数えない)', async () => {
+    const s = await station([{}]);
+    s.codex.run = () => Promise.reject(new FactoryError('codex-auth'));
+    for (let run = 0; run < 8; run += 1) {
+      const result = await runStation(s);
+      if (run > 0) {
+        expect(result.out.join('')).toContain(
+          'stage:prepared error:codex-auth',
+        );
+      }
+      expect(result.out.join('')).not.toContain('STUCK');
+    }
+    expect(loadState(statePath(s.workRoot)).jobs[0]).toMatchObject({
+      stage: 'prepared',
+      codexRuns: 0,
+    });
+  });
+
+  it('retry・fail と答えたのに実行されていない依頼を、UNRESOLVED で 24 時間に 1 回知らせる', async () => {
+    const s = await station([{}], { outcomes: ['fail'] });
+    await runStation(s);
+    const [request] = await new InboxClient({ dir: s.inboxDir }).list();
+    const answered = await execute(
+      process.execPath,
+      [
+        resolve(import.meta.dirname, '../../../scripts/review-inbox.mjs'),
+        'answer',
+        '--dir',
+        s.inboxDir,
+        request!.id,
+        '--choice',
+        'fail',
+      ],
+      s.world.root,
+      { PATH: process.env.PATH ?? '', HOME: s.world.home },
+    );
+    expect(answered.exitCode).toBe(0);
+    const first = await runStation(s);
+    expect(first.out.join('')).toContain(`UNRESOLVED ${request!.id}`);
+    expectQuiet(first.text());
+    const second = await runStation(s);
+    expect(second.out.join('')).not.toContain('UNRESOLVED');
+    // 実行はしない。
+    expect(s.world.fails).toEqual([]);
+  });
+
+  it('途中で全体が失敗しても、積んだ行を出してから ERROR を出す', async () => {
+    const s = await station([{}], {
+      jobs: [
+        job(),
+        job({ id: 36, ruleId: 'r0043-next-rule', proposalId: 'P2' }),
+      ],
+      outcomes: ['fail'],
+    });
+    // 1 回目: ジョブ 35 が止まる (依頼の追加に失敗して、印だけ残る)。
+    const inbox = new InboxClient({ dir: s.inboxDir });
+    // 窓口の置き場所がファイル (ディレクトリでない) なので、依頼を足せない。
+    const broken = join(s.world.root, 'not-a-directory');
+    writeFileSync(broken, 'x');
+    const io = capture();
+    await runFactoryImplement(['--inbox-dir', s.inboxDir], {
+      ...io,
+      env: ENV,
+      admin: adminFor(s.world),
+      jobs: jobsFor(s.world),
+      process: processFor(s.world),
+      cwd: join(s.world.root, 'seed'),
+      codex: s.codex,
+      sandbox: s.sandbox,
+      workRoot: s.workRoot,
+      lockPath: s.lockPath,
+      nodeRoot: '/opt/node',
+      inbox: new InboxClient({ dir: broken }),
+    });
+    expect(io.out.join('')).toContain('request:failed(inbox-add)');
+    // 2 回目: 依頼を出し直したあとで、PR の件数の読み取りが失敗する。
+    const failing = processFor(s.world);
+    const io2 = capture();
+    await runFactoryImplement(['--inbox-dir', s.inboxDir], {
+      ...io2,
+      env: ENV,
+      admin: adminFor(s.world),
+      jobs: jobsFor(s.world),
+      process: {
+        run: (input) =>
+          input.command === 'gh' && input.args.includes('--label')
+            ? Promise.resolve({
+                exitCode: 1,
+                stdout: '',
+                stderr: 'MARKGHERROR',
+                timedOut: false,
+              })
+            : failing.run(input),
+      },
+      cwd: join(s.world.root, 'seed'),
+      codex: s.codex,
+      sandbox: s.sandbox,
+      workRoot: s.workRoot,
+      lockPath: s.lockPath,
+      nodeRoot: '/opt/node',
+      inbox,
+    });
+    expect(io2.out.join('')).toMatch(
+      /STUCK job:35 rule:r0042 event:verify-exhausted request:R-/u,
+    );
+    expect(io2.err.join('')).toBe('ERROR gh-pr-list\n');
+    expect(io2.out.join('') + io2.err.join('')).not.toContain('MARKGHERROR');
   });
 
   it('Codex の実行に Web 検索や MCP の項目が出たら、その結果を捨てて止まる', async () => {
@@ -1036,6 +1165,52 @@ describe('factory:implement: 途中で止まっても続きから進む(受け�
     expect(second.out.join('')).toContain('stage:prepared');
     expect(second.out.join('')).toContain('stage:pr_open pr:53');
     expect(s.world.prs).toHaveLength(1);
+  });
+
+  it('残り時間が足りない段階は始めず、次の実行が続きから進める', async () => {
+    const s = await station([{}]);
+    const run = (budget: number) =>
+      runStation(s, { ...ENV, FACTORY_IMPLEMENT_BUDGET_MS: String(budget) });
+    // 引き取り (1 分半) だけができる。
+    expect((await run(100_000)).out.join('').trim().split('\n')).toEqual([
+      'IMPLEMENT job:35 rule:r0042 stage:claimed attempt:1',
+    ]);
+    // 準備 (2 分半) までできる。実装 (4 分) は始めない。
+    expect((await run(200_000)).out.join('').trim().split('\n')).toEqual([
+      'IMPLEMENT job:35 rule:r0042 stage:prepared attempt:1',
+    ]);
+    expect(s.codex.prompts).toEqual([]);
+    // 残りを進める。
+    expect((await run(540_000)).out.join('')).toContain('stage:pr_open pr:53');
+  });
+
+  it('期限を過ぎたら、sandbox の外の子プロセスを起動しない', async () => {
+    const { deadlinePort } = await import('./factory-implement.js');
+    let time = 0;
+    const calls: number[] = [];
+    const port = deadlinePort(
+      {
+        run: (input) => {
+          calls.push(input.timeoutMs);
+          return Promise.resolve({
+            exitCode: 0,
+            stdout: '',
+            stderr: '',
+            timedOut: false,
+          });
+        },
+      },
+      1_000,
+      () => time,
+    );
+    await port.run({ command: 'git', args: [], cwd: '/', timeoutMs: 60_000 });
+    time = 900;
+    await port.run({ command: 'git', args: [], cwd: '/', timeoutMs: 60_000 });
+    expect(calls).toEqual([1_000, 100]);
+    time = 1_000;
+    await expect(
+      port.run({ command: 'git', args: [], cwd: '/', timeoutMs: 60_000 }),
+    ).rejects.toMatchObject({ kind: 'budget-exceeded' });
   });
 
   it('ロックを取れなければ NONE', async () => {
@@ -1492,11 +1667,19 @@ describe('codex/ からの取り出し', () => {
 
 describe('検収の sandbox', () => {
   it('profile: 通信を断り、書き込みは verify/ だけ、読み取りの禁止のあとに許可を書く', () => {
-    const profile = sandboxProfile({
-      workspace: '/w/job/verify-1',
-      readable: ['/opt/node'],
-      unreadable: ['/Users/x', '/w'],
-    });
+    const profile = sandboxProfile(
+      {
+        workspace: '/w/job/verify-1/',
+        readable: ['/opt/node'],
+        unreadable: ['/Users/x', '/w'],
+      },
+      '/opt/node/bin/node',
+    );
+    expect(profile).toContain('(deny process-exec)');
+    expect(profile).toContain(
+      '(allow process-exec (literal "/opt/node/bin/node"))',
+    );
+    expect(profile).toContain('(deny mach-lookup)');
     expect(profile).toContain('(deny network*)');
     expect(profile).toContain('(deny file-write*)');
     expect(profile).toContain('(allow file-write* (subpath "/w/job/verify-1")');
@@ -1508,11 +1691,10 @@ describe('検収の sandbox', () => {
       ),
     );
     expect(() =>
-      sandboxProfile({
-        workspace: '/w") (allow default',
-        readable: [],
-        unreadable: [],
-      }),
+      sandboxProfile(
+        { workspace: '/w") (allow default', readable: [], unreadable: [] },
+        '/opt/node/bin/node',
+      ),
     ).toThrow();
   });
 
@@ -1539,6 +1721,7 @@ describe('検収の sandbox', () => {
         `try { fs.writeFileSync(${JSON.stringify(join(real, 'escaped'))}, 'x'); r.outside = true; } catch { r.outside = false; }`,
         `try { fs.writeFileSync(${JSON.stringify(join(real, 'verify-1', 'in'))}, 'x'); r.inside = true; } catch { r.inside = false; }`,
         `try { fs.readFileSync(${JSON.stringify(join(real, 'secret', 'token'))}); r.read = true; } catch { r.read = false; }`,
+        "try { require('node:child_process').execFileSync('/bin/sh', ['-c', 'true']); r.exec = true; } catch { r.exec = false; }",
         "require('node:net').connect({ host: '1.1.1.1', port: 443 }).on('connect', () => { r.net = true; console.log(JSON.stringify(r)); process.exit(0); }).on('error', () => { r.net = false; console.log(JSON.stringify(r)); process.exit(0); });",
       ].join('\n');
       const result = await runner.run({
@@ -1551,6 +1734,7 @@ describe('検収の sandbox', () => {
         outside: false,
         inside: true,
         read: false,
+        exec: false,
         net: false,
       });
     },

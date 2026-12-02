@@ -25,6 +25,16 @@ for (const [signal, code] of [
   });
 }
 
+// 番人: 1 回の実行の期限 (9 分) を過ぎても終わらなければ、9 分半で子プロセスを
+// 止めて終わる (受け入れ条件 7 の 10 分以内)。状態は段階ごとに保存してある。
+setTimeout(() => {
+  codex.killAll();
+  sandbox.killAll();
+  releaseLock?.();
+  process.stderr.write('ERROR budget-exceeded\n');
+  process.exit(1);
+}, 570_000).unref();
+
 process.exitCode = await runFactoryImplement(process.argv.slice(2), {
   stdout: (text) => process.stdout.write(text),
   stderr: (text) => process.stderr.write(text),

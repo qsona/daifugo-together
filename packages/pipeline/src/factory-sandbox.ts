@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { realpathSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 
 import { FactoryError } from './factory-errors.js';
 
@@ -17,6 +17,7 @@ import { FactoryError } from './factory-errors.js';
  * - pnpm は使わない (sandbox の中で `pnpm exec` が install を始めたため。§8)。
  *   node で、verify/ の node_modules の中の入口を直接実行する。
  * - 子プロセスの環境変数は、PATH・HOME(verify/ の中)・TMPDIR(verify/ の中)・LANG・CI だけ。
+ * - 実行できるのは node の実体だけ。mach のサービスの参照も断る。
  */
 
 export interface SandboxPolicy {
@@ -32,7 +33,8 @@ function quote(path: string): string {
   if (!path.startsWith('/') || /["\\\n\r\0]/u.test(path)) {
     throw new FactoryError('sandbox-path');
   }
-  return `"${path}"`;
+  // 末尾の `/` と `.`・`..` を落とした形にする (subpath は実パスで比べられる)。
+  return `"${resolve(path)}"`;
 }
 
 /**
@@ -40,7 +42,10 @@ function quote(path: string): string {
  * (file-read-data) を断る規則は、大きい操作 (file-read*) の許可では外れない
  * (2026-12-02 にこの Mac で確かめた)。そのため、許すときも同じ細かさで書く。
  */
-export function sandboxProfile(policy: SandboxPolicy): string {
+export function sandboxProfile(
+  policy: SandboxPolicy,
+  executable: string,
+): string {
   const workspace = quote(policy.workspace);
   const lines = [
     '(version 1)',
@@ -56,6 +61,12 @@ export function sandboxProfile(policy: SandboxPolicy): string {
       ...policy.readable.map((path) => `(subpath ${quote(path)})`),
       `(subpath ${workspace})`,
     ].join(' ')})`,
+    // 実行できるのは node の実体だけ (テストのコードが sh や open を起動して、
+    // sandbox の外のプロセスに頼むことを防ぐ)。mach のサービスも断る。
+    // 2026-12-02 の実測で、検収の 6 つの項目はこの形で通った。
+    '(deny process-exec)',
+    `(allow process-exec (literal ${quote(executable)}))`,
+    '(deny mach-lookup)',
   ];
   return `${lines.join('\n')}\n`;
 }
@@ -111,7 +122,7 @@ export class SandboxExecRunner implements SandboxRunner {
     const tmp = join(input.policy.workspace, '.sandbox-tmp');
     await mkdir(home, { recursive: true });
     await mkdir(tmp, { recursive: true });
-    const profile = sandboxProfile(input.policy);
+    const profile = sandboxProfile(input.policy, this.#node);
     return new Promise((resolve, reject) => {
       const child = spawn(
         this.#sandboxExec,
@@ -226,6 +237,18 @@ export async function verifyInSandbox(options: {
         '--noEmit',
         '-p',
         'tsconfig.json',
+      ],
+    },
+    {
+      // rule.meta と meta.json の一致 (CI と同じ registry の検査)。
+      label: 'meta',
+      cwd: options.root,
+      args: [
+        'node_modules/vitest/vitest.mjs',
+        'run',
+        'packages/rules/src/registry-generator.test.ts',
+        '-t',
+        'meta.json',
       ],
     },
     {

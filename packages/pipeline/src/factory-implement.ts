@@ -19,6 +19,7 @@ import {
   stuckReferenceFrom,
   STUCK_KIND,
   RETRY_CHOICE,
+  FAIL_CHOICE,
   type StuckEvent,
 } from './factory-implement-request.js';
 import {
@@ -55,7 +56,7 @@ import {
   type FetchLike,
   type InboxRequest,
 } from './factory-io.js';
-import { acquireLock } from './factory-judge.js';
+import { acquireLock, throttleUnconfirmed } from './factory-judge.js';
 import { ruleNumber } from './factory-packet.js';
 import { repositoryUrlFrom } from './factory-packets.js';
 import {
@@ -172,6 +173,8 @@ interface Context {
   ghChecked: boolean;
   /** この実行では、もう段階を進めない (Codex の時間切れなど)。 */
   stop: boolean;
+  /** 答えたのに実行されていない依頼 (UNRESOLVED の行)。 */
+  unresolved: string[];
 }
 
 function remaining(context: Context): number {
@@ -231,7 +234,12 @@ export async function runFactoryImplement(
         admin,
         jobs,
         inbox,
-        process: io.process ?? new SpawnProcessPort(),
+        process: deadlinePort(
+          io.process ?? new SpawnProcessPort(),
+          startedAt +
+            budgetFrom(io.env.FACTORY_IMPLEMENT_BUDGET_MS, DEFAULT_BUDGET_MS),
+          now,
+        ),
         codex: io.codex ?? new CodexCliImplementer({ env: io.env }),
         sandbox: io.sandbox ?? new SandboxExecRunner(),
         repositoryUrl,
@@ -249,13 +257,27 @@ export async function runFactoryImplement(
         errors: 0,
         ghChecked: false,
         stop: false,
+        unresolved: [],
       };
-      await runLocked(context);
-      if (context.lines.length === 0) {
+      let failure: string | null = null;
+      try {
+        await runLocked(context);
+      } catch (error) {
+        failure = errorKind(error);
+      }
+      context.lines.push(...context.unresolved.map((id) => `UNRESOLVED ${id}`));
+      if (context.lines.length === 0 && failure === null) {
         io.stdout('NONE\n');
         return 0;
       }
-      io.stdout(`${context.lines.join('\n')}\n`);
+      // 積んだ行 (STUCK など) を先に出してから、全体の失敗を出す。
+      if (context.lines.length > 0) {
+        io.stdout(`${context.lines.join('\n')}\n`);
+      }
+      if (failure !== null) {
+        io.stderr(`ERROR ${failure}\n`);
+        return 1;
+      }
       return context.errors > 0 ? 1 : 0;
     } finally {
       release();
@@ -264,6 +286,29 @@ export async function runFactoryImplement(
     io.stderr(`ERROR ${errorKind(error)}\n`);
     return 1;
   }
+}
+
+/**
+ * sandbox の外の子プロセス (git・gh・pnpm・cp) の時間の上限を、1 回の実行の期限までに
+ * 縮める。期限を過ぎていれば、起動せずに止める (再試行を含めて、期限を越えないため)。
+ */
+export function deadlinePort(
+  inner: ProcessPort,
+  deadline: number,
+  now: () => number,
+): ProcessPort {
+  return {
+    run: (input) => {
+      const left = deadline - now();
+      if (left <= 0) {
+        return Promise.reject(new FactoryError('budget-exceeded'));
+      }
+      return inner.run({
+        ...input,
+        timeoutMs: Math.min(input.timeoutMs, left),
+      });
+    },
+  };
 }
 
 function budgetFrom(raw: string | undefined, fallback: number): number {
@@ -402,7 +447,32 @@ async function runLocked(context: Context): Promise<void> {
     }
   }
 
-  // 4. 進めているジョブ (止まったものを除く)。なければ、条件を満たせば引き取る。
+  // 4. retry・fail と答えたのに、ジョブが同じ試行の implementing のままの依頼
+  //    (factory:implement-resolve が実行されなかった、ERROR で終わった)。
+  //    実行はしない。同じ依頼は 24 時間に 1 回だけ知らせる。
+  if (kept.some((entry) => entry.stage === 'stuck')) {
+    const unresolved = (await requests())
+      .filter((request) => {
+        const target = stuckReferenceFrom(request.ref);
+        const current = target ? byId.get(target.jobId) : undefined;
+        return (
+          request.kind === STUCK_KIND &&
+          request.status === 'answered' &&
+          (request.answerChoice === RETRY_CHOICE ||
+            request.answerChoice === FAIL_CHOICE) &&
+          current?.phase === 'implementing' &&
+          current.attempt === target!.attempt
+        );
+      })
+      .map((request) => request.id);
+    context.unresolved = throttleUnconfirmed(
+      unresolved,
+      join(context.workRoot, 'daifugo-factory-implement-notices.json'),
+      context.now,
+    );
+  }
+
+  // 5. 進めているジョブ (止まったものを除く)。なければ、条件を満たせば引き取る。
   let current = kept
     .filter((entry) => entry.stage !== 'stuck')
     .sort((a, b) => a.jobId - b.jobId)[0];
@@ -411,6 +481,9 @@ async function runLocked(context: Context): Promise<void> {
     if ((await openRulePrCount(context)) >= MAX_OPEN_RULE_PRS) return;
     const item = await context.jobs.next();
     if (!item) return;
+    // 引き取る前に、Codex の sandbox を確かめる (確かめが通らない状態で、
+    // 待ち行列のジョブを順に止めないため)。
+    await probeBeforeClaim(context);
     current = newJobState(
       item.job.id,
       item.job.ruleId,
@@ -423,6 +496,27 @@ async function runLocked(context: Context): Promise<void> {
     save(context);
   }
   await advance(context, current);
+}
+
+async function probeBeforeClaim(context: Context): Promise<void> {
+  const workspace = join(context.workRoot, 'daifugo-factory-implement-probe');
+  await rm(workspace, { recursive: true, force: true });
+  await mkdir(join(workspace, 'ws', '.codex-tmp'), { recursive: true });
+  try {
+    await context.codex.probe({
+      workspace: join(workspace, 'ws'),
+      scratch: workspace,
+      systemTmp: tmpdir(),
+      timeoutMs: PROBE_TIMEOUT_MS,
+    });
+  } catch (error) {
+    const kind = errorKind(error);
+    throw new FactoryError(
+      kind === 'codex-missing' ? kind : 'sandbox-unverified',
+    );
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
 }
 
 async function removeJobRoot(context: Context, entry: JobState): Promise<void> {
@@ -681,9 +775,7 @@ async function implementRound(
     return;
   }
 
-  // 2. Codex の実行。
-  entry.codexRuns += 1;
-  save(context);
+  // 2. Codex の実行。基盤の失敗 (認証、起動の失敗など) で throw したときは数えない。
   let result: Awaited<ReturnType<CodexImplementer['run']>>;
   try {
     result = await context.codex.run({
@@ -700,6 +792,7 @@ async function implementRound(
   } catch (error) {
     const kind = errorKind(error);
     if (kind === 'tools-present' || kind === 'codex-approval') {
+      entry.codexRuns += 1;
       await stuck(context, entry, item, 'sandbox-unverified', {
         sandboxKind: kind,
       });
@@ -707,6 +800,8 @@ async function implementRound(
     }
     throw error;
   }
+  entry.codexRuns += 1;
+  save(context);
   if (result.status === 'timeout') {
     // 次の実行が、同じ codex/ で続ける。この実行では、もう進めない。
     context.stop = true;
@@ -800,6 +895,9 @@ async function verify(
         homedir(),
         context.trustedCwd,
         context.inboxDir,
+        realpathSync(tmpdir()),
+        '/private/tmp',
+        '/Volumes',
         context.workRoot,
       ],
     };
@@ -986,6 +1084,13 @@ async function stuckRequest(
 ): Promise<void> {
   try {
     const item = known ?? (await resume(context, entry));
+    const values = secretValues(context.io.env);
+    const redact = (text: string | undefined): string | null =>
+      text === undefined
+        ? null
+        : findSecrets(text, values).length > 0
+          ? '(秘密の形の文字列を含むため、載せていない)'
+          : text;
     const id = await context.inbox.addOnce({
       kind: stuckKind(event),
       options: stuckOptions(event, item.job),
@@ -995,8 +1100,8 @@ async function stuckRequest(
         event,
         round: entry.round,
         codexRuns: entry.codexRuns,
-        violations: details.violations ?? null,
-        codexMessage: details.codexMessage ?? null,
+        violations: redact(details.violations),
+        codexMessage: redact(details.codexMessage),
         secretKinds: details.secretKinds ?? [],
         sandboxKind: details.sandboxKind ?? null,
       }),

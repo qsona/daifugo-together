@@ -210,7 +210,13 @@ STUCK job:36 rule:r0042 request:R-20261203-ab12cd
 | 検収の sandbox は、読み取りも絞った(ホーム・主のチェックアウト・窓口・`IMPLEMENT_WORK_ROOT` の中身を断り、node の置き場所と `verify-<n>/` だけ許す) | 検収の出力は `VIOLATIONS.txt` 経由で Codex に渡り、`rule.ts` に入りうる。テストのコードが秘密を読めると、符号化して書かれた場合に、受け入れ条件 6 の文字列の検査では防げない |
 | 検収は、`codex/` に対しては行わない。sandbox の外の検査(`inspectGeneratedRule`)は `verify-<n>/` のコピーに対して、git を使う検査(既存の publisher の `inspect`)は使わない。`codex/` のルールのディレクトリは、ファイルの一覧だけを読む | `inspectGeneratedRule` はリンクを辿って読み、publisher の `inspect` は git を cwd で実行するため。2 ファイルだけの差分は、ディレクトリを分けることで満たす(§6) |
 | `codex exec` の前に、毎回 `codex sandbox` で確かめのスクリプトを実行する | 公式の文書では、`--json` の出来事は sandbox・通信・道具の一覧を報告しない(§5.4 の後半の方法) |
-| Codex の時間切れは、検収に通らなかった回数(3 回まで)には数えない。かわりに Codex の実行を 1 つの試行で 6 回までにし、超えたら `verify-exhausted` で止まる | 時間切れの続きを無限に続けないため |
+| Codex の時間切れは、検収に通らなかった回数(3 回まで)には数えない。かわりに Codex の実行を 1 つの試行で 6 回までにし、超えたら `verify-exhausted` で止まる。認証や起動の失敗で終わった実行(`codex-auth`・`codex-exit` など)は数えない | 時間切れの続きを無限に続けないため。ログイン切れだけで、失敗による作り直しの 1 回を使わせないため |
+| 引き取りの前に、一時の作業ディレクトリで Codex の sandbox を確かめる。通らなければ引き取らずに `ERROR sandbox-unverified` | 確かめが通らない状態(引数の形の誤りなど)で、待ち行列のジョブを順に `STUCK` にしないため。引き取ったあとの毎回の確かめ(実装の前)も残す |
+| `retry`・`fail` と答えたのに実行されていない依頼を、`UNRESOLVED <依頼の番号>` で 24 時間に 1 回知らせる | 審査の工程の I-1 と同じ。resolve は工程の実行中に `ERROR busy` で終わりうるため |
+| 途中で全体が失敗しても、それまでに積んだ行(`STUCK` など)を先に出してから `ERROR` を出す | 審査の工程の M-8 と同じ |
+| sandbox の外の子プロセスは、1 回の実行の期限までの残り時間で止め、期限を過ぎていれば起動しない。入口に 9 分半の番人を置く | 受け入れ条件 7 の「必ず 10 分以内」。publisher は 60 秒の操作を 3 回まで繰り返すので、段階の始めの残り時間の目安だけでは越えうる |
+| 検収に「`rule.meta` と `meta.json` の一致」(CI と同じ `registry-generator.test.ts` の 1 件)を足した | 受け入れ条件 5 の項目。既存の手元の検収(`LocalImplementationVerifier`)には、この項目がなかった(CI の rule-tests だけが見ていた) |
+| 依頼の本文に載せる検収の違反と Codex の文章も、秘密の検査に通し、当たれば載せない | 検収の出力やモデルの文章に、秘密の形の文字列が入りうるため |
 | Codex の時間切れのあとと、検収の時間が足りないときは、その実行ではそれ以上進めない | 実際の時間切れは、残り時間を使い切ったときに起きるため |
 | 止まった出来事に `codex-auth`・`codex-missing` などは入れず、段階の失敗の行(`error:<種類>`)を出して、次の実行がやり直す | 受け入れ条件 9 の 4 つに限った。ログインし直せば続けられるため |
 | 依頼の出力の行は `STUCK job:<番号> rule:<番号> event:<出来事> request:<番号>`(§5.8 の例に `event:` を足した) | 設計側が、出力だけで何で止まったかを分けられるように |
@@ -227,7 +233,8 @@ worktree のファイルを scratchpad に `rsync` で写し(git を使わずに
 - `file-read*` の許可は、`file-read-data` の禁止を外さなかった(細かい操作の禁止が勝つ)。そのため、許すときも `file-read-data file-read-xattr` で書く。同じ細かさなら、後に書いた規則が効いた。
 - `~/Library/pnpm/bin/pnpm` を sandbox の中で実行すると、`pnpm exec` が `pnpm install` を始め、registry に 1 分ずつ再試行した(上の「詳細仕様の変更」)。止めて、`verify` を作り直した。
 - 確かめのスクリプト(`codex-sandbox-probe.mjs`)を、同じ profile の中で実行すると `{"network":false,"outsideWrite":false,"insideWrite":true,"tmpWrite":false}`、sandbox の外では全部 true だった(判定の向きの確かめ。`codex sandbox` の中ではまだ試していない)。
-- テスト(`factory-implement.test.ts` の「本物の sandbox-exec」の 1 件)は、darwin でだけ走り、外への書き込み・禁止した場所の読み取り・外への接続が失敗し、中への書き込みが成功することを確かめる。
+- 本番と同じ形の profile(`sandboxProfile()` の出力そのもの。`verify` を、読み取りを断った作業の根の下に置き、ホーム・主のチェックアウト・`$TMPDIR`・`/private/tmp`・`/Volumes` を断って、node の置き場所(`~/.local/share/fnm/node-versions/v26.5.0/installation`)と `verify` だけを許す。実行は node の実体だけ、`mach-lookup` も断る)で、検収の 6 つの項目(prettier、core の build、registry の生成、rules の typecheck、`rule.meta` と `meta.json` の一致(1 passed・1 skipped)、r0001 のテスト(6 passed))がすべて終了コード 0 だった。同じ profile で、`/bin/sh` の起動は断られ、作業の根の中のファイルの読み取りは `EPERM` だった。
+- テスト(`factory-implement.test.ts` の「本物の sandbox-exec」の 1 件)は、darwin でだけ走り、外への書き込み・禁止した場所の読み取り・`/bin/sh` の起動・外への接続が失敗し、中への書き込みが成功することを確かめる。
 
 ### 実際の codex で確かめること(未確認。設計側の指示を待つ)
 
@@ -254,6 +261,7 @@ PRD §7-1 の答えが出るまで、実際の `codex` は実行していない�
 
 ### 確かめられなかったこと
 
+- 受け入れ条件 9 の「scaffold の検査が、いまの語彙で書けないことを示した」に当たる検査は、いまの経路にない。`GET /admin/pipeline/next` の `warnings` は、進行中のジョブの知らせ(「すでに implementing」「公開待ちが 48 時間」)で、語彙の検査ではない。そのため、語彙で書けないことは、Codex の `VOCABULARY_GAP` の報告だけで見つける。
 - 上の表の全項目(実際の `codex`)。
 - 実際の GitHub での push・PR の作成(テストは、手元の bare リポジトリを origin にした本物の `git` と、偽の `gh` で確かめた)。
 - 定期タスクの実行の道具が、タイムアウトで止めるときに `run-cli.mjs` の下の子プロセスまで止めるか(審査の工程と同じく未確認)。
@@ -269,15 +277,15 @@ PRD §7-1 の答えが出るまで、実際の `codex` は実行していない�
 ### 検証
 
 - 環境: Node v26.5.0(fnm)、pnpm 11.17.0。
-- `pnpm verify`(format:check / lint / lint:design / typecheck / test / build)は終了コード 0。テストの末尾: `Test Files  199 passed (199)` / `Tests  1813 passed (1813)`(この記録を書いたあとの最終の結果は、報告に書く)。
-- 追加したテスト: `packages/pipeline/src/factory-implement.test.ts`(37 件)。本物の `git`(手元の bare リポジトリを origin にする)、偽の `gh`・`pnpm`、偽の管理 API、偽の `codex`、偽の検収の sandbox で確かめる。
+- `pnpm verify`(format:check / lint / lint:design / typecheck / test / build)は終了コード 0。テストの末尾: `Test Files  199 passed (199)` / `Tests  1819 passed (1819)`。
+- 追加したテスト: `packages/pipeline/src/factory-implement.test.ts`(43 件)。本物の `git`(手元の bare リポジトリを origin にする)、偽の `gh`・`pnpm`、偽の管理 API、偽の `codex`、偽の検収の sandbox で確かめる。
   - 受け入れ条件 1・5・11: queued → claimed → prepared → implemented → verified → pr_open。ブランチ `rule/<ruleId>` に 4 ファイルだけ、push した `rule.ts` が Codex の書いた内容と同じ、PR は 1 つ、2 回目は `NONE`。出力の行が決まった形だけで、提案・SPEC・Codex の文章・検収の出力・slug・秘密の目印を含まない。プロンプトが SPEC の文字列を含まない。
   - 受け入れ条件 4: 偽の codex が `codex/` に `node_modules/.bin`(prettier・vitest・tsc・pnpm・git)、`.git/hooks`、`.git/config` の `core.fsmonitor`・`core.hooksPath` を仕込んでも、目印のファイルができない。sandbox の外で実行したもの(記録した git・gh・pnpm・cp)の cwd とコマンドに `codex/`・`verify-<n>/` がなく、複製の元は `base/` だけ。シンボリックリンクにした `rule.ts` は読まず(違反として Codex に戻す)、リンクの先の中身は出力・依頼・PR に出ない。ディレクトリのリンク、大きすぎるファイルも読まない。
   - 受け入れ条件 5: 検収の 5 つの項目が sandbox の中で `verify-<n>/` に対して走り、round ごとに `verify-1`・`verify-2` と作り直す。profile の形。darwin では本物の `sandbox-exec` で、外への書き込み・禁止した場所の読み取り・外への接続が失敗する。
   - 受け入れ条件 6: 環境変数の秘密の値を含む `rule.ts` は push せず(リモートのブランチは scaffold のまま、PR なし)、依頼に種類だけを書き、値を出さない。秘密の形の検出。
-  - 受け入れ条件 9: 検収に 3 回落ちると `implement-stuck`(`retry`・`fail`)を 1 回だけ出し、次の実行で次の queued を引き取る。`VOCABULARY_GAP` で `human-task`(main・release への push なし)。確かめの失敗で Codex を動かさずに止まる。道具の項目で結果を捨てる。作り直しを使い切ったら `retry` を出さない。`implement:fail`・`retry` を自分では呼ばない。
+  - 受け入れ条件 9: Codex の認証の失敗は 8 回続いても止まった扱いにならない。引き取りの前の確かめが通らなければ引き取らない。`retry`・`fail` と答えて実行されていない依頼を `UNRESOLVED` で 1 回だけ知らせる(実行はしない)。検収に 3 回落ちると `implement-stuck`(`retry`・`fail`)を 1 回だけ出し、次の実行で次の queued を引き取る。`VOCABULARY_GAP` で `human-task`(main・release への push なし)。確かめの失敗で Codex を動かさずに止まる。道具の項目で結果を捨てる。作り直しを使い切ったら `retry` を出さない。`implement:fail`・`retry` を自分では呼ばない。
   - 受け入れ条件 8・13: 開いているルールの PR が 5 件なら `NONE`(`next` を呼ばない)、4 件なら引き取る。開発者のセッションの `cx02-v5` の implementing のジョブには触れない。進めている途中のジョブがあれば、新しいジョブを引き取らない。
-  - 受け入れ条件 7: Codex の時間切れは、次の実行が同じ `codex/` で続ける。`pr_open` の記録の失敗のあと、次の実行が同じ commit・同じ PR を回収する。状態ファイルが消えても、版 `cx02-v6` のジョブから立て直す。ロックを取れなければ `NONE`。
+  - 受け入れ条件 7: 残り時間が足りない段階は始めず(予算 100 秒で引き取りだけ、200 秒で準備まで)、次の実行が続きから進める。期限を過ぎたら sandbox の外の子プロセスを起動せず、時間の上限を残り時間に縮める。途中で全体が失敗しても、積んだ行を出してから `ERROR`。Codex の時間切れは、次の実行が同じ `codex/` で続ける。`pr_open` の記録の失敗のあと、次の実行が同じ commit・同じ PR を回収する。状態ファイルが消えても、版 `cx02-v6` のジョブから立て直す。ロックを取れなければ `NONE`。
   - 受け入れ条件 10: `retry` → `RETRIED`、前のブランチの削除、工程が `rule/<ruleId>-a2` で PR まで進める、二度目は `NOOP`。`fail` → `FAILED`、二度目は `NOOP`。答えがない・文章だけ・種類が違う・ref がない・試行が古い・作り直しを使い切った、のときは何も変えない。
   - 受け入れ条件 12: 管理 API の宛先がない、置き場所がない、知らない引数のとき、何もせずに `ERROR`。gh のログインが許可の一覧にいなければ引き取らない。
   - 受け入れ条件 2(偽の codex のスクリプト): `--sandbox workspace-write` と各 `-c`、プロンプトは標準入力だけ、子プロセスに管理 API のトークン・GitHub の token・`OPENAI_API_KEY` を渡さない、`FACTORY_CODEX_API_KEY` だけを `CODEX_API_KEY` で渡す、Web 検索・MCP の項目で `tools-present`、認証の失敗で `codex-auth`、`VOCABULARY_GAP` の読み取り、時間切れで止める、確かめで通信ができれば `sandbox-unverified`、形の合わないモデル名を渡さない。

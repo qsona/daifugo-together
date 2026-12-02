@@ -124,7 +124,7 @@ fnm exec --using=26 node /Users/qsona/projects/daifugo-together/packages/pipelin
 ## 許可
 
 - 定期タスクの「常に許可」にするのは、上の 2 つのコマンドだけである(設定ファイルには足さない。G-75)。どちらも、知らない引数と、同じ引数の重ね書きを拒む。管理 API の宛先は `.env.local` の `DAIFUGO_ADMIN_URL`(なければ `ADMIN_PIPELINE_URL`)だけで、どちらもなければ、手元の既定値に向けずに `ERROR config-admin-url` で止まる。
-- 工場の 5 つの入口(`factory-judge`・`factory-confirm`・`factory-packets`・`factory-merge`・`factory-advance`)は、リポジトリの現在のブランチが `main` でない、または `packages/` の下と `scripts/review-inbox.mjs`・`pnpm-lock.yaml`・`tsconfig.base.json` にコミットしていない変更(追跡しているファイルの変更と、追跡していないファイル)があるとき、build も実行もせずに `ERROR checkout-not-clean` で止まる(作業中のコードを定期タスクが動かさないため。ほかの変更は見ない。見るのはローカルのコミットなので、push していない main のコミットはそのまま動く)。
+- 工場の 7 つの入口(`factory-judge`・`factory-confirm`・`factory-packets`・`factory-merge`・`factory-advance`・`factory-implement`・`factory-implement-resolve`)は、リポジトリの現在のブランチが `main` でない、または `packages/` の下と `scripts/review-inbox.mjs`・`pnpm-lock.yaml`・`tsconfig.base.json` にコミットしていない変更(追跡しているファイルの変更と、追跡していないファイル)があるとき、build も実行もせずに `ERROR checkout-not-clean` で止まる(作業中のコードを定期タスクが動かさないため。ほかの変更は見ない。見るのはローカルのコミットなので、push していない main のコミットはそのまま動く)。
 - `factory:advance` は release へ push し、ルールを公開する。それでも「常に許可」にしてよいのは、進めるかどうかを、開発者がマージしたという GitHub の事実と、CI・デプロイ・サーバーの検査だけで決めるからである(窓口の答えは読まない)。
 - `factory:merge` は「常に許可」にしない。許可の確認に応じることが、本人が答えたことの確認になる。
 
