@@ -1,6 +1,6 @@
 # 工場: ルールの実装を無人で行う(実装の工程)
 
-- 日付: 2026-12-02 / 状態: 実装待ち
+- 日付: 2026-12-02 / 状態: コードは完了し、main に入った(完了レビューは 3 回。最後の判定は、取り込み可。裁定は decision-log G-99〜G-104)。**まだ動かしていない。定期タスクは登録していない。** 登録の前に要ること: 認証の経路についての開発者の答え(§7-1)と、実際の `codex` での確かめ(§8 の表)
 - 関連: [software-factory-elements.md](../software-factory-elements.md) 要素 3、[審査の工程](2026-12-02-factory-judge-station.md)、[PR の承認と連鎖](2026-12-02-factory-rule-pr-approval-chain.md)、[E07](../epics/E07-codex-pipeline.md) §2.2〜2.6、[decision-log.md](../decision-log.md) A-4・C-7・G-88・G-96〜G-98
 - 進め方は [implementation-guide.md](../implementation-guide.md)、完了レビューは [review-guide.md](../review-guide.md) に従う。
 
