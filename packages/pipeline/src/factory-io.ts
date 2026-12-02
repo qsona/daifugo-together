@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { lstatSync } from 'node:fs';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
@@ -203,6 +204,22 @@ export function inboxDirFrom(
 ): string {
   const value = optionValue(argv, '--inbox-dir') ?? env.REVIEW_INBOX_DIR;
   if (!value || !isAbsolute(value)) throw new FactoryError('config-inbox-dir');
+  // 置き場所は、すでにある通常のディレクトリだけ (シンボリックリンクでない)。
+  // 作らない。「常に許可」の前方一致のあとに下位のパスを足されても、
+  // 置き場所の下に新しいディレクトリを作らせないため。
+  // `.`・`..`・空の部分は review-inbox.mjs も拒むが、ここでも拒む。
+  const parts = value.replace(/\/+$/u, '').split('/').slice(1);
+  if (parts.some((part) => part === '' || part === '.' || part === '..')) {
+    throw new FactoryError('config-inbox-dir');
+  }
+  try {
+    const stats = lstatSync(value.replace(/\/+$/u, '') || '/');
+    if (!stats.isDirectory() || stats.isSymbolicLink()) {
+      throw new FactoryError('config-inbox-dir');
+    }
+  } catch {
+    throw new FactoryError('config-inbox-dir');
+  }
   return value;
 }
 

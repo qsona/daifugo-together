@@ -6,6 +6,7 @@ import {
   readFileSync,
   rmSync,
   statSync,
+  writeFileSync,
   writeSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -28,6 +29,7 @@ import {
   optionValue,
   type FactoryAdminClient,
   type FetchLike,
+  type InboxRequest,
 } from './factory-io.js';
 import {
   planJudgementRequest,
@@ -76,6 +78,8 @@ export interface FactoryJudgeIo {
   codex?: CodexRunner;
   claude?: ClaudeCaller;
   lockPath?: string;
+  /** 確定されていない答えを知らせた印の置き場所 (24 時間に 1 回にするため)。 */
+  noticesPath?: string;
   /** ロックを取れたときに、外す関数を渡す (止められたときに外すため)。 */
   onLocked?: (release: () => void) => void;
   createRunId?: () => string;
@@ -164,7 +168,7 @@ export class ChildProcessCodexRunner implements CodexRunner {
   }
 
   killAll(): void {
-    for (const child of this.#children) child.kill('SIGTERM');
+    for (const child of this.#children) killGroup(child, 'SIGTERM');
   }
 
   run(proposalId: string, timeoutMs: number): Promise<StepStatus> {
@@ -174,7 +178,8 @@ export class ChildProcessCodexRunner implements CodexRunner {
         [this.#entry, '--proposal-id', proposalId, '--limit', '1'],
         // 既存の judge と同じ環境 (管理 API のトークンを含む)。codex app-server は
         // 既存の judge が、道具を外したスレッドで起動する。
-        { env: this.#env, stdio: ['ignore', 'pipe', 'pipe'] },
+        // 自分のプロセスグループで起動し、止めるときは codex app-server ごと止める。
+        { env: this.#env, stdio: ['ignore', 'pipe', 'pipe'], detached: true },
       );
       this.#children.add(child);
       let output = '';
@@ -187,7 +192,7 @@ export class ChildProcessCodexRunner implements CodexRunner {
       child.stderr.on('data', collect);
       const timer = setTimeout(() => {
         timedOut = true;
-        child.kill('SIGKILL');
+        killGroup(child, 'SIGKILL');
       }, timeoutMs);
       child.once('error', () => {
         clearTimeout(timer);
@@ -204,6 +209,18 @@ export class ChildProcessCodexRunner implements CodexRunner {
         resolvePromise(codexStatusFromOutput(output.split('\n'), code));
       });
     });
+  }
+}
+
+function killGroup(
+  child: ReturnType<typeof spawn>,
+  signal: NodeJS.Signals,
+): void {
+  if (child.pid === undefined) return;
+  try {
+    process.kill(-child.pid, signal);
+  } catch {
+    // すでに終わっている。
   }
 }
 
@@ -425,7 +442,57 @@ async function runLocked(context: {
     }
   }
 
-  // 2. 依頼にしていない、いまの照合を、窓口に足す。
+  // 2. 依頼にしていない、いまの照合を、窓口に足す。確定されていない答えを探す。
+  let requested = 0;
+  let unconfirmed: string[] = [];
+  let requestError: string | null = null;
+  try {
+    const result = await requestStep({ admin, inbox, rows });
+    requested = result.requested;
+    failed += result.failed;
+    unconfirmed = throttleUnconfirmed(
+      result.unconfirmed,
+      io.noticesPath ??
+        (io.lockPath
+          ? join(dirname(io.lockPath), 'daifugo-factory-judge-notices.json')
+          : defaultNoticesPath()),
+      now,
+    );
+  } catch (error) {
+    // 審査の記録は済んでいるので、結果の行を出してからエラーを出す。
+    requestError = errorKind(error);
+  }
+
+  if (rows.size === 0 && unconfirmed.length === 0 && requestError === null) {
+    io.stdout('NONE\n');
+    return 0;
+  }
+  const lines: string[] = [];
+  if (rows.size > 0) {
+    lines.push(
+      `JUDGED codex=${String(codexRecorded)} claude=${String(claudeRecorded)} failed=${String(failed)}`,
+      `REQUESTED ${String(requested)}`,
+      ...[...rows.values()].map(
+        (row) =>
+          `${safeProposalId(row.proposalId)}\tcodex:${row.codex}\tclaude:${row.claude}\trequest:${row.request}`,
+      ),
+    );
+  }
+  lines.push(...unconfirmed.map((id) => `UNCONFIRMED ${id}`));
+  if (lines.length > 0) io.stdout(`${lines.join('\n')}\n`);
+  if (requestError !== null) {
+    io.stderr(`ERROR ${requestError}\n`);
+    return 1;
+  }
+  return 0;
+}
+
+async function requestStep(context: {
+  admin: FactoryAdminClient;
+  inbox: InboxClient;
+  rows: Map<string, ProposalRow>;
+}): Promise<{ requested: number; failed: number; unconfirmed: string[] }> {
+  const { admin, inbox, rows } = context;
   const scanned = await admin.reconciliations(RECONCILIATION_SCAN);
   // current を返さない古い版のサーバーでは、依頼にしてよいかを決められない。
   if (scanned.some((detail) => typeof detail.current !== 'boolean')) {
@@ -439,65 +506,121 @@ async function runLocked(context: {
     // 古い照合から依頼にする。
     .sort((a, b) => a.reconciliation.id - b.reconciliation.id);
   let requested = 0;
-  if (reconciliations.length > 0) {
-    let existing: Set<string> | null = null;
-    let listError: string | null = null;
+  let failed = 0;
+  const unconfirmed: string[] = [];
+  if (reconciliations.length === 0) return { requested, failed, unconfirmed };
+  let requests: InboxRequest[] | null = null;
+  let listError: string | null = null;
+  try {
+    requests = (await inbox.list()).filter(
+      (request) => request.status !== 'withdrawn',
+    );
+  } catch (error) {
+    // 窓口を読めなければ、依頼を足さない (二度出さないことを優先する)。
+    listError = errorKind(error);
+  }
+  const existing = new Set(
+    (requests ?? [])
+      .map((request) => request.ref)
+      .filter((ref): ref is string => typeof ref === 'string'),
+  );
+  const currentRefs = new Set(
+    reconciliations.map((detail) => referenceFor(detail.reconciliation.id)),
+  );
+  // 選択肢で答えたのに、照合がまだいまのもので、提案が審査待ちのまま
+  // (factory:confirm が実行されなかった、失敗した) の依頼。
+  for (const request of requests ?? []) {
+    if (
+      request.status === 'answered' &&
+      typeof request.answerChoice === 'string' &&
+      request.answerChoice !== 'proceed' &&
+      request.ref !== null &&
+      currentRefs.has(request.ref) &&
+      REQUEST_ID.test(request.id)
+    ) {
+      unconfirmed.push(request.id);
+    }
+  }
+  for (const detail of reconciliations) {
+    const ref = referenceFor(detail.reconciliation.id);
+    if (existing.has(ref)) continue;
+    const proposalId = detail.reconciliation.proposalId;
+    const row = rows.get(proposalId) ?? {
+      proposalId,
+      codex: '-' as const,
+      claude: '-' as const,
+      request: '-',
+    };
+    rows.set(proposalId, row);
+    if (!requests) {
+      row.request = `failed(${listError ?? 'inbox-list'})`;
+      failed += 1;
+      continue;
+    }
     try {
-      existing = new Set(
-        (await inbox.list())
-          .filter((request) => request.status !== 'withdrawn')
-          .map((request) => request.ref)
-          .filter((ref): ref is string => typeof ref === 'string'),
-      );
+      const plan = planJudgementRequest(detail);
+      row.request = await inbox.add({
+        kind: plan.kind,
+        options: plan.options.map((option) => option.choice),
+        ref,
+        body: renderJudgementRequest(detail, plan),
+      });
+      existing.add(ref);
+      requested += 1;
     } catch (error) {
-      // 窓口を読めなければ、依頼を足さない (二度出さないことを優先する)。
-      listError = errorKind(error);
-    }
-    for (const detail of reconciliations) {
-      const ref = referenceFor(detail.reconciliation.id);
-      if (existing?.has(ref)) continue;
-      const proposalId = detail.reconciliation.proposalId;
-      const row = rows.get(proposalId) ?? {
-        proposalId,
-        codex: '-' as const,
-        claude: '-' as const,
-        request: '-',
-      };
-      rows.set(proposalId, row);
-      if (!existing) {
-        row.request = `failed(${listError ?? 'inbox-list'})`;
-        failed += 1;
-        continue;
-      }
-      try {
-        const plan = planJudgementRequest(detail);
-        row.request = await inbox.add({
-          kind: plan.kind,
-          options: plan.options.map((option) => option.choice),
-          ref,
-          body: renderJudgementRequest(detail, plan),
-        });
-        existing.add(ref);
-        requested += 1;
-      } catch (error) {
-        row.request = `failed(${errorKind(error)})`;
-        failed += 1;
-      }
+      row.request = `failed(${errorKind(error)})`;
+      failed += 1;
     }
   }
+  return { requested, failed, unconfirmed };
+}
 
-  if (rows.size === 0) {
-    io.stdout('NONE\n');
-    return 0;
+const REQUEST_ID = /^R-\d{8}-[0-9a-f]{6}$/u;
+/** 確定されていない答えを、もう一度知らせるまでの間隔 (窓口の pending と同じ)。 */
+export const UNCONFIRMED_RENOTIFY_MS = 24 * 60 * 60 * 1000;
+
+export function defaultNoticesPath(): string {
+  return join(tmpdir(), 'daifugo-factory-judge-notices.json');
+}
+
+/**
+ * 同じ依頼を 24 時間に 1 回だけ返す。印は依頼の番号と知らせた時刻だけで、
+ * 消えても壊れても、次に 1 回知らせ直すだけ。
+ */
+export function throttleUnconfirmed(
+  ids: readonly string[],
+  path: string,
+  now: () => number,
+): string[] {
+  let notices: Record<string, number> = {};
+  try {
+    const parsed = JSON.parse(readFileSync(path, 'utf8')) as unknown;
+    if (typeof parsed === 'object' && parsed !== null) {
+      notices = Object.fromEntries(
+        Object.entries(parsed).filter(
+          (entry): entry is [string, number] =>
+            REQUEST_ID.test(entry[0]) && typeof entry[1] === 'number',
+        ),
+      );
+    }
+  } catch {
+    notices = {};
   }
-  const lines = [
-    `JUDGED codex=${String(codexRecorded)} claude=${String(claudeRecorded)} failed=${String(failed)}`,
-    `REQUESTED ${String(requested)}`,
-    ...[...rows.values()].map(
-      (row) =>
-        `${safeProposalId(row.proposalId)}\tcodex:${row.codex}\tclaude:${row.claude}\trequest:${row.request}`,
-    ),
-  ];
-  io.stdout(`${lines.join('\n')}\n`);
-  return 0;
+  if (ids.length === 0 && Object.keys(notices).length === 0) return [];
+  const time = now();
+  const due = ids.filter(
+    (id) =>
+      notices[id] === undefined ||
+      time - notices[id] >= UNCONFIRMED_RENOTIFY_MS,
+  );
+  const next: Record<string, number> = {};
+  for (const id of ids) {
+    next[id] = due.includes(id) ? time : (notices[id] ?? time);
+  }
+  try {
+    writeFileSync(path, `${JSON.stringify(next)}\n`, { mode: 0o600 });
+  } catch {
+    // 印を残せなくても、知らせることを優先する。
+  }
+  return due;
 }

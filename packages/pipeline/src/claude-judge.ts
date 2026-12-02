@@ -82,6 +82,9 @@ export function claudeArguments(model: string, system: string): string[] {
     // 許可されていない道具は、確認せずに断る (道具は 0 個のはずなので、二重の守り)。
     '--permission-mode',
     'dontAsk',
+    // ユーザー・プロジェクト・ローカルの設定を無視し、コードを実行する道具を外す
+    // (道具は --tools "" で 0 個にしてあるので、重ねての守り)。
+    '--restricted',
     '--output-format',
     'stream-json',
     '--verbose',
@@ -137,7 +140,31 @@ export function checkInit(event: JsonObject): void {
   if (tools.length > 0 || mcpServers.length > 0) {
     throw new FactoryError('tools-present');
   }
+  // skill とスラッシュコマンドは、項目があれば空であること (項目がなければ通す)。
+  for (const key of ['skills', 'slash_commands'] as const) {
+    const value = event[key];
+    if (value === undefined) continue;
+    if (!Array.isArray(value) || value.length > 0) {
+      throw new FactoryError('tools-present');
+    }
+  }
+  // プラグインは、CLI に組み込まれたもの (path が "builtin") だけを許す。
+  // 2026-12-02 の確認では、どの引数でも組み込みの 3 つ (agents-md, telemetry,
+  // plugin-authoring) が init に出て、外せなかった。ユーザーやプロジェクトの
+  // プラグインが 1 つでもあれば捨てる。
+  const plugins = event.plugins;
+  if (plugins !== undefined) {
+    if (
+      !Array.isArray(plugins) ||
+      !plugins.every((plugin) => object(plugin)?.path === 'builtin')
+    ) {
+      throw new FactoryError('tools-present');
+    }
+  }
 }
+
+/** 記録や依頼の本文に入れてよいモデル名の形。 */
+export const SAFE_MODEL_NAME = /^[A-Za-z0-9._:-]{1,100}$/u;
 
 function hasToolUse(event: JsonObject): boolean {
   const message = object(event.message);
@@ -150,7 +177,9 @@ function hasToolUse(event: JsonObject): boolean {
         typeof type === 'string' &&
         (type === 'tool_use' ||
           type === 'server_tool_use' ||
-          type.endsWith('_tool_use'))
+          type.endsWith('_tool_use') ||
+          type === 'tool_result' ||
+          type.endsWith('_tool_result'))
       );
     })
   );
@@ -183,7 +212,9 @@ export class ClaudeCliCaller implements ClaudeCaller {
       options.model ??
       source.CLAUDE_JUDGE_MODEL?.trim() ??
       DEFAULT_CLAUDE_JUDGE_MODEL;
-    if (this.#model === '') this.#model = DEFAULT_CLAUDE_JUDGE_MODEL;
+    if (!SAFE_MODEL_NAME.test(this.#model)) {
+      this.#model = DEFAULT_CLAUDE_JUDGE_MODEL;
+    }
     this.#timeoutMs = options.timeoutMs ?? DEFAULT_CLAUDE_TIMEOUT_MS;
     this.#env = claudeEnvironment(source);
     this.#tmpRoot = options.tmpRoot ?? tmpdir();
@@ -191,7 +222,7 @@ export class ClaudeCliCaller implements ClaudeCaller {
 
   /** 実行中の子プロセスを止める (親が止められたとき)。 */
   killAll(): void {
-    for (const child of this.#children) child.kill('SIGKILL');
+    for (const child of this.#children) killGroup(child);
   }
 
   async call(
@@ -222,9 +253,15 @@ export class ClaudeCliCaller implements ClaudeCaller {
         cwd,
         env: this.#env,
         stdio: ['pipe', 'pipe', 'pipe'],
+        // 自分のプロセスグループで起動し、止めるときは孫プロセスごと止める。
+        detached: true,
       });
       this.#children.add(child);
-      child.once('exit', () => this.#children.delete(child));
+      child.once('exit', () => {
+        this.#children.delete(child);
+        // 本体が終わったあとに残った孫プロセスも止める。
+        killGroup(child);
+      });
       let settled = false;
       let sawInit = false;
       let initModel: string | null = null;
@@ -235,7 +272,7 @@ export class ClaudeCliCaller implements ClaudeCaller {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
-        child.kill('SIGKILL');
+        killGroup(child);
         reject(new FactoryError(kind));
       };
       const timer = setTimeout(() => fail('claude-timeout'), timeoutMs);
@@ -260,7 +297,10 @@ export class ClaudeCliCaller implements ClaudeCaller {
             return;
           }
           sawInit = true;
-          initModel = typeof event.model === 'string' ? event.model : null;
+          initModel =
+            typeof event.model === 'string' && SAFE_MODEL_NAME.test(event.model)
+              ? event.model
+              : null;
           return;
         }
         if (event.type === 'system' && event.subtype === 'init') {
@@ -345,6 +385,16 @@ export class ClaudeCliCaller implements ClaudeCaller {
       });
       child.stdin.end(prompt);
     });
+  }
+}
+
+/** 子プロセスのプロセスグループ (detached で起動したもの) を止める。 */
+function killGroup(child: ReturnType<typeof spawn>): void {
+  if (child.pid === undefined) return;
+  try {
+    process.kill(-child.pid, 'SIGKILL');
+  } catch {
+    // すでに終わっている。
   }
 }
 

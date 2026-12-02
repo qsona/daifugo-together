@@ -9,7 +9,8 @@ Claude アプリの定期タスクのセッションが読む。このセッシ�
    ```
 
 2. 出力に `NONE` の行があれば、`NONE` とだけ返して終わる。
-3. それ以外なら、出力をそのまま返して終わる。出力の行の意味を調べたり、ほかのコマンドを実行したりしない。
+3. `UNCONFIRMED` の行があれば、その番号を開発者に伝える。
+4. それ以外なら、出力をそのまま返して終わる。出力の行の意味を調べたり、ほかのコマンドを実行したりしない。
 
 ---
 
@@ -34,9 +35,11 @@ REQUESTED 2
 ```
 
 - 各列の値: `-`(対象でない)、`recorded`、`skipped`(Codex の側にすることがなかった)、`deferred`(時間の上限で、次の実行に回した)、`failed(<エラーの種類>)`。依頼の列は、足した依頼の番号か `-` か `failed(...)`。
-- 全体が失敗したときは、標準エラーに `ERROR <エラーの種類>` の 1 行を出し、終了コード 1 で終わる。
+- 全体が失敗したときは、標準エラーに `ERROR <エラーの種類>` の 1 行を出し、終了コード 1 で終わる。審査を記録したあとで、照合の一覧や窓口の工程が失敗したときは、記録した結果の行を先に出してから `ERROR` を出す。
+- `UNCONFIRMED <依頼の番号>`: 選択肢で答えたのに、照合がいまのもので提案が審査待ちのまま(`factory:confirm` が実行されなかった、失敗した)の依頼。確定はしない。同じ依頼は 24 時間に 1 回だけ出す(印は `$TMPDIR/daifugo-factory-judge-notices.json`。消えても壊れても、次に 1 回出し直すだけ)。
 - ほかの実行がロックを持っているとき(`$TMPDIR/daifugo-factory-judge.lock`)は、`NONE` を返す。止まった実行の残り(pid がいない、20 分より古い)は取り除く。
-- ソースが前回の build より新しいときは、最初の実行だけ build の出力(pnpm と tsc の行)が先に出る。提案の文章は含まない。
+- ソースが前回の build より新しいときは、最初の実行で build する。build の出力は捨て、失敗したときだけ `ERROR build-failed` を出す。`.env.local` がないときの Node の注意の 1 行も出さない(`run-cli.mjs` が、この 2 つの入口だけ、ファイルがあるときに `--env-file` で読む)。
+- 置き場所(`--inbox-dir`)は、すでにある通常のディレクトリでなければならない(作らない)。なければ `ERROR config-inbox-dir`。
 
 主なエラーの種類:
 
@@ -52,6 +55,8 @@ REQUESTED 2
 | `codex-missing` / `codex-timeout` / `codex-exit` / `codex-failed` | Codex の側の失敗(既存の `judge` の失敗を分類したもの) |
 | `admin-api-<番号>` / `network` | 管理 API の失敗 |
 | `inbox-list` / `inbox-add` | 確認の窓口の読み書きの失敗(窓口を読めないときは、依頼を足さない) |
+| `config-inbox-dir` | 置き場所がない、ディレクトリでない、シンボリックリンク、`.`・`..`・空の部分を含む |
+| `build-failed` | 実行の前の build が失敗した |
 
 ## 時間
 
@@ -72,11 +77,12 @@ REQUESTED 2
 ```text
 claude -p --model <CLAUDE_JUDGE_MODEL、既定 opus> --system-prompt <固定の指示と出力の JSON Schema>
   --tools "" --disallowedTools "mcp__*" --strict-mcp-config --setting-sources ""
-  --disable-slash-commands --permission-mode dontAsk
+  --disable-slash-commands --permission-mode dontAsk --restricted
   --output-format stream-json --verbose --max-turns 1 --no-session-persistence
 ```
 
-- 最初の出力(`system`/`init`)の `tools` と `mcp_servers` が、どちらも空の配列でなければ、子プロセスを止めて記録しない。`--json-schema` は使わない(使うと、出力のための道具 `StructuredOutput` が `tools` に入り、道具が 0 個でなくなるため)。出力の形は、システムプロンプトに JSON Schema を書いて伝え、Codex の側と同じ検査(`parseL3Judgment`・`parseCxJudgeOutput`)に通す。
+- 最初の出力(`system`/`init`)の `tools` と `mcp_servers` が、どちらも空の配列でなければ、子プロセスを止めて記録しない。`skills`・`slash_commands` も、項目があれば空であることを求める。`plugins` は、CLI に組み込まれたもの(`path` が `builtin`)だけを許す(どの引数でも組み込みの 3 つが出て、外せないため)。`agents` は見ない。応答に `tool_use` や `tool_result` の block があれば、同じく捨てる。止めるときは、プロセスグループごと(孫プロセスまで)止める。
+- 記録するモデル名は、英数字と `._:-` の 100 字までの形だけ(合わなければ、指定したモデル名)。`--json-schema` は使わない(使うと、出力のための道具 `StructuredOutput` が `tools` に入り、道具が 0 個でなくなるため)。出力の形は、システムプロンプトに JSON Schema を書いて伝え、Codex の側と同じ検査(`parseL3Judgment`・`parseCxJudgeOutput`)に通す。
 - 子プロセスの環境変数は `PATH`・`HOME`・`USER`・`LOGNAME`・`TMPDIR`・`LANG` だけ。管理 API のトークンや、`CLAUDE_*`・`ANTHROPIC_*` は渡さない。作業ディレクトリは、呼び出しごとに作る空の一時ディレクトリ(終わったら消す)。
 - `claude` は `CLAUDE_BIN` で差し替えられる(テスト用)。
 

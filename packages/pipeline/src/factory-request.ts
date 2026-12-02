@@ -53,6 +53,41 @@ export interface JudgementRequestPlan {
   kind: JudgementRequestKind;
   ref: string;
   options: PlannedOption[];
+  /**
+   * 実行はできるが、提案者に届く文面が見えない文字を含むため出さなかった選択肢
+   * (窓口の正規化で、依頼に載る文と、提案者に届く文が違ってしまうため)。
+   */
+  hiddenForInvisible: JudgementChoice[];
+}
+
+const INBOX_LINE_BREAKS = new RegExp('\\r\\n?|[\\u0085\\u2028\\u2029]', 'gu');
+const INBOX_STRIPPED = new RegExp(
+  // eslint-disable-next-line no-control-regex -- 窓口の道具と同じ範囲の制御文字を見分けるため
+  '[\\u0000-\\u0008\\u000b-\\u001f\\u007f-\\u009f\\u061c\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u2069\\ufeff\\u{e0000}-\\u{e007f}]',
+  'gu',
+);
+
+/**
+ * 確認の窓口 (scripts/review-inbox.mjs の normalizeText) と同じ正規化で、文が
+ * 変わるか。変わるなら、依頼に載る文と提案者に届く文が一致しない。
+ */
+export function changedByInboxNormalization(text: string): boolean {
+  return (
+    text.replace(INBOX_LINE_BREAKS, '\n').replace(INBOX_STRIPPED, '') !== text
+  );
+}
+
+/** その選択肢で提案者に届く (または公開される) 文。 */
+function deliveredTexts(effect: PlannedEffect, proposalName: string): string[] {
+  const notification = notificationPresentation(effect.notificationType, {
+    proposalName,
+  });
+  return [
+    notification.title,
+    notification.body,
+    ...(effect.reasonText === null ? [] : [effect.reasonText]),
+    ...(effect.spec ? [effect.spec.name, effect.spec.summary] : []),
+  ];
 }
 
 export function referenceFor(reconciliationId: number): string {
@@ -205,18 +240,42 @@ export function planJudgementRequest(
       kind,
       ref,
       options: [{ choice: 'proceed', command: null, effect: null }],
+      hiddenForInvisible: [],
     };
   }
-  const options = [codexOption(detail), claudeOption(detail)].filter(
-    (option): option is PlannedOption => option !== null,
-  );
-  return { kind, ref, options };
+  const proposalName = detail.proposal?.name ?? '';
+  const options: PlannedOption[] = [];
+  const hiddenForInvisible: JudgementChoice[] = [];
+  for (const option of [codexOption(detail), claudeOption(detail)]) {
+    if (!option) continue;
+    if (
+      option.effect &&
+      deliveredTexts(option.effect, proposalName).some(
+        changedByInboxNormalization,
+      )
+    ) {
+      hiddenForInvisible.push(option.choice);
+      continue;
+    }
+    options.push(option);
+  }
+  return { kind, ref, options, hiddenForInvisible };
 }
 
 // ---------------------------------------------------------------------------
 // 本文
 
 const MAX_QUOTED_CHARS = 4_000;
+
+/**
+ * 引用の外に入れる値 (モデル名、プロンプトの版、提案の番号)。記録した側の申告を
+ * 含むので、決まった形でなければ伏せる。
+ */
+export function safeToken(value: string | null | undefined): string {
+  return typeof value === 'string' && /^[A-Za-z0-9._:-]{1,100}$/u.test(value)
+    ? value
+    : '(形の合わない値のため伏せた)';
+}
 const LINE_BREAKS = new RegExp('\\r\\n?|[\\u0085\\u2028\\u2029]', 'gu');
 
 /** 外から来た文章を、各行 `> ` の引用にする (空行は `>`)。長すぎれば切る。 */
@@ -392,7 +451,7 @@ export function renderJudgementRequest(
     '',
     '## 何の話か',
     '',
-    `ルールの提案 \`${reconciliation.proposalId}\` について、Codex と Claude の 2 つの審査が出そろい、サーバーが照合した(照合 #${String(reconciliation.id)}、プロンプトの版 ${reconciliation.promptVersion ?? '(E6 で遮断した側があるため比べていない)'})。自動確定は「切」なので、提案は審査待ちのまま、開発者の確定を待っている。`,
+    `ルールの提案 \`${safeToken(reconciliation.proposalId)}\` について、Codex と Claude の 2 つの審査が出そろい、サーバーが照合した(照合 #${String(reconciliation.id)}、プロンプトの版 ${reconciliation.promptVersion === null ? '(E6 で遮断した側があるため比べていない)' : safeToken(reconciliation.promptVersion)})。自動確定は「切」なので、提案は審査待ちのまま、開発者の確定を待っている。`,
     '',
     `- 照合の結果: ${outcome}`,
     differences.length > 0
@@ -431,7 +490,7 @@ export function renderJudgementRequest(
   }
   lines.push(
     '',
-    `## Claude の判定${claude.judgement ? `(${claude.judgement.model})` : ''}`,
+    `## Claude の判定${claude.judgement ? `(${safeToken(claude.judgement.model)})` : ''}`,
     '',
     ...e6Lines(claude.e6),
   );
@@ -457,13 +516,19 @@ export function renderJudgementRequest(
     else lines.push('  - 提案の状態は変わらない。提案者への通知も出ない。');
   }
   if (plan.kind !== 'extension-review') {
-    const missing: string[] = [];
-    if (!plan.options.some((option) => option.choice === 'as-codex')) {
+    const missing: string[] = plan.hiddenForInvisible.map(
+      (choice) =>
+        `\`${choice}\`(見えない文字を含むため、この選択肢は出していない。依頼に載る文と、提案者に届く文が違ってしまうため)`,
+    );
+    const isMissing = (choice: JudgementChoice) =>
+      !plan.options.some((option) => option.choice === choice) &&
+      !plan.hiddenForInvisible.includes(choice);
+    if (isMissing('as-codex')) {
       missing.push(
         '`as-codex`(Codex の判定が要確認などで、既存の確定の操作では実行できない)',
       );
     }
-    if (!plan.options.some((option) => option.choice === 'as-claude')) {
+    if (isMissing('as-claude')) {
       missing.push(
         '`as-claude`(既存の確定の操作で実行できるのは、Claude が CX-01 で却下し、Codex の CX-01 の判定がある場合だけ)',
       );

@@ -275,3 +275,30 @@ Claude の側の審査は、`claude -p`(画面なしでモデルを呼ぶ使い�
   4. 権限を絞ったトークン(G-44 で実装済みの `ADMIN_PIPELINE_JUDGE_TOKEN` など)は使っていない。PRD のとおり `ADMIN_PIPELINE_TOKEN` を使う。
   5. 古い順に 3 件を取るので、毎回失敗する提案(たとえば Codex の側が毎回 `invalid-output`)が 3 件たまると、後ろの提案に順番が回らない。失敗は出力の行に出るので気づけるが、失敗した提案を次の実行で後回しにする仕組みは入れていない。
 - **触っていないもの**: dev-state(`STATUS.md`、plans)、確認の窓口の本物の置き場所、`.claude/settings*.json`、本番。
+
+### 完了レビューへの対応(2026-12-02)
+
+完了レビューの結果は、要件適合 PASS、品質 CHANGES REQUESTED(Important 1 件、Minor 8 件)。すべて直した。裁定(`--json-schema` を使わない、保留を選択肢にしない、`as-claude` の範囲・actor・選択肢の計算し直し・`--base-url` の拒否・古い版のサーバーへの守りを採用、依頼ファイルの真正性は検査しない)は、実装を変えずに受けた。
+
+| 指摘 | 対応 |
+|---|---|
+| I-1 答えたのに確定できなかった依頼が、再び現れない | (a) 手順書(runbook-details.md §3 の 4): `NOOP` は理由を伝えて終わる。`ERROR` は種類を伝え、開発者がよいと言ったときだけ、同じコマンドをもう一度実行してよい(コマンドは何度実行しても二度は確定しない)。(b) `factory:judge` が、選択肢で答えた依頼のうち、照合がいまのもので提案が審査待ちのものを `UNCONFIRMED <依頼の番号>` の行で出す(確定はしない。`NONE` にしない)。`proceed` と文章だけの答えは出さない。同じ依頼は 24 時間に 1 回だけ出す。印は、ロックと同じディレクトリの `daifugo-factory-judge-notices.json`(依頼の番号と時刻だけ。消えても壊れても 1 回出し直すだけ)。定期タスクの手順書(judge-station.md)に「`UNCONFIRMED` の行があれば、その番号を開発者に伝える」を足した |
+| M-1 build の出力が混ざる | `run-cli.mjs` で、`dist/factory-judge-cli.js` と `dist/factory-confirm-cli.js` の 2 つの入口だけ、build の出力を捨て、失敗したら `ERROR build-failed` だけを出す。`.env.local` は、ファイルがあるときだけ `--env-file` で読む(ないときの Node の注意の 1 行も出ない)。ほかの入口は変えていない |
+| M-2 init の検査 | `skills`・`slash_commands` は、項目があれば空であることを求める。`plugins` は下の「指摘から変えた点」のとおり。`--restricted` を重ねた |
+| M-3 モデル名と版が引用の外に入る | 依頼の本文の、引用の外に入る値(モデル名、プロンプトの版、提案の番号)は、英数字と `._:-` の 100 字まででなければ伏せる。記録する `model` も、init のモデル名がこの形でなければ使わず、指定したモデル名にする。`CLAUDE_JUDGE_MODEL` がこの形でなければ `opus` |
+| M-4 孫プロセスが残る | `claude` を `detached: true` で起動し、失敗・時間切れ・親が止められたとき・本体の終了のあとに、プロセスグループごと止める。Codex の側の子プロセス(`judge`)も同じにした(`codex app-server` が残らないように) |
+| M-5 `tool_result` | `tool_result`(と `_tool_result` で終わる種類)の block も `tools-present` で捨てる |
+| M-6 置き場所の下位のパス | 2 つの入口は、置き場所が、すでにある通常のディレクトリ(シンボリックリンクでない)で、`.`・`..`・空の部分を含まないことを求め、なければ作らずに `ERROR config-inbox-dir`。`review-inbox.mjs` は変えていない(入口の検査で、存在しない下位のディレクトリには届かない) |
+| M-7 見えない文字 | 提案者に届く文(通知の題と本文、見送りの理由、SPEC の名前と要約)が、窓口と同じ正規化(制御文字・ゼロ幅文字・双方向の制御文字を落とし、改行をそろえる)で変わる選択肢は出さず、本文に「見えない文字を含むため、この選択肢は出していない」と書く。`factory:confirm` も同じ計算をするので、その選択肢では確定しない |
+| M-8 照合の一覧の失敗で結果の行が出ない | 窓口の工程(照合の一覧、`server-without-current` を含む)が失敗しても、記録した結果の行を先に出してから `ERROR <種類>` を出す |
+
+#### 指摘から変えた点
+
+- **M-2 のプラグイン**: 「`plugins` に値があれば捨てる」は、そのままでは実装できなかった。2026-12-02 にこの Mac で確かめると、次のどの組み合わせでも、init の `plugins` に CLI の組み込みの 3 つ(`agents-md`・`telemetry`・`plugin-authoring`、どれも `"path":"builtin"`)が入った: 既定の引数一式、それに `--restricted`、それに `--safe-mode`。値があれば捨てる形では、すべての審査が捨てられる。そこで、`path` が `builtin` のプラグインだけを許し、それ以外が 1 つでもあれば `tools-present` で捨てる形にした。プラグインの一覧そのものがない場合は通す。設計側で、この形でよいかを裁定してほしい。
+- **`--restricted`**: `claude --help` の説明は「コードを実行する組み込みの道具と WebFetch を外し(`--tools` が名前を挙げない限り)、ユーザー・プロジェクト・ローカルの設定を無視する」で、OAuth やキーチェーンを読まない、とは書いていない(`--bare` の説明にはある)。上の引数一式に重ねても受け付けられ、init は `"tools":[]`・`"mcp_servers":[]`・`"skills":[]`・`"slash_commands":[]` のままだった。この Mac の `claude` は認証が通らない状態なので、`--restricted` を付けたときにログインが読まれるかは未確認(付けても付けなくても、結果は同じ認証エラー)。認証が通るようになったときに `claude-auth` で失敗するなら、この引数を外す。
+
+#### 検証(対応のあと)
+
+- `pnpm verify` は終了コード 0。テストの末尾は `Test Files  196 passed (196)` / `Tests  1699 passed (1699)`。
+- 追加したテスト(`packages/pipeline/src/factory.test.ts`、合わせて 46 件): I-1 (b)(`UNCONFIRMED` を出す、30 分後は出さない、24 時間後にまた出す、文章だけ・`proceed`・古い照合は出さない、確定しない)、M-2(ユーザーのプラグイン・skill・スラッシュコマンドで捨てる、組み込みのプラグインだけなら通す、`--restricted` を渡し `--bare` を渡さない)、M-3(形の合わないモデル名を記録にも引数にも使わない、本文の引用の外に入る値を伏せる)、M-4(時間切れで、偽の `claude` が起動した孫プロセスも止まる)、M-5(`tool_result` で捨てる)、M-6(ない・シンボリックリンク・下位の新しいパス・`..` を拒み、ディレクトリを作らない。2 つの入口とも)、M-7(正規化で変わる文の見分け、選択肢を外して本文に理由を書く、`factory:judge` 経由でも同じ)、M-8(結果の行を出してから `ERROR admin-api-500`)、M-1(`run-cli.mjs` が 2 つの入口だけを静かに起動する)。既存のテストで変えたのは、`factory:confirm` の引数の検査のテストの置き場所を、実在するディレクトリにしたことだけ。
+- M-1 の手での確認: ソースを変えたあと(build が古い状態)で `node scripts/run-cli.mjs dist/factory-confirm-cli.js --request R-20261202-abcdef --inbox-dir /nonexistent-inbox/` を実行すると、build が走り、出力は標準エラーの `ERROR config-inbox-dir` の 1 行だけだった(build の行も `.env.local` の注意も出ない)。`ERROR build-failed` の経路は、手では確かめていない。

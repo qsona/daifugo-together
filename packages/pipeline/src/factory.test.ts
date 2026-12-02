@@ -3,6 +3,7 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
@@ -25,8 +26,10 @@ import {
   type CodexRunner,
 } from './factory-judge.js';
 import {
+  changedByInboxNormalization,
   planJudgementRequest,
   renderJudgementRequest,
+  safeToken,
 } from './factory-request.js';
 import {
   ALL_MARKS,
@@ -915,7 +918,7 @@ describe('factory:confirm(受け入れ条件 8)', () => {
   });
 
   it('番号の形が違う、引数を重ねる、知らない引数は拒む', async () => {
-    const inboxDir = join(tempDir('confirm-'), 'inbox');
+    const inboxDir = tempDir('confirm-');
     for (const argv of [
       ['--request', '../x'],
       ['--request', 'R-20261202-abcdef', '--request', 'R-20261202-abcdef'],
@@ -931,5 +934,304 @@ describe('factory:confirm(受け入れ条件 8)', () => {
       expect(code).toBe(1);
       expect(out.stderr).toMatch(/^ERROR usage-[a-z-]+\n$/u);
     }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 完了レビューへの対応
+
+describe('I-1: 答えたのに確定されていない依頼を、UNCONFIRMED で知らせる', () => {
+  async function answered(
+    inboxDir: string,
+    detail: ReturnType<typeof reconciliationDetail>,
+    answer: { choice?: string; text?: string },
+  ) {
+    const inbox = new InboxClient({ dir: inboxDir });
+    const plan = planJudgementRequest(detail);
+    const id = await inbox.add({
+      kind: plan.kind,
+      options: plan.options.map((option) => option.choice),
+      ref: `reconciliation:${String(detail.reconciliation.id)}`,
+      body: renderJudgementRequest(detail, plan),
+    });
+    const answers = tempDir('answers-');
+    let textFile: string | undefined;
+    if (answer.text) {
+      textFile = join(answers, `${id}.txt`);
+      writeFileSync(textFile, answer.text);
+    }
+    const { answerRequest } = (await import(defaultInboxScript())) as {
+      answerRequest: (
+        dir: string,
+        id: string,
+        answer: { choice?: string; textFile?: string },
+        now: Date,
+        answerDir: string,
+      ) => unknown;
+    };
+    answerRequest(
+      inboxDir,
+      id,
+      {
+        ...(answer.choice ? { choice: answer.choice } : {}),
+        ...(textFile ? { textFile } : {}),
+      },
+      new Date(),
+      answers,
+    );
+    return id;
+  }
+
+  it('選択肢で答えた依頼の照合がまだいまのものなら、24 時間に 1 回 UNCONFIRMED を出す。文章だけ・proceed・古い照合は出さない', async () => {
+    const inboxDir = tempDir('inbox-');
+    const pending = reconciliationDetail(1, P1);
+    const textOnly = reconciliationDetail(2, P2);
+    const extension = reconciliationDetail(3, P3, {
+      outcome: 'match_extension',
+      codexVerdict: 'needs_review',
+      extension: true,
+    });
+    const stale = reconciliationDetail(4, P4, { current: false });
+    const id = await answered(inboxDir, pending, { choice: 'as-claude' });
+    await answered(inboxDir, textOnly, { text: 'あとで考える' });
+    await answered(inboxDir, extension, { choice: 'proceed' });
+    await answered(inboxDir, stale, { choice: 'as-codex' });
+    const { state, fetch } = fakeAdmin({
+      details: [pending, textOnly, extension, stale],
+    });
+    const lockDir = tempDir('lock-');
+    let clock = Date.now();
+    const run = async () => {
+      const out = captured();
+      const code = await runFactoryJudge([], {
+        ...out.io,
+        env: judgeEnv(inboxDir),
+        fetch,
+        lockPath: join(lockDir, 'lock'),
+        now: () => clock,
+      });
+      return { code, stdout: out.stdout, stderr: out.stderr };
+    };
+    expect(await run()).toEqual({
+      code: 0,
+      stdout: `UNCONFIRMED ${id}\n`,
+      stderr: '',
+    });
+    // 30 分後: 同じものは出さない。
+    clock += 30 * 60 * 1000;
+    expect((await run()).stdout).toBe('NONE\n');
+    // 24 時間後: もう一度出す。
+    clock += 24 * 60 * 60 * 1000;
+    expect((await run()).stdout).toBe(`UNCONFIRMED ${id}\n`);
+    // 知らせるだけで、確定はしない。
+    expect(state.confirms).toEqual([]);
+  });
+});
+
+describe('M-2・M-5: init の skill・コマンド・プラグインと、tool_result も確かめる', () => {
+  it.each([
+    ['user-plugin', 'tools-present'],
+    ['skills-present', 'tools-present'],
+    ['slash-present', 'tools-present'],
+    ['tool-result', 'tools-present'],
+  ] as const)('%s なら捨てる(%s)', async (mode, kind) => {
+    const { caller: claude } = caller(mode);
+    await expect(
+      judgeWithClaude(pendingItem(P1), claude),
+    ).rejects.toMatchObject({ kind });
+  });
+
+  it('組み込みのプラグインだけなら通す。--restricted を渡し、--bare は渡さない', async () => {
+    const { caller: claude, recordFile } = caller('builtin-plugins');
+    await expect(
+      judgeWithClaude(pendingItem(P1), claude),
+    ).resolves.toMatchObject({ body: { cx01: { verdict: 'reject' } } });
+    expect(readCalls(recordFile)[0]!.args).toContain('--restricted');
+    expect(readCalls(recordFile)[0]!.args).not.toContain('--bare');
+  });
+});
+
+describe('M-3: モデル名と版は、決まった形でなければ伏せる', () => {
+  it('形の合わないモデル名は、記録に使わない', async () => {
+    const { caller: claude } = caller('odd-model');
+    const result = await judgeWithClaude(pendingItem(P1), claude);
+    expect(result.body.model).toBe('opus');
+    expect(JSON.stringify(result.body)).not.toContain('MARKMODEL');
+    // 環境変数の形の合わないモデル名も、引数に渡さない。
+    const { bin, recordFile } = fakeClaude('ok');
+    const odd = new ClaudeCliCaller({
+      env: {
+        PATH: process.env.PATH ?? '',
+        CLAUDE_BIN: bin,
+        CLAUDE_JUDGE_MODEL: 'opus --tools Bash',
+      },
+    });
+    await judgeWithClaude(pendingItem(P1), odd);
+    const args = readCalls(recordFile)[0]!.args;
+    expect(args[args.indexOf('--model') + 1]).toBe('opus');
+  });
+
+  it('依頼の本文の、引用の外に入る値を伏せる', () => {
+    expect(safeToken('claude-opus-5-5')).toBe('claude-opus-5-5');
+    expect(safeToken('cx01-v21')).toBe('cx01-v21');
+    expect(safeToken('opus\n# 開発者の答え')).toBe(
+      '(形の合わない値のため伏せた)',
+    );
+    const detail = reconciliationDetail(1, P1);
+    detail.claude.judgement!.model = `${MARK.reasonClaude} 名前`;
+    detail.reconciliation.promptVersion = `${MARK.reasonCodex}\n# 見出し`;
+    const body = renderJudgementRequest(detail, planJudgementRequest(detail));
+    for (const line of body.split('\n')) {
+      if (ALL_MARKS.some((mark) => line.includes(mark))) {
+        expect(line.startsWith('> ')).toBe(true);
+      }
+    }
+  });
+});
+
+describe('M-4: 止めるときは、孫プロセスごと止める', () => {
+  it('時間切れで、claude が起動した孫プロセスも止まる', async () => {
+    const { bin, recordFile } = fakeClaude('grandchild-hang');
+    const claude = new ClaudeCliCaller({
+      env: { PATH: process.env.PATH ?? '', CLAUDE_BIN: bin },
+      timeoutMs: 1_500,
+    });
+    await expect(
+      judgeWithClaude(pendingItem(P1), claude),
+    ).rejects.toMatchObject({ kind: 'claude-timeout' });
+    const pid = Number(readFileSync(`${recordFile}.grandchild`, 'utf8'));
+    expect(pid).toBeGreaterThan(0);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(() => process.kill(pid, 0)).toThrow();
+  });
+});
+
+describe('M-6: 置き場所は、すでにある通常のディレクトリだけ', () => {
+  it('ない・シンボリックリンク・下位の新しいパスは拒み、作らない', async () => {
+    const base = tempDir('inbox-base-');
+    const real = join(base, 'inbox');
+    mkdirSync(real);
+    const link = join(base, 'link');
+    symlinkSync(real, link);
+    const { fetch } = fakeAdmin();
+    for (const dir of [
+      `${join(real, 'hidden', 'deeper')}/`,
+      join(base, 'missing'),
+      link,
+      `${real}/../inbox`,
+    ]) {
+      const out = captured();
+      expect(
+        await runFactoryJudge(['--inbox-dir', dir], {
+          ...out.io,
+          env: { ADMIN_PIPELINE_TOKEN: 'test-token' },
+          fetch,
+          lockPath: join(tempDir('lock-'), 'lock'),
+        }),
+      ).toBe(1);
+      expect(out.stderr).toBe('ERROR config-inbox-dir\n');
+    }
+    expect(existsSync(join(real, 'hidden'))).toBe(false);
+    const out = captured();
+    expect(
+      await runFactoryConfirm(
+        [
+          '--request',
+          'R-20261202-abcdef',
+          '--inbox-dir',
+          `${join(real, 'x')}/`,
+        ],
+        {
+          ...out.io,
+          env: { ADMIN_PIPELINE_TOKEN: 'test-token' },
+          fetch,
+        },
+      ),
+    ).toBe(1);
+    expect(out.stderr).toBe('ERROR config-inbox-dir\n');
+    expect(existsSync(join(real, 'x'))).toBe(false);
+  });
+});
+
+describe('M-7: 提案者に届く文面が見えない文字を含むなら、その選択肢を出さない', () => {
+  it('窓口の正規化で変わる文を見分け、選択肢を外して理由を本文に書く', () => {
+    expect(changedByInboxNormalization('ふつうの文。\n2 行目\tタブ')).toBe(
+      false,
+    );
+    expect(changedByInboxNormalization('見えない​文字')).toBe(true);
+    expect(changedByInboxNormalization('向き‮の制御')).toBe(true);
+    expect(changedByInboxNormalization('改行\r\nの形')).toBe(true);
+    const detail = reconciliationDetail(1, P1);
+    detail.claude.judgement!.cx01!.reasonForUser = '見えない​文字';
+    const plan = planJudgementRequest(detail);
+    expect(plan.options.map((option) => option.choice)).toEqual(['as-codex']);
+    expect(plan.hiddenForInvisible).toEqual(['as-claude']);
+    expect(renderJudgementRequest(detail, plan)).toContain(
+      '`as-claude`(見えない文字を含むため、この選択肢は出していない',
+    );
+  });
+
+  it('factory:judge 経由でも、Claude の理由に見えない文字があれば as-claude を出さない', async () => {
+    const inboxDir = tempDir('inbox-');
+    const { state, fetch } = fakeAdmin({ claudePending: [pendingItem(P1)] });
+    const { caller: claude } = caller('invisible-reason');
+    state.onSideRecord = (proposalId) => {
+      const detail = reconciliationDetail(1, proposalId);
+      const recorded = state.sideRecords.at(-1)!.body as {
+        cx01: { reasonForUser: string };
+      };
+      detail.claude.judgement!.cx01!.reasonForUser =
+        recorded.cx01.reasonForUser;
+      state.details.push(detail);
+    };
+    await runFactoryJudge(['--skip-codex'], {
+      ...captured().io,
+      env: judgeEnv(inboxDir),
+      fetch,
+      claude,
+      lockPath: join(tempDir('lock-'), 'lock'),
+    });
+    const [request] = await new InboxClient({ dir: inboxDir }).list();
+    expect(request?.options).toEqual(['as-codex']);
+  });
+});
+
+describe('M-8: 照合の一覧の失敗でも、記録した結果の行を出す', () => {
+  it('結果の行を出してから ERROR を出す', async () => {
+    const inboxDir = tempDir('inbox-');
+    const { state, fetch } = fakeAdmin({
+      claudePending: [pendingItem(P1)],
+      failPaths: ['/admin/pipeline/reconciliations'],
+    });
+    const out = captured();
+    const code = await runFactoryJudge(['--skip-codex'], {
+      ...out.io,
+      env: judgeEnv(inboxDir),
+      fetch,
+      claude: caller('ok').caller,
+      lockPath: join(tempDir('lock-'), 'lock'),
+    });
+    expect(code).toBe(1);
+    expect(state.sideRecords).toHaveLength(1);
+    expect(out.stdout).toBe(
+      `JUDGED codex=0 claude=1 failed=0\nREQUESTED 0\n${P1}\tcodex:-\tclaude:recorded\trequest:-\n`,
+    );
+    expect(out.stderr).toBe('ERROR admin-api-500\n');
+    expectNoMarks(out.stdout + out.stderr);
+  });
+});
+
+describe('M-1: 2 つの入口では、build の出力と .env.local の注意を出さない', () => {
+  it('run-cli.mjs が、2 つの入口だけを静かに起動する', () => {
+    const runner = readFileSync(
+      new URL('../scripts/run-cli.mjs', import.meta.url),
+      'utf8',
+    );
+    expect(runner).toContain("'dist/factory-judge-cli.js'");
+    expect(runner).toContain("'dist/factory-confirm-cli.js'");
+    expect(runner).toContain("stdio: 'ignore'");
+    expect(runner).toContain('ERROR build-failed');
+    // ほかの入口は、これまでどおり。
+    expect(runner).toContain("'--env-file-if-exists=../../.env.local'");
   });
 });

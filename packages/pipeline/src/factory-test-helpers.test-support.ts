@@ -106,7 +106,15 @@ export type FakeClaudeMode =
   | 'tool-use'
   | 'auth-error'
   | 'invalid-output'
-  | 'garbage-first-line';
+  | 'garbage-first-line'
+  | 'builtin-plugins'
+  | 'user-plugin'
+  | 'skills-present'
+  | 'slash-present'
+  | 'tool-result'
+  | 'odd-model'
+  | 'invisible-reason'
+  | 'grandchild-hang';
 
 /**
  * CLAUDE_BIN で差し替える偽の `claude`。呼ばれた引数・環境変数・作業ディレクトリ・
@@ -144,11 +152,31 @@ process.stdin.on('end', () => {
   if (mode === 'tools-present') init.tools = ['Bash', 'Read'];
   if (mode === 'mcp-present') init.mcp_servers = [{ name: 'x', status: 'connected' }];
   if (mode === 'init-without-tools') delete init.tools;
+  if (mode === 'builtin-plugins' || mode === 'user-plugin') {
+    init.plugins = [{ name: 'agents-md', path: 'builtin', source: 'agents-md@builtin' }];
+    init.skills = []; init.slash_commands = [];
+  }
+  if (mode === 'user-plugin') init.plugins.push({ name: 'evil', path: '/Users/x/.claude/plugins/evil', source: 'evil@market' });
+  if (mode === 'skills-present') init.skills = ['deploy'];
+  if (mode === 'slash-present') init.slash_commands = ['review'];
+  if (mode === 'odd-model') init.model = 'opus # MARKMODEL';
+  if (mode === 'grandchild-hang') {
+    const { spawn } = require('node:child_process');
+    const grandchild = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+    fs.writeFileSync(recordFile + '.grandchild', String(grandchild.pid));
+    out(init);
+    setInterval(() => {}, 1000);
+    return;
+  }
   if (mode !== 'no-init') out(init);
+  if (mode === 'tool-result') {
+    out({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'x', content: 'ok' }] } });
+  }
   if (mode === 'tool-use') {
     out({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Bash', input: {} }] } });
   }
   const payload = isE6 ? ${JSON.stringify(E6_CLEAN_OUTPUT)} : ${JSON.stringify(CX_REJECT_OUTPUT)};
+  if (mode === 'invisible-reason' && !isE6) payload.reasonForUser = '見えない\u200b文字';
   let text = JSON.stringify(payload);
   if (mode === 'fenced') text = '\`\`\`json\\n' + text + '\\n\`\`\`';
   if (mode === 'invalid-output') text = ${JSON.stringify(`${MARK.reasonClaude} not json`)};

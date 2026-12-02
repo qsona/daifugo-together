@@ -86,15 +86,49 @@ function run(command, args) {
   if (result.status !== 0) process.exit(result.status ?? 1);
 }
 
-if (await buildIsStale()) {
-  process.stderr.write(
-    '[pipeline] source changed since the last build; rebuilding once.\n',
-  );
-  run('pnpm', ['build']);
-}
-
-run(process.execPath, [
-  '--env-file-if-exists=../../.env.local',
-  target,
-  ...cliArguments,
+// 定期タスクと確認の窓口が実行する入口。出力は、入口が決めた行だけにする
+// (build の出力と、.env.local がないときの Node の注意の 1 行を出さない)。
+// build が失敗したら、決まった語の 1 行だけを出す。
+const QUIET_TARGETS = new Set([
+  resolve(packageRoot, 'dist/factory-judge-cli.js'),
+  resolve(packageRoot, 'dist/factory-confirm-cli.js'),
 ]);
+
+if (QUIET_TARGETS.has(target)) {
+  if (await buildIsStale()) {
+    const build = spawnSync('pnpm', ['build'], {
+      cwd: packageRoot,
+      env: process.env,
+      stdio: 'ignore',
+    });
+    if (build.error || build.signal || build.status !== 0) {
+      process.stderr.write('ERROR build-failed\n');
+      process.exit(1);
+    }
+  }
+  const envFile = join(repositoryRoot, '.env.local');
+  let hasEnvFile;
+  try {
+    hasEnvFile = (await stat(envFile)).isFile();
+  } catch {
+    hasEnvFile = false;
+  }
+  run(process.execPath, [
+    ...(hasEnvFile ? [`--env-file=${envFile}`] : []),
+    target,
+    ...cliArguments,
+  ]);
+} else {
+  if (await buildIsStale()) {
+    process.stderr.write(
+      '[pipeline] source changed since the last build; rebuilding once.\n',
+    );
+    run('pnpm', ['build']);
+  }
+
+  run(process.execPath, [
+    '--env-file-if-exists=../../.env.local',
+    target,
+    ...cliArguments,
+  ]);
+}
