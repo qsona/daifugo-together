@@ -25,6 +25,8 @@
     "factory:packets": "node scripts/run-cli.mjs dist/factory-packets-cli.js",
     "factory:merge": "node scripts/run-cli.mjs dist/factory-merge-cli.js",
     "factory:advance": "node scripts/run-cli.mjs dist/factory-advance-cli.js",
+    "factory:implement": "node scripts/run-cli.mjs dist/factory-implement-cli.js",
+    "factory:implement-resolve": "node scripts/run-cli.mjs dist/factory-implement-resolve-cli.js",
     "implement": "node scripts/run-cli.mjs dist/implement-cli.js prepare",
     "implement:prepare": "node scripts/run-cli.mjs dist/implement-cli.js prepare",
     "implement:resume": "node scripts/run-cli.mjs dist/implement-cli.js prepare-resume",

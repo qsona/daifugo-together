@@ -97,6 +97,8 @@ const QUIET_TARGETS = new Set([
   resolve(packageRoot, 'dist/factory-packets-cli.js'),
   resolve(packageRoot, 'dist/factory-merge-cli.js'),
   resolve(packageRoot, 'dist/factory-advance-cli.js'),
+  resolve(packageRoot, 'dist/factory-implement-cli.js'),
+  resolve(packageRoot, 'dist/factory-implement-resolve-cli.js'),
 ]);
 
 if (QUIET_TARGETS.has(target)) {

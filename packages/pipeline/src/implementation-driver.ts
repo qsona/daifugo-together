@@ -8,10 +8,17 @@ import {
 } from './scaffold.js';
 
 export const IMPLEMENTATION_PROMPT_VERSION = 'cx02-v5';
-const SUPPORTED_PROMPT_VERSIONS = new Set([
+/**
+ * 工場の実装の工程 (factory:implement、`codex exec`) が引き取ったジョブの版。
+ * 手の経路 ($implement-rule) は IMPLEMENTATION_PROMPT_VERSION のまま記録する。
+ * この版が記録されたジョブは、工場の工程が引き取ったものとして見分けられる。
+ */
+export const FACTORY_IMPLEMENTATION_PROMPT_VERSION = 'cx02-v6';
+export const SUPPORTED_PROMPT_VERSIONS: ReadonlySet<string> = new Set([
   'cx02-v3',
   'cx02-v4',
   IMPLEMENTATION_PROMPT_VERSION,
+  FACTORY_IMPLEMENTATION_PROMPT_VERSION,
 ]);
 
 type JobUpdateResult =
@@ -144,8 +151,11 @@ export async function prepareImplementation(options: {
   jobs: PipelineJobPort;
   publisher: ScaffoldPublisher;
   rulesRoot: string;
+  /** 記録する版 (省略すれば手の経路の版)。 */
+  promptVersion?: string;
 }): Promise<PrepareImplementationResult> {
   const { item } = options;
+  const promptVersion = options.promptVersion ?? IMPLEMENTATION_PROMPT_VERSION;
   const scaffold = await createRuleScaffold(item, options.rulesRoot);
   const published = await options.publisher.publish({ item, scaffold });
   const claimed =
@@ -155,7 +165,7 @@ export async function prepareImplementation(options: {
           to: 'implementing',
           branch: published.branch,
           scaffoldSha: published.scaffoldSha,
-          promptVersion: IMPLEMENTATION_PROMPT_VERSION,
+          promptVersion,
         })
       : item.job.phase === 'implementing' &&
           item.job.attempt > 1 &&
@@ -166,7 +176,7 @@ export async function prepareImplementation(options: {
             to: 'implementing',
             branch: published.branch,
             scaffoldSha: published.scaffoldSha,
-            promptVersion: IMPLEMENTATION_PROMPT_VERSION,
+            promptVersion,
           })
         : item.job.phase === 'implementing' &&
             item.job.branch === published.branch &&

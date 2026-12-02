@@ -2103,7 +2103,7 @@ describe('完了レビューへの対応: H-3 作業中のチェックアウト�
     ).toBeNull();
   });
 
-  it('run-cli.mjs が、工場の 5 つの入口だけ、build の前に検査する', () => {
+  it('run-cli.mjs が、工場の 7 つの入口だけ、build の前に検査する', () => {
     const runner = readFileSync(
       new URL('../scripts/run-cli.mjs', import.meta.url),
       'utf8',
@@ -2114,6 +2114,8 @@ describe('完了レビューへの対応: H-3 作業中のチェックアウト�
       'factory-packets-cli.js',
       'factory-merge-cli.js',
       'factory-advance-cli.js',
+      'factory-implement-cli.js',
+      'factory-implement-resolve-cli.js',
     ]) {
       expect(runner).toContain(`'dist/${entry}'`);
     }

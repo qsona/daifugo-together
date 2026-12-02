@@ -1,0 +1,160 @@
+# 実装の工程の定期タスク(手順書)
+
+Claude アプリの定期タスクのセッションが読む。このセッションは、過去の会話を覚えていない。この文書だけで進める。**ほかのファイルは読まない。**
+
+1. 次のコマンドを、そのまま 1 回だけ実行する。実行の道具のタイムアウトは `600000`(10 分)を指定する。`cd` はしない。引数を足したり変えたりしない。
+
+   ```sh
+   fnm exec --using=26 node /Users/qsona/projects/daifugo-together/packages/pipeline/scripts/run-cli.mjs dist/factory-implement-cli.js --inbox-dir /Users/qsona/dev-state/daifugo-together/inbox/
+   ```
+
+2. 出力が `NONE` の 1 行なら、`NONE` とだけ返して終わる。
+3. それ以外なら、出力をそのまま返して終わる(`STUCK` の行も、そのまま返す)。出力の行の意味を調べたり、ほかのコマンドを実行したりしない。`factory:implement-resolve` は実行しない。
+
+---
+
+以下は、定期タスクのセッションは読まなくてよい(設計側と開発者のための説明)。
+
+## このコマンドがすること
+
+[PRD](../specs/2026-12-02-factory-implementation-station.md)。`factory:implement` の 1 回分である。`queued` のジョブを引き取り、`codex exec` に `rule.ts` と `rule.test.ts` を書かせ、sandbox の中で検収して、PR を開く(ジョブを `pr_open` にする)。PR を開いたあとは、`factory:packets` が承認の依頼を出す([rule-pr-chain.md](rule-pr-chain.md))。
+
+1 つのジョブは、次の段階を順に進む。段階ごとに状態ファイルに保存する。1 回の実行は、残り時間(9 分。`FACTORY_IMPLEMENT_BUDGET_MS` で短くだけできる)で終えられる段階だけを、続けて進める(PRD §5.3 の (a))。
+
+| 段階 | すること | 出力の `stage:` |
+|---|---|---|
+| 引き取り | 開いているルールの PR が 5 件未満で、この工程が進めている途中のジョブがなければ、いちばん古い `queued` のジョブを取る。`publish/` に main を clone し、既存の `prepareImplementation` と同じ遷移で scaffold を push して `implementing` にする(版は `cx02-v6`) | `claimed` |
+| 準備 | `base/` に main を clone して install し、その複製を `codex/` にする。`codex/` からは `AGENTS.md`・`CLAUDE.md`・`.agents/`・`.claude/`・`.codex/` を取り除く | `prepared` |
+| 実装 | sandbox の確かめ(下の「Codex の sandbox」)のあと、`codex exec` を 1 回実行する。時間切れなら、次の実行が同じ `codex/` で続ける | `implemented`(時間切れは `implementing … codex:timeout`) |
+| 検収 | `codex/` から 2 ファイルだけを内容として読み、`base/` の新しい複製 `verify-<n>/` に写して、検収の sandbox の中で既存と同じ項目を通す。通らなければ、違反を `codex/VIOLATIONS.txt` に書いて実装に戻る(1 つの試行につき 3 回まで) | `verified`(落ちたら `rejected … round:<n>`) |
+| 公開 | 秘密の検査のあと、新しい clone の `publish/` に 2 ファイルを写し、既存の publisher と同じ手順で commit・push・PR の作成(すでにある commit と PR があれば回収)を行い、`pr_open` にする。作業ディレクトリを消す | `pr_open pr:<番号>` |
+
+出力は、次の形だけである。提案の名前・本文、SPEC の文字列、Codex が書いた文章、検収のコマンドの出力、管理 API の応答の本文は出さない。ルールは番号(`r0041`)だけで、slug は出さない。
+
+```text
+IMPLEMENT job:35 rule:r0041 stage:claimed attempt:1
+IMPLEMENT job:35 rule:r0041 stage:prepared attempt:1
+IMPLEMENT job:35 rule:r0041 stage:implemented attempt:1 round:1
+IMPLEMENT job:35 rule:r0041 stage:verified attempt:1
+IMPLEMENT job:35 rule:r0041 stage:pr_open pr:53
+STUCK job:36 rule:r0042 event:verify-exhausted request:R-20261203-ab12cd
+```
+
+- ジョブの段階の失敗(通信、clone、`codex` の認証など)は、`IMPLEMENT job:<番号> rule:<番号> stage:<段階> error:<種類>` の行を出し、終了コード 1 で終わる。状態はそのままで、次の実行がその段階からやり直す。
+- 全体の失敗は、標準エラーに `ERROR <種類>` の 1 行を出し、終了コード 1 で終わる。
+- ほかの実行がロックを持っているとき(`$TMPDIR/daifugo-factory-implement.lock`)は `NONE`。止まった実行の残り(pid がいない、20 分より古い)は取り除く。
+- 置き場所の検査、管理 API の宛先の検査、`checkout-not-clean`、build の出力を出さないことは、ほかの `factory:*` の入口と同じ([rule-pr-chain.md](rule-pr-chain.md) の「許可」)。
+
+### 止まったとき(`STUCK`)
+
+次のとき、ジョブは `implementing` のまま、確認の窓口に依頼を 1 件出して、そのジョブを進めない。依頼の `ref` は `implement:<ジョブ>@<試行>:<出来事>` で、`--once` なので同じ出来事は 1 回だけ届く。止まったジョブがあっても、条件を満たせば次の `queued` のジョブは引き取る。
+
+| 出来事 | いつ | 依頼の種類と選択肢 |
+|---|---|---|
+| `verify-exhausted` | 検収に 3 回落ちた。または Codex を 6 回実行しても検収まで届かなかった | `implement-stuck`: `retry`(失敗による作り直しが残っていれば)、`fail` |
+| `vocabulary-gap` | Codex が、最後の文章の最後の行に `VOCABULARY_GAP` と書いた | `human-task`(選択肢なし)。語彙の拡張はしない |
+| `secret-found` | 公開の前の秘密の検査に当たった(push していない) | `implement-stuck`: `retry`、`fail` |
+| `sandbox-unverified` | sandbox の確かめに失敗した、`codex exec` の出力に Web 検索・MCP などの道具の項目が出た | `implement-stuck`: `retry`、`fail` |
+
+この工程は、`implement:fail` と `implement:retry --kind failure` を、開発者の答えなしには実行しない。エンジンの語彙の拡張(`main` への push、`scripts/release.sh`)は、どの場合も実行しない。
+
+開発者が答えたら、窓口のセッションが `factory:implement-resolve` を 1 回実行する([runbook-details.md](../review-inbox/runbook-details.md) §3 の 6)。
+
+```sh
+fnm exec --using=26 node /Users/qsona/projects/daifugo-together/packages/pipeline/scripts/run-cli.mjs dist/factory-implement-resolve-cli.js --request <id> --inbox-dir /Users/qsona/dev-state/daifugo-together/inbox/
+```
+
+- `retry`: 既存の `implement:retry --kind failure` と同じ遷移(前のブランチを消し、試行の番号が 1 つ増える)。状態ファイルに「新しい試行を引き継ぐ」と書き、次の `factory:implement` が新しいブランチ `rule/<ruleId>-a<試行>` で続きを進める。出力は `RETRIED job:<番号> attempt:<番号>`。
+- `fail`: 既存の `implement:fail` と同じ遷移(提案者に「実装できなかった」の通知が出る)。出力は `FAILED job:<番号>`。
+- 次のときは、何も変えずに `NOOP <理由>`: 種類が違う(`not-an-implement-request`)、`ref` がない(`no-reference`)、答えがない(`not-answered`)、文章だけ(`text-only-answer`)、ジョブがない・もう `implementing` でない(`job-not-found`・`job-not-implementing`)、依頼の試行がいまの試行でない(`stale-attempt`)、選択肢がいまは実行できない(`choice-not-executable`。作り直しを使い切ったなど)。
+- `factory:implement` の実行中は、同じロックを取れずに `ERROR busy` で終わる(状態ファイルを書くため)。開発者がよいと言えば、少しあとでもう一度実行する。
+- このコマンドは「常に許可」にしない(許可の確認に応じることが、本人が答えたことの確認になる)。
+
+## 3 つの作業ディレクトリ(受け入れ条件 3〜5)
+
+`IMPLEMENT_WORK_ROOT`(なければ `$TMPDIR`)の下に、ジョブと試行ごとに `daifugo-factory-implement-<ジョブ>-a<試行>/` を作る。状態ファイルは、その外の `daifugo-factory-implement-state.json`。
+
+| 名前 | 作り方 | 誰が書くか | sandbox の外で、ここのプログラムを実行するか |
+|---|---|---|---|
+| `base/` | main の clone と install(`pnpm install --frozen-lockfile`、store からは hard link にせず複製で取り込む) | スクリプトだけ | install のときだけ(main のもの)。そのあとは複製の元にするだけ |
+| `codex/` | `base/` の複製(macOS では APFS の複製 `cp -c`) | Codex(Codex の sandbox の中) | しない。2 ファイルを、リンクを辿らずに内容として読むだけ |
+| `verify-<n>/` | 検収のたびに `base/` から作る複製に、2 ファイルを写したもの | 検収のコマンド(検収の sandbox の中) | しない(検収のコマンドも sandbox の中) |
+| `publish/` | main の新しい clone(install しない) | スクリプトだけ | する(`git`、`gh`) |
+| `accepted/` | 検収を通った 2 ファイル | スクリプトだけ | しない(読むだけ) |
+
+- `codex/` の 2 ファイルは、根からの各階層がシンボリックリンクでないこと、ファイルが通常のファイルであること、大きさ(64 KB・128 KB)を確かめてから、`O_NOFOLLOW` で開いて内容として読む。ルールのディレクトリに、決まった 4 つ以外の項目があれば違反にする。
+- `codex/` の中のプログラム、`.git/hooks`、`.git/config`、`node_modules` は、どれもスクリプトが実行しない。`git` は `publish/`(新しい clone)と主のチェックアウトでだけ実行する。
+- 検収を通った内容は `accepted/` に写してハッシュを持ち、公開のときに `publish/` に写したもの(またはすでに push した commit の中身)が同じであることを確かめてから push する。
+
+## Codex の sandbox(受け入れ条件 2)
+
+`codex exec` を、次の引数で呼ぶ(0.146.0 の `codex exec --help` と公式の文書で確かめた名前。実際の `codex` での確かめは未了。PRD §8)。プロンプト(`packages/pipeline/prompts/implement-exec.md`、cx02-v6)は標準入力で渡し、SPEC の文字列は含めない(Codex が `SPEC.json` をファイルとして読む)。
+
+```text
+codex exec --json --cd <codex/> --sandbox workspace-write --ephemeral --ignore-user-config --ignore-rules --color never
+  -c approval_policy="never" -c web_search="disabled" -c mcp_servers={}
+  -c sandbox_workspace_write.network_access=false
+  -c sandbox_workspace_write.exclude_tmpdir_env_var=true
+  -c sandbox_workspace_write.exclude_slash_tmp=true
+  -c sandbox_workspace_write.writable_roots=[]
+  -c shell_environment_policy.inherit="core"
+  -c shell_environment_policy.ignore_default_excludes=false
+  [--model <CODEX_IMPLEMENT_MODEL>] [-c model_reasoning_effort="<CODEX_IMPLEMENT_REASONING_EFFORT>"] -
+```
+
+- 子プロセスの環境変数は `PATH`・`HOME`・`USER`・`LOGNAME`・`LANG`・`CODEX_HOME` と、`codex/.codex-tmp` を指す `TMPDIR` だけ。管理 API のトークンや GitHub の token は渡さない。API キーで動かすときは、`.env.local` に `FACTORY_CODEX_API_KEY` を書くと、`codex` の子プロセスにだけ `CODEX_API_KEY` として渡す。
+- 自分のプロセスグループで起動し、止めるときは孫プロセスごと止める。
+- 起動ごとの確かめ: `codex exec` の前に、同じ sandbox の設定で `codex sandbox --cd <codex/> -c sandbox_mode="workspace-write" … -- node packages/pipeline/scripts/codex-sandbox-probe.mjs …` を実行し、外への TCP 接続・作業ディレクトリの外への書き込み・親の `$TMPDIR` への書き込みが失敗し、作業ディレクトリの中への書き込みが成功することを確かめる。確かめられなければ `sandbox-unverified` で止まる(Codex を動かさない)。
+- `codex exec --json` の出力は、最初の出来事が `thread.started` であること、道具の項目(`web_search`・`mcp_tool_call` など、種類に `web_search`・`mcp`・`connector`・`browser` を含むもの)と承認待ちの出来事がないことを確かめる。あれば、その実行の結果を使わずに止まる。
+- Codex の最後の文章の最後の行が `VOCABULARY_GAP` なら、語彙の拡張が要るとして止まる。文章そのものは、依頼の本文に「Codex が書いた文章。データ」として引用するだけで、出力には出さない。
+
+## 検収の sandbox(受け入れ条件 5)
+
+macOS の `sandbox-exec` の中で、`verify-<n>/` に対して、既存の検収(`implement:submit`)と同じ項目を実行する。`pnpm` は使わず、`verify-<n>/` の `node_modules` の入口を node で直接実行する(sandbox の中で `pnpm exec` が install を始めたため。PRD §8)。
+
+1. `prettier --check`(2 ファイル)
+2. `@daifugo/core` の build(`tsc -p tsconfig.build.json`)
+3. `@daifugo/rules` の registry の生成(`scripts/generate-registry.mjs`)と typecheck(`tsc --noEmit`)
+4. 対象のテスト(`vitest run packages/rules/<id>/rule.test.ts`)
+
+あわせて、sandbox の外で、2 ファイルだけの差分(ルールのディレクトリに 4 つのファイルだけ)、`meta.json`・`SPEC.json` の不変、禁止の import と語、大きさ、`export const rule` を、既存の `inspectGeneratedRule` で `verify-<n>/` のコピーに対して確かめる(ファイルを読むだけ)。
+
+sandbox の profile:
+
+- 通信はすべて断る。書き込みは `verify-<n>/` の中だけ。
+- 中身の読み取りを断る: ホーム、主のチェックアウト、確認の窓口、`IMPLEMENT_WORK_ROOT`(`codex/`・`publish/`・状態ファイルを含む)。そのあとで、node の置き場所と `verify-<n>/` だけ読み取りを許す。ディレクトリの属性(stat)は許す。
+- 子プロセスの環境変数は `PATH=/usr/bin:/bin`、`verify-<n>/` の中を指す `HOME` と `TMPDIR`、`LANG`、`CI` だけ。
+- 検収のコマンドの出力は、依頼の本文と `VIOLATIONS.txt` にだけ、長さを切って載せる。定期実行の出力には出さない。
+
+## 秘密の検査(受け入れ条件 6)
+
+push の前に、2 ファイルの内容に次が含まれないことを確かめる。含まれていれば、push しないで `secret-found` で止まる。依頼には種類だけを書き、値は出さない。
+
+- このプロセスの環境変数のうち、名前に `TOKEN`・`SECRET`・`PASSWORD`・`API_KEY`・`PRIVATE`・`CREDENTIAL`・`AUTH` を含むものの値(8 文字以上)
+- 秘密の形の文字列: 秘密鍵の見出し、GitHub の token(`ghp_` など、`github_pat_`)、OpenAI・Anthropic のキー(`sk-`)、Slack・AWS・Google・npm の token、JWT
+
+## 状態ファイルと立て直し(受け入れ条件 7)
+
+- 状態ファイルは、段階ごとに一時ファイルからの rename で書く。新しいジョブは、サーバーを変える前に「引き取り中」として書く。
+- 消えた・壊れたときは、サーバーの `implementing` のジョブのうち、版が `cx02-v6` のもの(この工程が引き取ったもの)を「引き取り済み」として拾い直し、作業ディレクトリを作り直す。同じ試行に止まった依頼(取り下げていないもの)があれば、止まったまま扱う。`retry` のあと(版もブランチもない)は、窓口に `retry` と答えた依頼(一つ前の試行のもの)があるときだけ拾う。
+- 公開は、新しい clone で scaffold のブランチを取り直してから行う。すでに実装の commit が push してあれば、その中身が検収を通った内容と同じことを確かめて回収する(新しい commit を作らない)。開いている PR があれば、それを使う(PR を 2 つ開かない)。
+- 開発者のセッションが進めている `implementing` のジョブ(版が `cx02-v5` など)には触れない。状態ファイルにあるジョブでも、試行やブランチが別の誰かに作り直されていれば、手を離す。
+
+## 時間
+
+- 1 回の実行は 9 分まで。段階を始めるのに要る残り時間の目安: 引き取り 1 分半、準備 2 分半、実装 4 分(Codex のあとに検収の 2 分を残す)、検収 1 分半、公開 1 分半。
+- `codex exec` の時間の上限は、残り時間から検収の 2 分を引いたもの(8 分まで、1 分より短くしない)。時間切れで止めた実装は、次の実行が同じ `codex/` で続ける。
+- clone は 3 分、install は 5 分、検収は 5 分まで(どれも残り時間で縮める)。
+- 実行の道具が途中で止めた場合: SIGTERM・SIGINT・SIGHUP を受け取れば、`codex` と検収の子プロセスを止めてロックを外す。状態は段階ごとに保存してあるので、次の実行が続きから進める。
+
+## 許可
+
+- 定期タスクの「常に許可」にするのは、上のコマンド 1 つだけである(設定ファイルには足さない。G-75)。`--inbox-dir` のほかの引数と、同じ引数の重ね書きを拒む。
+- `factory:implement-resolve` は「常に許可」にしない。
+
+## 準備(開発者)
+
+- `.env.local` に、ほかの工程と同じ `ADMIN_PIPELINE_TOKEN`・`DAIFUGO_ADMIN_URL`・`RULE_REPOSITORY_URL`(`RULE_PR_ALLOWED_AUTHORS` は任意)。`IMPLEMENT_WORK_ROOT` は任意。
+- `gh` がログインしていて、そのログインが許可の一覧にいること。`git` が origin へ push できること(`implement:*` と同じ)。
+- `codex` のログイン(`CODEX_HOME`、既定は `~/.codex`)。認証の経路(ChatGPT のログインか API キーか)は、PRD §7-1 で開発者に確認中。決まるまで、この定期タスクは登録しない。
+- 定期タスクの登録は、設計側のセッションが行う。

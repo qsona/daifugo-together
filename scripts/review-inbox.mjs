@@ -43,6 +43,7 @@ export const REQUEST_KINDS = Object.freeze([
   'extension-review',
   'judgement-mismatch',
   'judgement-confirm',
+  'implement-stuck',
   'ui-review',
   'lesson-check',
   'human-task',
@@ -105,6 +106,8 @@ const COMMENT_KEY = /^github:(issue-comment|review-comment|review):([1-9]\d*)$/;
  * - `pr:<PR の番号>@<先頭コミット>`: ルールの PR の承認パケット (factory:packets)
  * - `<出来事>:<コミット>`、`<出来事>:<番号>@<コミット>`: 承認後の連鎖が止まったときの
  *   知らせ (factory:advance)。出来事は決まった語だけ。
+ * - `implement:<ジョブ>@<試行>:<出来事>`: 実装の工程が止まったときの依頼
+ *   (factory:implement)。出来事は決まった語だけ。
  */
 const REF_KEY = new RegExp(
   [
@@ -112,6 +115,7 @@ const REF_KEY = new RegExp(
     '^pr:[1-9]\\d{0,9}@[0-9a-f]{40}$',
     '^(?:main-ci-failed|release-ci-failed|deploy-failed|version-record-missing):[0-9a-f]{40}$',
     '^(?:pr-closed|merge-record-failed|deploy-blocked|release-check-failed|release-not-live):[1-9]\\d{0,9}@[0-9a-f]{40}$',
+    '^implement:[1-9]\\d{0,9}@[1-9]\\d{0,3}:(?:verify-exhausted|vocabulary-gap|secret-found|sandbox-unverified)$',
   ].join('|'),
 );
 const IMAGE_PATH = /^\/[A-Za-z0-9._/-]+\.(png|jpe?g|gif|webp)$/i;
@@ -910,7 +914,7 @@ export function addRequest(
   }
   if (ref !== undefined && !REF_KEY.test(ref)) {
     throw new InboxError(
-      '--ref must look like reconciliation:<id>, pr:<number>@<sha>, or <event>:<sha>',
+      '--ref must look like reconciliation:<id>, pr:<number>@<sha>, <event>:<sha>, or implement:<job>@<attempt>:<event>',
     );
   }
   if (once && ref === undefined) {

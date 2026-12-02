@@ -1,0 +1,1015 @@
+import { mkdirSync, realpathSync } from 'node:fs';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { homedir, tmpdir } from 'node:os';
+import { isAbsolute, join } from 'node:path';
+
+import type { PipelineJob, QueuedImplementation } from '@daifugo/server';
+
+import {
+  CodexCliImplementer,
+  implementationPrompt,
+  type CodexImplementer,
+} from './codex-exec.js';
+import { errorKind, FactoryError } from './factory-errors.js';
+import {
+  renderStuckRequest,
+  stuckKind,
+  stuckOptions,
+  stuckReference,
+  stuckReferenceFrom,
+  STUCK_KIND,
+  RETRY_CHOICE,
+  type StuckEvent,
+} from './factory-implement-request.js';
+import {
+  jobRoot,
+  loadState,
+  newJobState,
+  saveState,
+  statePath,
+  type JobState,
+  type StationState,
+} from './factory-implement-state.js';
+import {
+  cloneMain,
+  copyTree,
+  findSecrets,
+  installDependencies,
+  readGeneratedFile,
+  removeInstructionFiles,
+  RULE_FILES,
+  ruleDirectoryOf,
+  secretValues,
+  sha256,
+  unexpectedRuleEntries,
+  type RuleFileName,
+} from './factory-implement-workspace.js';
+import {
+  adminClientFromEnv,
+  adminSettingsFromEnv,
+  checkArguments,
+  inboxDirFrom,
+  InboxClient,
+  repositoryRoot,
+  type FactoryAdminClient,
+  type FetchLike,
+  type InboxRequest,
+} from './factory-io.js';
+import { acquireLock } from './factory-judge.js';
+import { ruleNumber } from './factory-packet.js';
+import { repositoryUrlFrom } from './factory-packets.js';
+import {
+  nodeInstallRoot,
+  SandboxExecRunner,
+  verifyInSandbox,
+  type SandboxPolicy,
+  type SandboxRunner,
+} from './factory-sandbox.js';
+import { GitImplementationPublisher } from './git-publisher.js';
+import { HttpPipelineJobPort } from './implementation-api.js';
+import { verifyGitHubPublisher } from './implementation-cli-workflow.js';
+import {
+  FACTORY_IMPLEMENTATION_PROMPT_VERSION,
+  prepareImplementation,
+  type PipelineJobPort,
+} from './implementation-driver.js';
+import { inspectGeneratedRule } from './inspector.js';
+import { SpawnProcessPort, type ProcessPort } from './process.js';
+import { createRuleScaffold, expectedRuleScaffold } from './scaffold.js';
+
+/**
+ * factory:implement — 定期タスクが実行する、実装の工程の 1 回分 (PRD 2026-12-02)。
+ *
+ * queued のジョブを引き取り、`codex exec` に rule.ts と rule.test.ts を書かせ、
+ * sandbox の中で検収して、PR を開く (pr_open にする)。段階ごとに状態ファイルに
+ * 保存し、1 回の実行は残り時間で終えられる段階だけを進める (§5.3 の (a))。
+ *
+ * 出力は、ジョブ・ルール・PR・依頼の番号、件数、決まった語だけ (受け入れ条件 11)。
+ */
+
+export const DEFAULT_BUDGET_MS = 540_000;
+export const MAX_OPEN_RULE_PRS = 5;
+/** 1 つの試行で、検収に通らなかったら止まるまでの回数。 */
+export const MAX_ROUNDS = 3;
+/** 1 つの試行で、Codex を実行してよい回数 (時間切れの続きも数える)。 */
+export const MAX_CODEX_RUNS = 6;
+const CLONE_TIMEOUT_MS = 180_000;
+const INSTALL_TIMEOUT_MS = 300_000;
+const PROBE_TIMEOUT_MS = 60_000;
+const CODEX_MAX_MS = 480_000;
+const VERIFY_MAX_MS = 300_000;
+/** 段階を始めるのに要る、残り時間の目安。 */
+export const STAGE_MINIMUM_MS = {
+  claim: 90_000,
+  prepare: 150_000,
+  /** Codex の実行のあと、同じ実行で検収まで進めるために残す時間。 */
+  verifyReserve: 120_000,
+  codex: 120_000,
+  verify: 90_000,
+  publish: 90_000,
+} as const;
+
+export interface FactoryImplementIo {
+  stdout: (text: string) => void;
+  stderr: (text: string) => void;
+  env: NodeJS.ProcessEnv;
+  now?: () => number;
+  fetch?: FetchLike;
+  admin?: FactoryAdminClient;
+  jobs?: PipelineJobPort;
+  inbox?: InboxClient;
+  /** sandbox の外で実行するもの (git・gh・pnpm install・cp)。 */
+  process?: ProcessPort;
+  /** gh の読み取りと retry の git を実行する、信頼できる場所 (主のチェックアウト)。 */
+  cwd?: string;
+  codex?: CodexImplementer;
+  sandbox?: SandboxRunner;
+  workRoot?: string;
+  lockPath?: string;
+  onLocked?: (release: () => void) => void;
+  /** 検収の sandbox で読み取りを許す node の置き場所。 */
+  nodeRoot?: string;
+}
+
+export function defaultImplementLockPath(): string {
+  return join(tmpdir(), 'daifugo-factory-implement.lock');
+}
+
+/** IMPLEMENT_WORK_ROOT (なければ $TMPDIR) の実パス。 */
+export function implementWorkRoot(
+  env: NodeJS.ProcessEnv,
+  override?: string,
+): string {
+  const value = override ?? (env.IMPLEMENT_WORK_ROOT?.trim() || tmpdir());
+  if (!isAbsolute(value)) throw new FactoryError('config-work-root');
+  try {
+    mkdirSync(value, { recursive: true, mode: 0o700 });
+    return realpathSync(value);
+  } catch {
+    throw new FactoryError('config-work-root');
+  }
+}
+
+interface Context {
+  io: FactoryImplementIo;
+  admin: FactoryAdminClient;
+  jobs: PipelineJobPort;
+  inbox: InboxClient;
+  process: ProcessPort;
+  codex: CodexImplementer;
+  sandbox: SandboxRunner;
+  repositoryUrl: string;
+  cloneUrl: string;
+  trustedCwd: string;
+  workRoot: string;
+  inboxDir: string;
+  state: StationState;
+  statePath: string;
+  deadline: number;
+  now: () => number;
+  lines: string[];
+  errors: number;
+  ghChecked: boolean;
+  /** この実行では、もう段階を進めない (Codex の時間切れなど)。 */
+  stop: boolean;
+}
+
+function remaining(context: Context): number {
+  return context.deadline - context.now();
+}
+
+function save(context: Context): void {
+  saveState(context.statePath, context.state);
+}
+
+function line(
+  context: Context,
+  entry: Pick<JobState, 'jobId' | 'ruleId'>,
+  fields: string,
+): void {
+  context.lines.push(
+    `IMPLEMENT job:${String(entry.jobId)} rule:${ruleNumber(entry.ruleId)} ${fields}`,
+  );
+}
+
+function fail(context: Context, entry: JobState, kind: string): void {
+  context.errors += 1;
+  line(context, entry, `stage:${entry.stage} error:${kind}`);
+}
+
+export async function runFactoryImplement(
+  argv: readonly string[],
+  io: FactoryImplementIo,
+): Promise<number> {
+  const now = io.now ?? Date.now;
+  const startedAt = now();
+  try {
+    checkArguments(argv, ['--inbox-dir'], []);
+    const inboxDir = inboxDirFrom(argv, io.env);
+    const repositoryUrl = repositoryUrlFrom(io.env);
+    const admin = io.admin ?? adminClientFromEnv(io.env, io.fetch);
+    const jobs =
+      io.jobs ??
+      new HttpPipelineJobPort({
+        ...adminSettingsFromEnv(io.env),
+        ...(io.fetch ? { fetch: io.fetch as unknown as typeof fetch } : {}),
+      });
+    const workRoot = implementWorkRoot(io.env, io.workRoot);
+    const inbox =
+      io.inbox ??
+      new InboxClient({ dir: inboxDir, requestedBy: 'factory-implement' });
+    const release = acquireLock(io.lockPath ?? defaultImplementLockPath(), now);
+    if (!release) {
+      io.stdout('NONE\n');
+      return 0;
+    }
+    io.onLocked?.(release);
+    try {
+      const path = statePath(workRoot);
+      const context: Context = {
+        io,
+        admin,
+        jobs,
+        inbox,
+        process: io.process ?? new SpawnProcessPort(),
+        codex: io.codex ?? new CodexCliImplementer({ env: io.env }),
+        sandbox: io.sandbox ?? new SandboxExecRunner(),
+        repositoryUrl,
+        cloneUrl: io.env.RULE_REPOSITORY_URL!.trim(),
+        trustedCwd: io.cwd ?? repositoryRoot(),
+        workRoot,
+        inboxDir,
+        state: loadState(path),
+        statePath: path,
+        deadline:
+          startedAt +
+          budgetFrom(io.env.FACTORY_IMPLEMENT_BUDGET_MS, DEFAULT_BUDGET_MS),
+        now,
+        lines: [],
+        errors: 0,
+        ghChecked: false,
+        stop: false,
+      };
+      await runLocked(context);
+      if (context.lines.length === 0) {
+        io.stdout('NONE\n');
+        return 0;
+      }
+      io.stdout(`${context.lines.join('\n')}\n`);
+      return context.errors > 0 ? 1 : 0;
+    } finally {
+      release();
+    }
+  } catch (error) {
+    io.stderr(`ERROR ${errorKind(error)}\n`);
+    return 1;
+  }
+}
+
+function budgetFrom(raw: string | undefined, fallback: number): number {
+  const value = Number(raw);
+  return raw !== undefined && Number.isFinite(value) && value > 0
+    ? Math.min(value, fallback)
+    : fallback;
+}
+
+// ---------------------------------------------------------------------------
+// 状態の突き合わせ
+
+async function runLocked(context: Context): Promise<void> {
+  const listed = await context.admin.jobs(['implementing', 'pr_open']);
+  // 一覧の行は版 (promptVersion) を持たないので、implementing のジョブは 1 件ずつ引く。
+  const active: PipelineJob[] = [];
+  for (const job of listed) {
+    if (job.phase !== 'implementing') {
+      active.push(job as PipelineJob);
+      continue;
+    }
+    const item = await context.jobs.resume(job.id);
+    if (item) active.push(item.job);
+  }
+  const byId = new Map(active.map((job) => [job.id, job]));
+  let inboxRequests: InboxRequest[] | null = null;
+  const requests = async (): Promise<InboxRequest[]> => {
+    inboxRequests ??= await context.inbox.list();
+    return inboxRequests;
+  };
+
+  // 1. 状態ファイルのジョブを、サーバーの状態に合わせる。
+  const kept: JobState[] = [];
+  for (const entry of context.state.jobs) {
+    const job = byId.get(entry.jobId);
+    if (entry.stage === 'claiming' && !job) {
+      // queued のまま (サーバーを変える前に止まった) なら、引き取りをやり直す。
+      const item = await context.jobs.resume(entry.jobId);
+      if (item?.job.phase === 'queued') kept.push(entry);
+      continue;
+    }
+    if (!job) {
+      await removeJobRoot(context, entry);
+      continue;
+    }
+    if (job.phase === 'pr_open') {
+      // 公開まで済んでいた (状態を保存する前に止まった)。
+      if (entry.stage === 'verified' && job.prNumber !== null) {
+        line(context, entry, `stage:pr_open pr:${String(job.prNumber)}`);
+      }
+      await removeJobRoot(context, entry);
+      continue;
+    }
+    if (job.attempt !== entry.attempt) {
+      if (entry.adoptAttempt === job.attempt && job.branch === null) {
+        // factory:implement-resolve の retry のあと。新しい試行を引き継ぐ。
+        await removeJobRoot(context, entry);
+        kept.push(
+          newJobState(
+            job.id,
+            job.ruleId,
+            job.attempt,
+            'adopted',
+            context.now(),
+          ),
+        );
+      } else {
+        // ほかの誰かが作り直した (開発者のセッションなど)。触れない。
+        await removeJobRoot(context, entry);
+      }
+      continue;
+    }
+    if (
+      entry.stage !== 'claiming' &&
+      entry.stage !== 'adopted' &&
+      job.promptVersion !== FACTORY_IMPLEMENTATION_PROMPT_VERSION
+    ) {
+      // 開発者のセッションが引き取り直した。触れない。
+      await removeJobRoot(context, entry);
+      continue;
+    }
+    kept.push(entry);
+  }
+  context.state.jobs = kept;
+
+  // 2. 状態ファイルにないが、この工程の版で implementing のジョブ (状態ファイルが
+  //    消えた、壊れた)。止まって依頼を出したものは、止まったまま扱う。
+  for (const job of active) {
+    if (job.phase !== 'implementing') continue;
+    if (kept.some((entry) => entry.jobId === job.id)) continue;
+    const ours = job.promptVersion === FACTORY_IMPLEMENTATION_PROMPT_VERSION;
+    const retried =
+      job.branch === null &&
+      job.attempt > 1 &&
+      (await requests()).some((request) => {
+        const target = stuckReferenceFrom(request.ref);
+        return (
+          request.kind === STUCK_KIND &&
+          request.status === 'answered' &&
+          request.answerChoice === RETRY_CHOICE &&
+          target?.jobId === job.id &&
+          target.attempt === job.attempt - 1
+        );
+      });
+    if (!ours && !retried) continue;
+    const entry = newJobState(
+      job.id,
+      job.ruleId,
+      job.attempt,
+      retried ? 'adopted' : 'claimed',
+      context.now(),
+    );
+    const stuck = (await requests()).find((request) => {
+      const target = stuckReferenceFrom(request.ref);
+      return (
+        request.status !== 'withdrawn' &&
+        target?.jobId === job.id &&
+        target.attempt === job.attempt
+      );
+    });
+    if (stuck) {
+      entry.stage = 'stuck';
+      entry.stuck = {
+        event: stuckReferenceFrom(stuck.ref)!.event,
+        requestId: stuck.id,
+      };
+    }
+    kept.push(entry);
+  }
+  save(context);
+
+  // 3. 止まったが、依頼をまだ出せていないもの。
+  for (const entry of kept) {
+    if (entry.stage === 'stuck' && entry.stuck && !entry.stuck.requestId) {
+      await stuckRequest(context, entry, entry.stuck.event, {});
+    }
+  }
+
+  // 4. 進めているジョブ (止まったものを除く)。なければ、条件を満たせば引き取る。
+  let current = kept
+    .filter((entry) => entry.stage !== 'stuck')
+    .sort((a, b) => a.jobId - b.jobId)[0];
+  if (!current) {
+    if (remaining(context) < STAGE_MINIMUM_MS.claim) return;
+    if ((await openRulePrCount(context)) >= MAX_OPEN_RULE_PRS) return;
+    const item = await context.jobs.next();
+    if (!item) return;
+    current = newJobState(
+      item.job.id,
+      item.job.ruleId,
+      item.job.attempt,
+      'claiming',
+      context.now(),
+    );
+    // サーバーを変える前に、これから引き取るジョブを書く。
+    context.state.jobs.push(current);
+    save(context);
+  }
+  await advance(context, current);
+}
+
+async function removeJobRoot(context: Context, entry: JobState): Promise<void> {
+  await rm(jobRoot(context.workRoot, entry), { recursive: true, force: true });
+}
+
+/** GitHub で開いているルールの PR の件数 (ラベル rule-change、base が main)。 */
+async function openRulePrCount(context: Context): Promise<number> {
+  let result: Awaited<ReturnType<ProcessPort['run']>>;
+  try {
+    result = await context.process.run({
+      command: 'gh',
+      args: [
+        'pr',
+        'list',
+        '--state',
+        'open',
+        '--base',
+        'main',
+        '--label',
+        'rule-change',
+        '--limit',
+        '100',
+        '--json',
+        'number',
+      ],
+      cwd: context.trustedCwd,
+      timeoutMs: 60_000,
+    });
+  } catch {
+    throw new FactoryError('gh-pr-list');
+  }
+  if (result.timedOut || result.exitCode !== 0) {
+    throw new FactoryError('gh-pr-list');
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(result.stdout);
+  } catch {
+    throw new FactoryError('gh-pr-list');
+  }
+  if (!Array.isArray(parsed)) throw new FactoryError('gh-pr-list');
+  return parsed.length;
+}
+
+async function checkGhLogin(context: Context): Promise<void> {
+  if (context.ghChecked) return;
+  try {
+    await verifyGitHubPublisher({
+      process: context.process,
+      repositoryUrl: context.repositoryUrl,
+      ...(context.io.env.RULE_PR_ALLOWED_AUTHORS
+        ? { additionalAllowedAuthors: context.io.env.RULE_PR_ALLOWED_AUTHORS }
+        : {}),
+      cwd: context.trustedCwd,
+    });
+  } catch {
+    throw new FactoryError('gh-login');
+  }
+  context.ghChecked = true;
+}
+
+// ---------------------------------------------------------------------------
+// 段階
+
+async function advance(context: Context, entry: JobState): Promise<void> {
+  // 1 回の実行で、時間のあるかぎり段階を続けて進める。
+  for (let step = 0; step < 20; step += 1) {
+    const before = `${entry.stage}:${String(entry.round)}:${String(entry.codexRuns)}`;
+    try {
+      const progressed = await advanceOnce(context, entry);
+      entry.updatedAt = context.now();
+      save(context);
+      if (!progressed) return;
+    } catch (error) {
+      entry.updatedAt = context.now();
+      save(context);
+      fail(context, entry, errorKind(error));
+      return;
+    }
+    if (
+      context.stop ||
+      !context.state.jobs.includes(entry) ||
+      entry.stage === 'stuck'
+    ) {
+      return;
+    }
+    const after = `${entry.stage}:${String(entry.round)}:${String(entry.codexRuns)}`;
+    if (before === after) return;
+  }
+}
+
+/** 1 つの段階を進める。時間が足りずに何もしなかったら false。 */
+async function advanceOnce(
+  context: Context,
+  entry: JobState,
+): Promise<boolean> {
+  switch (entry.stage) {
+    case 'claiming':
+    case 'adopted':
+      if (remaining(context) < STAGE_MINIMUM_MS.claim) return false;
+      await claim(context, entry);
+      return true;
+    case 'claimed':
+      if (remaining(context) < STAGE_MINIMUM_MS.prepare) return false;
+      await prepare(context, entry);
+      return true;
+    case 'prepared':
+      if (
+        remaining(context) <
+        STAGE_MINIMUM_MS.codex + STAGE_MINIMUM_MS.verifyReserve
+      ) {
+        return false;
+      }
+      await implementRound(context, entry);
+      return true;
+    case 'verified':
+      if (remaining(context) < STAGE_MINIMUM_MS.publish) return false;
+      await publish(context, entry);
+      return true;
+    case 'stuck':
+      return false;
+  }
+}
+
+async function resume(
+  context: Context,
+  entry: JobState,
+): Promise<QueuedImplementation> {
+  const item = await context.jobs.resume(entry.jobId);
+  if (!item) throw new FactoryError('job-not-found');
+  ruleDirectoryOf(item.job.ruleId);
+  return item;
+}
+
+function dropEntry(context: Context, entry: JobState): void {
+  context.state.jobs = context.state.jobs.filter(
+    (candidate) => candidate !== entry,
+  );
+}
+
+/** 引き取り: queued → implementing (scaffold を push する)。retry のあとも同じ。 */
+async function claim(context: Context, entry: JobState): Promise<void> {
+  const item = await resume(context, entry);
+  const expected =
+    entry.stage === 'claiming'
+      ? item.job.phase === 'queued'
+      : item.job.phase === 'implementing' && item.job.branch === null;
+  if (!expected) {
+    dropEntry(context, entry);
+    return;
+  }
+  await checkGhLogin(context);
+  const root = jobRoot(context.workRoot, entry);
+  const publishDir = join(root, 'publish');
+  await rm(publishDir, { recursive: true, force: true });
+  await mkdir(root, { recursive: true, mode: 0o700 });
+  await cloneMain({
+    process: context.process,
+    repositoryUrl: context.cloneUrl,
+    destination: publishDir,
+    cwd: root,
+    timeoutMs: Math.min(CLONE_TIMEOUT_MS, remaining(context)),
+  });
+  let prepared: Awaited<ReturnType<typeof prepareImplementation>>;
+  try {
+    prepared = await prepareImplementation({
+      item,
+      jobs: context.jobs,
+      publisher: new GitImplementationPublisher({
+        repoRoot: publishDir,
+        process: context.process,
+      }),
+      rulesRoot: join(publishDir, 'packages/rules'),
+      promptVersion: FACTORY_IMPLEMENTATION_PROMPT_VERSION,
+    });
+  } catch {
+    throw new FactoryError('scaffold-push');
+  }
+  if (prepared.status !== 'prepared') {
+    // ほかの誰かが先に引き取った。触れない。
+    dropEntry(context, entry);
+    await rm(root, { recursive: true, force: true });
+    return;
+  }
+  entry.attempt = prepared.job.attempt;
+  entry.stage = 'claimed';
+  line(context, entry, `stage:claimed attempt:${String(entry.attempt)}`);
+}
+
+/** 準備: base/ (clone と install)、その複製の codex/。 */
+async function prepare(context: Context, entry: JobState): Promise<void> {
+  const item = await resume(context, entry);
+  const root = jobRoot(context.workRoot, entry);
+  const base = join(root, 'base');
+  const codex = join(root, 'codex');
+  await rm(base, { recursive: true, force: true });
+  await rm(codex, { recursive: true, force: true });
+  await mkdir(root, { recursive: true, mode: 0o700 });
+  await cloneMain({
+    process: context.process,
+    repositoryUrl: context.cloneUrl,
+    destination: base,
+    cwd: root,
+    timeoutMs: Math.min(CLONE_TIMEOUT_MS, remaining(context)),
+  });
+  await installDependencies({
+    process: context.process,
+    directory: base,
+    timeoutMs: Math.min(INSTALL_TIMEOUT_MS, remaining(context)),
+  });
+  // base に scaffold を置いてから複製する (codex/ と verify/ が同じ meta・SPEC を持つ)。
+  await createRuleScaffold(item, join(base, 'packages/rules'));
+  await copyTree(base, codex, context.process);
+  await removeInstructionFiles(codex);
+  await mkdir(join(codex, '.codex-tmp'), { recursive: true });
+  entry.stage = 'prepared';
+  entry.round = 0;
+  entry.codexRuns = 0;
+  entry.violations = false;
+  line(context, entry, `stage:prepared attempt:${String(entry.attempt)}`);
+}
+
+/** 実装と検収を 1 回ずつ。 */
+async function implementRound(
+  context: Context,
+  entry: JobState,
+): Promise<void> {
+  const item = await resume(context, entry);
+  if (item.job.phase !== 'implementing') {
+    dropEntry(context, entry);
+    return;
+  }
+  const root = jobRoot(context.workRoot, entry);
+  const codex = join(root, 'codex');
+  const ruleDirectory = ruleDirectoryOf(item.job.ruleId);
+  if (entry.codexRuns >= MAX_CODEX_RUNS) {
+    await stuck(context, entry, item, 'verify-exhausted', {});
+    return;
+  }
+
+  // 1. 起動ごとの確かめ (確かめられなければ、何も写さずに止まる)。
+  try {
+    await context.codex.probe({
+      workspace: codex,
+      scratch: root,
+      systemTmp: tmpdir(),
+      timeoutMs: PROBE_TIMEOUT_MS,
+    });
+  } catch (error) {
+    const kind = errorKind(error);
+    if (kind === 'codex-missing') throw error;
+    await stuck(context, entry, item, 'sandbox-unverified', {
+      sandboxKind: kind,
+    });
+    return;
+  }
+
+  // 2. Codex の実行。
+  entry.codexRuns += 1;
+  save(context);
+  let result: Awaited<ReturnType<CodexImplementer['run']>>;
+  try {
+    result = await context.codex.run({
+      workspace: codex,
+      prompt: implementationPrompt(ruleDirectory, entry.violations),
+      timeoutMs: Math.max(
+        60_000,
+        Math.min(
+          CODEX_MAX_MS,
+          remaining(context) - STAGE_MINIMUM_MS.verifyReserve,
+        ),
+      ),
+    });
+  } catch (error) {
+    const kind = errorKind(error);
+    if (kind === 'tools-present' || kind === 'codex-approval') {
+      await stuck(context, entry, item, 'sandbox-unverified', {
+        sandboxKind: kind,
+      });
+      return;
+    }
+    throw error;
+  }
+  if (result.status === 'timeout') {
+    // 次の実行が、同じ codex/ で続ける。この実行では、もう進めない。
+    context.stop = true;
+    line(
+      context,
+      entry,
+      `stage:implementing attempt:${String(entry.attempt)} round:${String(entry.round + 1)} codex:timeout`,
+    );
+    return;
+  }
+  if (result.vocabularyGap) {
+    await stuck(context, entry, item, 'vocabulary-gap', {
+      codexMessage: result.finalMessage,
+    });
+    return;
+  }
+  line(
+    context,
+    entry,
+    `stage:implemented attempt:${String(entry.attempt)} round:${String(entry.round + 1)}`,
+  );
+
+  // 3. 検収。
+  if (remaining(context) < STAGE_MINIMUM_MS.verify) {
+    // 時間が足りない。次の実行で、同じ codex/ から Codex をもう一度動かす
+    // (検収は Codex の実行の直後にしか行わない)。
+    context.stop = true;
+    return;
+  }
+  const violations = await verify(context, entry, item, codex, ruleDirectory);
+  if (violations.length === 0) {
+    entry.stage = 'verified';
+    line(context, entry, `stage:verified attempt:${String(entry.attempt)}`);
+    return;
+  }
+  entry.round += 1;
+  const text = violations.join('\n').slice(0, 16_000);
+  await writeFile(join(root, 'last-violations.txt'), text, { mode: 0o600 });
+  // codex/ の中への書き込み (データ)。次の Codex の実行で読ませる。
+  await writeFile(join(codex, 'VIOLATIONS.txt'), `${text}\n`);
+  entry.violations = true;
+  line(
+    context,
+    entry,
+    `stage:rejected attempt:${String(entry.attempt)} round:${String(entry.round)}`,
+  );
+  if (entry.round >= MAX_ROUNDS) {
+    await stuck(context, entry, item, 'verify-exhausted', { violations: text });
+  }
+}
+
+/** codex/ から 2 ファイルを内容として取り出し、新しい verify-<n>/ の sandbox で検収する。 */
+async function verify(
+  context: Context,
+  entry: JobState,
+  item: QueuedImplementation,
+  codex: string,
+  ruleDirectory: string,
+): Promise<string[]> {
+  const root = jobRoot(context.workRoot, entry);
+  const violations: string[] = [];
+  const files = new Map<RuleFileName, Buffer>();
+  for (const name of RULE_FILES) {
+    const read = await readGeneratedFile(codex, ruleDirectory, name);
+    if (read.status === 'ok') files.set(name, read.content);
+    else if (read.status === 'missing') {
+      violations.push(`${name}: required file is missing`);
+    } else violations.push(read.reason);
+  }
+  for (const name of await unexpectedRuleEntries(codex, ruleDirectory)) {
+    violations.push(`${name}: unexpected generated path`);
+  }
+  if (violations.length > 0) return violations;
+
+  const verifyDir = join(root, `verify-${String(entry.codexRuns)}`);
+  await rm(verifyDir, { recursive: true, force: true });
+  try {
+    await copyTree(join(root, 'base'), verifyDir, context.process);
+    const rulesRoot = join(verifyDir, 'packages/rules');
+    const scaffold = expectedRuleScaffold(item, rulesRoot);
+    for (const [name, content] of files) {
+      await writeFile(join(scaffold.directory, name), content, { flag: 'wx' });
+    }
+    const inspected = await inspectGeneratedRule(scaffold);
+    if (!inspected.ok) return inspected.violations;
+    const real = realpathSync(verifyDir);
+    const policy: SandboxPolicy = {
+      workspace: real,
+      readable: [context.io.nodeRoot ?? nodeInstallRoot()],
+      unreadable: [
+        homedir(),
+        context.trustedCwd,
+        context.inboxDir,
+        context.workRoot,
+      ],
+    };
+    const found = await verifyInSandbox({
+      runner: context.sandbox,
+      policy,
+      root: real,
+      ruleDirectory,
+      timeoutMs: Math.min(VERIFY_MAX_MS, remaining(context)),
+      now: context.now,
+    });
+    if (found.length > 0) return found;
+    // 検収を通った内容を、作業ディレクトリの外 (accepted/) に写し、ハッシュを持つ。
+    const accepted = join(root, 'accepted');
+    await rm(accepted, { recursive: true, force: true });
+    await mkdir(accepted, { mode: 0o700 });
+    const hashes = {} as Record<RuleFileName, string>;
+    for (const [name, content] of files) {
+      await writeFile(join(accepted, name), content, { mode: 0o600 });
+      hashes[name] = sha256(content);
+    }
+    entry.hashes = hashes as JobState['hashes'];
+    return [];
+  } finally {
+    await rm(verifyDir, { recursive: true, force: true });
+  }
+}
+
+/** 公開: 秘密の検査 → publish/ に写して commit・push・PR → pr_open。 */
+async function publish(context: Context, entry: JobState): Promise<void> {
+  const item = await resume(context, entry);
+  if (item.job.phase !== 'implementing') {
+    dropEntry(context, entry);
+    return;
+  }
+  const root = jobRoot(context.workRoot, entry);
+  const ruleDirectory = ruleDirectoryOf(item.job.ruleId);
+  const accepted = new Map<RuleFileName, Buffer>();
+  for (const name of RULE_FILES) {
+    const content = await readFile(join(root, 'accepted', name));
+    if (!entry.hashes || sha256(content) !== entry.hashes[name]) {
+      throw new FactoryError('accepted-changed');
+    }
+    accepted.set(name, content);
+  }
+  // 秘密の検査 (受け入れ条件 6)。
+  const values = secretValues(context.io.env);
+  const secretKinds = [
+    ...new Set(
+      [...accepted.values()].flatMap((content) =>
+        findSecrets(content.toString('utf8'), values),
+      ),
+    ),
+  ].sort();
+  if (secretKinds.length > 0) {
+    await stuck(context, entry, item, 'secret-found', { secretKinds });
+    return;
+  }
+  await checkGhLogin(context);
+  const publishDir = join(root, 'publish');
+  await rm(publishDir, { recursive: true, force: true });
+  await mkdir(root, { recursive: true, mode: 0o700 });
+  await cloneMain({
+    process: context.process,
+    repositoryUrl: context.cloneUrl,
+    destination: publishDir,
+    cwd: root,
+    timeoutMs: Math.min(CLONE_TIMEOUT_MS, remaining(context)),
+  });
+  const publisher = new GitImplementationPublisher({
+    repoRoot: publishDir,
+    process: context.process,
+  });
+  if (item.job.branch === null || item.job.scaffoldSha === null) {
+    throw new FactoryError('job-not-prepared');
+  }
+  const published = {
+    branch: item.job.branch,
+    scaffoldSha: item.job.scaffoldSha,
+  };
+  let pullRequest: { prNumber: number; headSha: string } | null;
+  try {
+    // scaffold のブランチを取り直す (すでに push した実装の commit があれば、それ)。
+    const scaffold = await createRuleScaffold(
+      item,
+      join(publishDir, 'packages/rules'),
+    );
+    const branch = await publisher.publish({ item, scaffold });
+    if (branch.branch !== published.branch) {
+      throw new FactoryError('branch-mismatch');
+    }
+    const head = await gitHead(context, publishDir);
+    if (head === published.scaffoldSha) {
+      for (const [name, content] of accepted) {
+        await writeFile(join(publishDir, ruleDirectory, name), content, {
+          flag: 'wx',
+        });
+      }
+    }
+    // push する 2 ファイルが、検収を通った 2 ファイルと同じ内容であること。
+    for (const [name, content] of accepted) {
+      const written = await readFile(join(publishDir, ruleDirectory, name));
+      if (sha256(written) !== sha256(content)) {
+        throw new FactoryError('published-content-mismatch');
+      }
+    }
+    pullRequest =
+      head === published.scaffoldSha
+        ? await publisher.publishImplementation({
+            item,
+            scaffold,
+            ...published,
+          })
+        : await publisher.recoverImplementation({
+            item,
+            scaffold,
+            ...published,
+          });
+  } catch (error) {
+    if (error instanceof FactoryError) throw error;
+    throw new FactoryError('publish-failed');
+  }
+  if (!pullRequest) throw new FactoryError('publish-failed');
+  const opened = await context.jobs.update(item.job.id, {
+    from: 'implementing',
+    to: 'pr_open',
+    prNumber: pullRequest.prNumber,
+    headSha: pullRequest.headSha,
+  });
+  if (opened.status !== 'updated') throw new FactoryError('job-update');
+  dropEntry(context, entry);
+  await rm(root, { recursive: true, force: true });
+  line(context, entry, `stage:pr_open pr:${String(pullRequest.prNumber)}`);
+}
+
+async function gitHead(context: Context, directory: string): Promise<string> {
+  const result = await context.process.run({
+    command: 'git',
+    args: ['rev-parse', 'HEAD'],
+    cwd: directory,
+    timeoutMs: 60_000,
+  });
+  const head = result.stdout.trim();
+  if (result.exitCode !== 0 || !/^[0-9a-f]{40}$/u.test(head)) {
+    throw new FactoryError('git-rev-parse');
+  }
+  return head;
+}
+
+// ---------------------------------------------------------------------------
+// 止まったとき (受け入れ条件 9)
+
+async function stuck(
+  context: Context,
+  entry: JobState,
+  item: QueuedImplementation,
+  event: StuckEvent,
+  details: {
+    violations?: string;
+    codexMessage?: string;
+    secretKinds?: readonly string[];
+    sandboxKind?: string;
+  },
+): Promise<void> {
+  entry.stage = 'stuck';
+  entry.stuck = { event, requestId: null };
+  save(context);
+  // 作業ディレクトリは消す (作り直すときは、新しい試行のディレクトリを作る)。
+  await removeJobRoot(context, entry);
+  await stuckRequest(context, entry, event, details, item);
+}
+
+async function stuckRequest(
+  context: Context,
+  entry: JobState,
+  event: StuckEvent,
+  details: {
+    violations?: string;
+    codexMessage?: string;
+    secretKinds?: readonly string[];
+    sandboxKind?: string;
+  },
+  known?: QueuedImplementation,
+): Promise<void> {
+  try {
+    const item = known ?? (await resume(context, entry));
+    const id = await context.inbox.addOnce({
+      kind: stuckKind(event),
+      options: stuckOptions(event, item.job),
+      ref: stuckReference(entry.jobId, entry.attempt, event),
+      body: renderStuckRequest({
+        item,
+        event,
+        round: entry.round,
+        codexRuns: entry.codexRuns,
+        violations: details.violations ?? null,
+        codexMessage: details.codexMessage ?? null,
+        secretKinds: details.secretKinds ?? [],
+        sandboxKind: details.sandboxKind ?? null,
+      }),
+    });
+    entry.stuck = { event, requestId: id.id };
+    save(context);
+    context.lines.push(
+      `STUCK job:${String(entry.jobId)} rule:${ruleNumber(entry.ruleId)} event:${event} request:${id.id}`,
+    );
+  } catch (error) {
+    context.errors += 1;
+    context.lines.push(
+      `STUCK job:${String(entry.jobId)} rule:${ruleNumber(entry.ruleId)} event:${event} request:failed(${errorKind(error)})`,
+    );
+  }
+}

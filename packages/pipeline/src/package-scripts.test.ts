@@ -15,6 +15,8 @@ const runtimeScripts = [
   'factory:packets',
   'factory:merge',
   'factory:advance',
+  'factory:implement',
+  'factory:implement-resolve',
   'implement',
   'implement:prepare',
   'implement:resume',

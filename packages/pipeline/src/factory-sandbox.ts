@@ -1,0 +1,249 @@
+import { spawn } from 'node:child_process';
+import { realpathSync } from 'node:fs';
+import { mkdir } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+
+import { FactoryError } from './factory-errors.js';
+
+/**
+ * 検収の sandbox (PRD §5.6)。ルールのコードとテストのコードを実行する項目を、
+ * macOS の `sandbox-exec` の中で実行する。Codex のモデルは使わない。
+ *
+ * - 通信はすべて断る。
+ * - 書き込みは、検収用のディレクトリ (verify/) の中だけ。
+ * - 読み取りは、ホーム・主のチェックアウト・確認の窓口・作業ディレクトリの根
+ *   (codex/・publish/・状態ファイル) の中身を断り、node の置き場所と verify/ だけ許す。
+ *   ディレクトリの属性 (stat) は、node が実パスを解くために許す。
+ * - pnpm は使わない (sandbox の中で `pnpm exec` が install を始めたため。§8)。
+ *   node で、verify/ の node_modules の中の入口を直接実行する。
+ * - 子プロセスの環境変数は、PATH・HOME(verify/ の中)・TMPDIR(verify/ の中)・LANG・CI だけ。
+ */
+
+export interface SandboxPolicy {
+  /** 書き込みと読み取りを許すディレクトリ (検収用の verify/)。 */
+  workspace: string;
+  /** 読み取りを許すディレクトリ (node の置き場所など)。 */
+  readable: readonly string[];
+  /** 中身の読み取りを断るディレクトリ (ホーム、主のチェックアウトなど)。 */
+  unreadable: readonly string[];
+}
+
+function quote(path: string): string {
+  if (!path.startsWith('/') || /["\\\n\r\0]/u.test(path)) {
+    throw new FactoryError('sandbox-path');
+  }
+  return `"${path}"`;
+}
+
+/**
+ * Seatbelt の profile。同じ操作には後に書いた規則が効き、より細かい操作
+ * (file-read-data) を断る規則は、大きい操作 (file-read*) の許可では外れない
+ * (2026-12-02 にこの Mac で確かめた)。そのため、許すときも同じ細かさで書く。
+ */
+export function sandboxProfile(policy: SandboxPolicy): string {
+  const workspace = quote(policy.workspace);
+  const lines = [
+    '(version 1)',
+    '(allow default)',
+    '(deny network*)',
+    '(deny file-write*)',
+    `(allow file-write* (subpath ${workspace}) (literal "/dev/null") (literal "/dev/tty") (regex #"^/dev/fd/"))`,
+    ...policy.unreadable.map(
+      (path) =>
+        `(deny file-read-data file-read-xattr (subpath ${quote(path)}))`,
+    ),
+    `(allow file-read-data file-read-xattr ${[
+      ...policy.readable.map((path) => `(subpath ${quote(path)})`),
+      `(subpath ${workspace})`,
+    ].join(' ')})`,
+  ];
+  return `${lines.join('\n')}\n`;
+}
+
+export interface SandboxRunResult {
+  exitCode: number | null;
+  /** 標準出力と標準エラー (検収の違反の説明にだけ使う。データ)。 */
+  output: string;
+  timedOut: boolean;
+}
+
+export interface SandboxRunner {
+  /** node で、verify/ の中の入口を実行する (`node <args...>`)。cwd は verify/ の中。 */
+  run(input: {
+    policy: SandboxPolicy;
+    cwd: string;
+    args: string[];
+    timeoutMs: number;
+  }): Promise<SandboxRunResult>;
+}
+
+const MAX_OUTPUT = 64 * 1024;
+
+/** node の置き場所 (実パスの、bin の 1 つ上)。 */
+export function nodeInstallRoot(execPath = process.execPath): string {
+  return dirname(dirname(realpathSync(execPath)));
+}
+
+export class SandboxExecRunner implements SandboxRunner {
+  readonly #node: string;
+  readonly #sandboxExec: string;
+  readonly #children = new Set<ReturnType<typeof spawn>>();
+
+  constructor(options: { node?: string; sandboxExec?: string } = {}) {
+    this.#node = options.node ?? realpathSync(process.execPath);
+    this.#sandboxExec = options.sandboxExec ?? '/usr/bin/sandbox-exec';
+  }
+
+  killAll(): void {
+    for (const child of this.#children) killGroup(child);
+  }
+
+  async run(input: {
+    policy: SandboxPolicy;
+    cwd: string;
+    args: string[];
+    timeoutMs: number;
+  }): Promise<SandboxRunResult> {
+    if (process.platform !== 'darwin') {
+      throw new FactoryError('sandbox-unavailable');
+    }
+    const home = join(input.policy.workspace, '.sandbox-home');
+    const tmp = join(input.policy.workspace, '.sandbox-tmp');
+    await mkdir(home, { recursive: true });
+    await mkdir(tmp, { recursive: true });
+    const profile = sandboxProfile(input.policy);
+    return new Promise((resolve, reject) => {
+      const child = spawn(
+        this.#sandboxExec,
+        ['-p', profile, this.#node, ...input.args],
+        {
+          cwd: input.cwd,
+          env: {
+            PATH: '/usr/bin:/bin',
+            HOME: home,
+            TMPDIR: tmp,
+            LANG: 'en_US.UTF-8',
+            CI: '1',
+          },
+          stdio: ['ignore', 'pipe', 'pipe'],
+          detached: true,
+        },
+      );
+      this.#children.add(child);
+      let output = '';
+      let timedOut = false;
+      const collect = (chunk: Buffer) => {
+        if (output.length < MAX_OUTPUT) output += chunk.toString('utf8');
+      };
+      child.stdout.on('data', collect);
+      child.stderr.on('data', collect);
+      const timer = setTimeout(() => {
+        timedOut = true;
+        killGroup(child);
+      }, input.timeoutMs);
+      child.once('error', () => {
+        clearTimeout(timer);
+        this.#children.delete(child);
+        reject(new FactoryError('sandbox-spawn'));
+      });
+      child.once('close', (exitCode) => {
+        clearTimeout(timer);
+        this.#children.delete(child);
+        killGroup(child);
+        resolve({ exitCode, output: output.slice(0, MAX_OUTPUT), timedOut });
+      });
+    });
+  }
+}
+
+function killGroup(child: ReturnType<typeof spawn>): void {
+  if (child.pid === undefined) return;
+  try {
+    process.kill(-child.pid, 'SIGKILL');
+  } catch {
+    // すでに終わっている。
+  }
+}
+
+/** 検収の違反の説明 (データ)。出力は長さを切る。 */
+function failure(label: string, result: SandboxRunResult): string {
+  const detail =
+    result.output.trim() ||
+    (result.timedOut
+      ? 'command timed out'
+      : `command exited with ${String(result.exitCode)}`);
+  return `${label}: ${detail.slice(0, 4_000)}`;
+}
+
+/**
+ * 既存の検収 (LocalImplementationVerifier) と同じ項目を、sandbox の中で実行する。
+ * prettier の検査 → core の build → rules の registry の生成と typecheck → 対象のテスト。
+ */
+export async function verifyInSandbox(options: {
+  runner: SandboxRunner;
+  policy: SandboxPolicy;
+  /** verify/ (リポジトリの根)。 */
+  root: string;
+  /** リポジトリの根からの、ルールのディレクトリ (packages/rules/<id>)。 */
+  ruleDirectory: string;
+  timeoutMs: number;
+  now?: () => number;
+}): Promise<string[]> {
+  const now = options.now ?? Date.now;
+  const deadline = now() + options.timeoutMs;
+  const remaining = () => {
+    const left = deadline - now();
+    if (left <= 0) throw new FactoryError('verify-timeout');
+    return left;
+  };
+  const rule = `${options.ruleDirectory}/rule.ts`;
+  const test = `${options.ruleDirectory}/rule.test.ts`;
+  const steps: Array<{ label: string; cwd: string; args: string[] }> = [
+    {
+      label: 'format',
+      cwd: options.root,
+      args: ['node_modules/prettier/bin/prettier.cjs', '--check', rule, test],
+    },
+    {
+      label: 'core build',
+      cwd: join(options.root, 'packages/core'),
+      args: [
+        '../../node_modules/typescript/bin/tsc',
+        '-p',
+        'tsconfig.build.json',
+      ],
+    },
+    {
+      label: 'typecheck',
+      cwd: join(options.root, 'packages/rules'),
+      args: ['scripts/generate-registry.mjs'],
+    },
+    {
+      label: 'typecheck',
+      cwd: join(options.root, 'packages/rules'),
+      args: [
+        '../../node_modules/typescript/bin/tsc',
+        '--noEmit',
+        '-p',
+        'tsconfig.json',
+      ],
+    },
+    {
+      label: 'rule.test.ts',
+      cwd: options.root,
+      args: ['node_modules/vitest/vitest.mjs', 'run', test],
+    },
+  ];
+  for (const step of steps) {
+    const result = await options.runner.run({
+      policy: options.policy,
+      cwd: step.cwd,
+      args: step.args,
+      timeoutMs: remaining(),
+    });
+    if (result.timedOut || result.exitCode !== 0) {
+      return [failure(step.label, result)];
+    }
+  }
+  return [];
+}
