@@ -97,7 +97,7 @@ export interface FactoryPacketsIo {
 }
 
 const VALUE_OPTIONS = ['--inbox-dir', '--limit'];
-const FLAGS = ['--skip-review', '--classify'];
+const FLAGS = ['--skip-review'];
 
 export function defaultPacketsLockPath(): string {
   return join(tmpdir(), 'daifugo-factory-packets.lock');
@@ -164,7 +164,9 @@ export async function runFactoryPackets(
         limit,
         repositoryUrl,
         skipReview: argv.includes('--skip-review'),
-        classify: argv.includes('--classify'),
+        // 区分は、引数ではなく環境変数 (.env.local) で入れる。「常に許可」の前方
+        // 一致のあとに足せる引数は、何かを止めるものだけにするため (N-1)。
+        classify: io.env.FACTORY_CLASSIFY === '1',
         deadline: startedAt + DEFAULT_PACKET_BUDGET_MS,
         now,
       });
@@ -386,7 +388,7 @@ async function packetFor(context: {
   );
 
   // 区分: PR のコードをこの Mac で動かすので、既定では実行しない (H-1)。
-  // `--classify` を明示したときだけ、検査がすべて通った PR で実行する。
+  // FACTORY_CLASSIFY=1 のときだけ、検査がすべて通った PR で実行する。
   let classification: ClassificationOutcome;
   if (!context.classify) {
     classification = { status: 'skipped', reason: 'not-requested' };

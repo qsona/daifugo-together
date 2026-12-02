@@ -59,9 +59,9 @@ Claude アプリの定期タスクのセッションが読む。このセッシ�
 | `release-ci-failed` | release の CI が失敗した | release の先頭 |
 | `deploy-failed` | release の CI は成功したが、`deploy.yml` が失敗した(2026-12-02 の Fly のトークンの期限切れ) | release の先頭 |
 | `release-check-failed` | 本番のルールが公開待ちでない、公開の操作が断られた | `<ジョブ>@<マージのコミット>` |
-| `release-not-live` | 成功したデプロイの実行の開始から 20 分たっても、公開の検査が一致しない | `<ジョブ>@<マージのコミット>` |
+| `release-not-live` | 成功したデプロイの実行の完了(`updatedAt`。やり直した実行は、やり直しの完了)から 20 分たっても、公開の検査が一致しない | `<ジョブ>@<マージのコミット>` |
 
-- `deploy.yml` は `workflow_run` で起動するので、その実行の `headBranch` は `main` と出て、`headSha` は起動した時点の main の先頭になる(release の先頭とは限らない。2026-08-29 の実行で、release の CI は `a7ef765e…`、続くデプロイの実行は `ed35f554…` だった)。そのため、デプロイの実行は、release の先頭の CI の実行(`ci.yml`、`headBranch: release`、push)が終わったあとで最初に作られた `workflow_run` の実行で結ぶ(`gh run list --workflow deploy.yml` の最近 30 件から探す)。
+- `deploy.yml` は `workflow_run` で起動するので、その実行の `headBranch` は `main` と出て、`headSha` は起動した時点の main の先頭になる(release の先頭とは限らない。2026-08-29 の実行で、release の CI は `a7ef765e…`、続くデプロイの実行は `ed35f554…` だった)。そのため、デプロイの実行は、release の先頭の CI の実行(`ci.yml`、`headBranch: release`、push)が終わったあと(完了の 15 秒前から)で最初に作られた `workflow_run` の実行で結ぶ(`gh run list --workflow deploy.yml` の最近 30 件から探す)。
 - 通信の失敗(`gh` や `git` の失敗、管理 API の失敗)は知らせない。出力に `failed(<種類>)` の行が出て、次の実行がやり直す。
 
 ### 出力
@@ -79,7 +79,7 @@ job:5	pr:10	notified(deploy-failed):R-20261202-ab12cd
 1. サーバーから「PR を開いた」「マージ済み」のジョブを取る(`GET /admin/pipeline/jobs`、この PRD で足した読み取りの入口)。
 2. 答えていない `rule-pr` の依頼を取り下げる。対象は、いまの PR の先頭コミットを指していないもの(修正が積まれた、マージされた)、PR がマージされずに閉じられたもの、検査の結果が依頼を出したときと変わったもの(`merge` を出した依頼で検査が失敗に変わった、出さなかった依頼で検査が通った。取り下げたあとで出し直す)。**ジョブの一覧が空で返ったときは、取り下げない**(宛先の誤りや一時的な障害で、依頼を消さないため)。
 3. 「PR を開いた」ジョブで、PR の先頭コミットがジョブの記録と同じで、検査がすべて終わり、同じ `ref`(`pr:<番号>@<先頭コミット>`)の取り下げていない依頼がまだないものに、依頼を 1 件足す。1 回の実行で 1 件まで(`--limit`、2 桁まで)。失敗した候補は数に入れず、後ろの PR に進む。
-   - 区分: **既定では実行しない**(この Mac で PR のコードを実行しないため。依頼には「区分は載せていない」と書き、PR の検査の成否だけを載せる)。`--classify` を付けたときだけ、検査がすべて通った PR で、PR の先頭コミットを一時ディレクトリに clone し、秘密を持たない環境変数で `pnpm install` と `rules:classify` を実行する(5 分まで)。定期タスクの登録の行には付けない。
+   - 区分: **既定では実行しない**(この Mac で PR のコードを実行しないため。依頼には「区分は載せていない」と書き、PR の検査の成否だけを載せる)。入れるときは、引数ではなく `.env.local` に `FACTORY_CLASSIFY=1` を書く(検査がすべて通った PR で、PR の先頭コミットを一時ディレクトリに clone し、秘密を持たない環境変数で `pnpm install` と `rules:classify` を実行する。5 分まで)。`--classify` は知らない引数として拒む。
    - AI のレビュー: 審査の工程と同じ、道具を持たない `claude -p` に、提案の原文、SPEC、表示のメッセージ、PR の差分、教訓の台帳の recorded の教訓を渡す(3 分まで)。失敗しても依頼は出す。
    - main にあって release にないコミット(この依頼を作った時点): `git log origin/release..origin/main`(コミットの題は引用)。出荷のときは、その時点の main の先端が出ることを、依頼に書く。
    - 依頼を作った日時(日本時間)を書く。
@@ -124,7 +124,7 @@ fnm exec --using=26 node /Users/qsona/projects/daifugo-together/packages/pipelin
 ## 許可
 
 - 定期タスクの「常に許可」にするのは、上の 2 つのコマンドだけである(設定ファイルには足さない。G-75)。どちらも、知らない引数と、同じ引数の重ね書きを拒む。管理 API の宛先は `.env.local` の `DAIFUGO_ADMIN_URL`(なければ `ADMIN_PIPELINE_URL`)だけで、どちらもなければ、手元の既定値に向けずに `ERROR config-admin-url` で止まる。
-- 工場の 5 つの入口(`factory-judge`・`factory-confirm`・`factory-packets`・`factory-merge`・`factory-advance`)は、リポジトリの現在のブランチが `main` でない、または `packages/` の下にコミットしていない変更(追跡しているファイルの変更と、追跡していないファイル)があるとき、build も実行もせずに `ERROR checkout-not-clean` で止まる(作業中のコードを定期タスクが動かさないため。`packages/` の外の変更は見ない)。
+- 工場の 5 つの入口(`factory-judge`・`factory-confirm`・`factory-packets`・`factory-merge`・`factory-advance`)は、リポジトリの現在のブランチが `main` でない、または `packages/` の下と `scripts/review-inbox.mjs`・`pnpm-lock.yaml`・`tsconfig.base.json` にコミットしていない変更(追跡しているファイルの変更と、追跡していないファイル)があるとき、build も実行もせずに `ERROR checkout-not-clean` で止まる(作業中のコードを定期タスクが動かさないため。ほかの変更は見ない。見るのはローカルのコミットなので、push していない main のコミットはそのまま動く)。
 - `factory:advance` は release へ push し、ルールを公開する。それでも「常に許可」にしてよいのは、進めるかどうかを、開発者がマージしたという GitHub の事実と、CI・デプロイ・サーバーの検査だけで決めるからである(窓口の答えは読まない)。
 - `factory:merge` は「常に許可」にしない。許可の確認に応じることが、本人が答えたことの確認になる。
 

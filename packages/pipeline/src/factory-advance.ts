@@ -457,7 +457,8 @@ async function releaseStep(
   }
   if (deployRun.conclusion !== 'success') return;
   const deploy = { run: deployRun };
-  const started = Date.parse(deploy.run.createdAt);
+  // 完了の時刻から数える (やり直した実行は createdAt が元のままのため。N-3)。
+  const started = Date.parse(deploy.run.updatedAt);
   if (
     result.reason !== 'api_unavailable' &&
     Number.isFinite(started) &&
@@ -523,7 +524,7 @@ const EVENT_TEXT: Record<
     ask: '`implement:release-status` で状態を確かめる。手で公開の状態を変えたなら、意図どおりかを確かめる。',
   },
   'release-not-live': {
-    what: 'デプロイは成功したが、その実行の開始から 20 分たっても、本番のルールの記録(PR の番号、マージのコミット、bundle の hash)がジョブと一致しない。',
+    what: 'デプロイは成功したが、その実行の完了から 20 分たっても、本番のルールの記録(PR の番号、マージのコミット、bundle の hash)がジョブと一致しない。',
     state: 'ルールは公開していない(一致しないまま公開しない)。',
     ask: '`implement:release-status` で状態を確かめる。本番が別のコミットで動いていないか、起動時の登録が失敗していないかを見る。',
   },

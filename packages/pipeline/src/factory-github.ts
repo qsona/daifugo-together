@@ -359,7 +359,7 @@ export async function recentWorkflowRuns(
 }
 
 /** 起動の遅れや時計のずれの幅。 */
-const DEPLOY_LINK_SLACK_MS = 2 * 60 * 1000;
+const DEPLOY_LINK_SLACK_MS = 15 * 1000;
 
 /**
  * release の CI の実行のあとで起動した、デプロイ (`deploy.yml`) の実行を探す。

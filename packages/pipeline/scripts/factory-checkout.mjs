@@ -5,13 +5,21 @@ import { spawnSync } from 'node:child_process';
  * チェックアウトか (H-3)。作業中のコードを定期タスクが build して動かさないように、
  * 次のどちらかなら 'checkout-not-clean' を返す。
  * - リポジトリの現在のブランチが main でない
- * - packages/ の下に、コミットしていない変更 (追跡しているファイルの変更、
- *   追跡していないファイル) がある
- * packages/ の外 (docs/、scripts/ など) は見ない。問題がなければ null。
+ * - packages/ の下と、scripts/review-inbox.mjs・pnpm-lock.yaml・tsconfig.base.json に、
+ *   コミットしていない変更 (追跡しているファイルの変更、追跡していないファイル) がある
+ * それ以外 (docs/、scripts/ のほかのファイルなど) は見ない。問題がなければ null。
  *
  * テストのためだけに、DAIFUGO_FACTORY_SKIP_CHECKOUT_CHECK=1 で検査を切れる
  * (定期タスクの手順書には書かない)。
  */
+/** 入口が build・実行するコードと、その依存の固定。 */
+export const CHECKED_PATHS = [
+  'packages/',
+  'scripts/review-inbox.mjs',
+  'pnpm-lock.yaml',
+  'tsconfig.base.json',
+];
+
 export function checkoutProblem(
   repositoryRoot,
   env = process.env,
@@ -37,7 +45,7 @@ export function checkoutProblem(
     '--porcelain=v1',
     '--untracked-files=all',
     '--',
-    'packages/',
+    ...CHECKED_PATHS,
   ]);
   if (
     status.error ||

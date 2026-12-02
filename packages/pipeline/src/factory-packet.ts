@@ -188,7 +188,7 @@ function classificationLines(
   }
   const { summary } = outcome;
   const lines = [
-    '`--classify` を付けた実行で、PR の先頭コミットの一時 clone で `rules:classify` を実行した結果。',
+    '`FACTORY_CLASSIFY=1` の実行で、PR の先頭コミットの一時 clone で `rules:classify` を実行した結果。',
     '',
     `- 区分: **${CATEGORY_LABELS[summary.category]}**(\`${summary.category}\`)${summary.timedOut ? '。時間の上限で、回せなかった組み合わせがある(安全側で競合として扱う)' : ''}`,
     `- main にあるルールか: ${summary.existing === null ? '不明' : summary.existing ? 'ある(既存のルールの変更)' : 'ない(新しいルール)'}`,

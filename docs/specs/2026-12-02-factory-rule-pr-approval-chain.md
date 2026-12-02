@@ -246,3 +246,24 @@
 - `pnpm verify` は終了コード 0。テストの末尾は `Test Files  198 passed (198)` / `Tests  1775 passed (1775)`。
 - 追加したテストは `factory-chain.test.ts` の「完了レビューへの対応」の 3 つの describe(H-1、M-1、M-2(重複・空の一覧・宛先)、H-5、I-2(上限・出し直し・失敗した候補)、I-1、H-3)と、M-3(`factory:merge` の `--pr`)、M-5(`app-server.test.ts`)、M-6(`review-inbox.test.ts`)。既存のテストで変えたのは、`factory.test.ts` の `factory:confirm` の引数の検査のテストに `DAIFUGO_ADMIN_URL` を足したこと(M-2 で、宛先がないと先に `config-admin-url` で止まるため)と、`factory-chain.test.ts` の既存の区分のテストに `--classify` を足したことだけ。
 - 入口の手での確認(前回の節)は、H-3 のあとでは、この worktree のブランチが `main` でないので `ERROR checkout-not-clean` になる。
+
+### 再レビューへの対応(2026-12-02)
+
+再レビューは PASS / APPROVED。残った Minor のうち、次を直した。
+
+| 指摘 | 対応 |
+|---|---|
+| N-1 `--classify` を「常に許可」の前方一致のあとに足せる | 引数をやめ、起動された子プロセスの側で環境変数 `FACTORY_CLASSIFY=1`(`.env.local` から読まれる)を読む形にした。`--classify` は知らない引数として拒む。手順書に、既定では実行しないことと入れ方を書いた |
+| N-2 デプロイの実行を結ぶ幅が広い | release の CI の完了の 15 秒前からにした(実際の間隔は +1〜+7 秒)。境界のテストを足した |
+| N-3 `release-not-live` を `createdAt` から数えていた | 結んだ実行の `updatedAt`(完了の時刻)から数える。やり直して成功した実行(`createdAt` は元のまま)で、完了の直後には知らせず、20 分たってから知らせるテストを足した |
+| N-5 H-3 の検査の対象 | `packages/` に加えて、`scripts/review-inbox.mjs`・`pnpm-lock.yaml`・`tsconfig.base.json` を見る(`scripts/` の全体は見ない) |
+
+積み残し・注意(直していない):
+
+- N-4: 進行中のジョブが 1 件もなくなると(一覧が空のときは取り下げないため)、答えていない `rule-pr` の依頼が残る。答えても `factory:merge` が `NOOP job-not-found` を返すだけで害はない。
+- N-6: 依頼の本文で、引用の外に並べる値(hooks・effects の名前、語彙の一覧など)の件数に上限がなく、作った入力では 60,000 バイトを超えうる。そのときは窓口への追加が失敗して `failed(...)` の行になるが、失敗した候補は数えないので、後ろの PR は止まらない。
+- (a) H-3 の検査に当たると、工場の 5 つの入口がすべて止まり、出るのは `ERROR checkout-not-clean` の 1 行だけで、確認の窓口には届かない(定期タスクの結果を見る必要がある)。
+- (b) 開発者が手で取り下げたパケットは、PR が同じ状態(同じ先頭コミット・同じ検査の結果)なら、次の実行でまた出る(取り下げ済みは重複に数えないため)。
+- (c) H-3 の検査は main のローカルのコミットを見るので、push していない main のコミットは、そのまま build・実行される。
+- `pnpm verify` は終了コード 0。テストの末尾は `Test Files  198 passed (198)` / `Tests  1776 passed (1776)`。
+

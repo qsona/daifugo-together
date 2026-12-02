@@ -610,9 +610,11 @@ describe('factory:packets(受け入れ条件 1〜4)', () => {
     const dir = inboxDir();
     const classifier = fakeClassifier();
     const claude = fakeReviewer();
-    const first = await packets(state, dir, { classifier, claude }, [
-      '--classify',
-    ]);
+    const first = await packets(state, dir, {
+      classifier,
+      claude,
+      env: { ...ENV, FACTORY_CLASSIFY: '1' },
+    });
     expect(first.code).toBe(0);
     expectQuiet(first.text());
     expect(first.out.join('')).toMatch(
@@ -626,9 +628,11 @@ describe('factory:packets(受け入れ条件 1〜4)', () => {
       ref: packetReference(12, HEAD),
     });
     // 二度目は足さない (モデルも区分も呼ばない)。
-    const second = await packets(state, dir, { classifier, claude }, [
-      '--classify',
-    ]);
+    const second = await packets(state, dir, {
+      classifier,
+      claude,
+      env: { ...ENV, FACTORY_CLASSIFY: '1' },
+    });
     expect(second.out.join('')).toBe('NONE\n');
     expect(classifier.calls).toHaveLength(1);
     expect(claude.prompts).toHaveLength(1);
@@ -644,16 +648,12 @@ describe('factory:packets(受け入れ条件 1〜4)', () => {
   it('本文: 見出しは PR とルールの番号だけ。外から来た文章はすべて引用で、材料がそろっている', async () => {
     const state = world();
     const dir = inboxDir();
-    await packets(
-      state,
-      dir,
-      {
-        classifier: fakeClassifier(),
-        claude: fakeReviewer(),
-        now: () => Date.parse('2026-12-02T03:04:00Z'),
-      },
-      ['--classify'],
-    );
+    await packets(state, dir, {
+      classifier: fakeClassifier(),
+      claude: fakeReviewer(),
+      now: () => Date.parse('2026-12-02T03:04:00Z'),
+      env: { ...ENV, FACTORY_CLASSIFY: '1' },
+    });
     const [request] = await inbox(dir).list();
     const body = (request as unknown as { body: string }).body;
     const lines = body.split('\n');
@@ -710,12 +710,11 @@ describe('factory:packets(受け入れ条件 1〜4)', () => {
     state.checks[2] = { name: 'rule-tests', bucket: 'fail' };
     const dir = inboxDir();
     const classifier = fakeClassifier();
-    const result = await packets(
-      state,
-      dir,
-      { classifier, claude: fakeReviewer() },
-      ['--classify'],
-    );
+    const result = await packets(state, dir, {
+      classifier,
+      claude: fakeReviewer(),
+      env: { ...ENV, FACTORY_CLASSIFY: '1' },
+    });
     expect(result.out.join('')).toContain('(checks-failed)');
     const [request] = await inbox(dir).list();
     expect(request!.options).toEqual([]);
@@ -1694,9 +1693,13 @@ describe('完了レビューへの対応: factory:packets', () => {
     expect(body).toContain(
       'この Mac では PR のコードを実行しないため、区分は載せていない',
     );
-    // --skip-classify は、もう受け付けない。
-    const old = await packets(state, inboxDir(), {}, ['--skip-classify']);
-    expect(old.err.join('')).toBe('ERROR usage-unknown-argument\n');
+    // --skip-classify も --classify も、引数としては受け付けない (N-1。区分は
+    // 環境変数 FACTORY_CLASSIFY=1 でだけ入れる)。
+    for (const flag of ['--skip-classify', '--classify']) {
+      const old = await packets(state, inboxDir(), { classifier }, [flag]);
+      expect(old.err.join('')).toBe('ERROR usage-unknown-argument\n');
+    }
+    expect(classifier.calls).toEqual([]);
   });
 
   it('M-1: マージされずに閉じた PR の、答えていない依頼を取り下げる', async () => {
@@ -1958,6 +1961,35 @@ describe('完了レビューへの対応: factory:advance(I-1 デプロイの実
     ]);
   });
 
+  it('N-3: やり直して成功したデプロイは、完了の時刻から 20 分を数える', async () => {
+    const state = releasedWorld();
+    state.runs.push(
+      // 最初の実行は 01:20:05 に作られて失敗し、04:58 にやり直して成功した
+      // (createdAt は元のまま、updatedAt がやり直しの完了の時刻)。
+      run('deploy.yml', OTHER, {
+        databaseId: 103,
+        event: 'workflow_run',
+        createdAt: '2026-12-02T01:20:05Z',
+        updatedAt: '2026-12-02T04:58:00Z',
+      }),
+    );
+    const soon = await advance(
+      state,
+      writeOnlyNotices(),
+      Date.parse('2026-12-02T05:00:00Z'),
+    );
+    expect(soon.out.join('')).toBe('NONE\n');
+    expect(soon.notices.calls).toEqual([]);
+    const later = await advance(
+      state,
+      writeOnlyNotices(),
+      Date.parse('2026-12-02T05:18:01Z'),
+    );
+    expect(later.notices.calls.map((call) => call.ref)).toEqual([
+      `release-not-live:7@${MERGE}`,
+    ]);
+  });
+
   it('デプロイの実行の結び方: release の CI のあとで最初に作られた workflow_run', () => {
     const ci = {
       id: 1,
@@ -1987,6 +2019,9 @@ describe('完了レビューへの対応: factory:advance(I-1 デプロイの実
       ])?.id,
     ).toBe(2);
     expect(deployRunAfter(ci, [deploy(1, '2026-12-01T00:00:00Z')])).toBeNull();
+    // 手前の幅は 15 秒 (N-2。実際の間隔は +1〜+7 秒)。
+    expect(deployRunAfter(ci, [deploy(5, '2026-12-02T01:19:46Z')])?.id).toBe(5);
+    expect(deployRunAfter(ci, [deploy(6, '2026-12-02T01:19:44Z')])).toBeNull();
   });
 });
 
@@ -2020,7 +2055,7 @@ describe('完了レビューへの対応: H-3 作業中のチェックアウト�
       return fakeGit('main', '')(command, args);
     };
     expect(checkoutProblem('/repo', {}, spy)).toBeNull();
-    // packages/ の下だけを見る (docs/ などの変更は見ない)。
+    // packages/ の下と、入口が使う 3 つのファイルだけを見る (docs/ などは見ない)。
     expect(calls[1]).toEqual([
       'git',
       '-C',
@@ -2030,7 +2065,19 @@ describe('完了レビューへの対応: H-3 作業中のチェックアウト�
       '--untracked-files=all',
       '--',
       'packages/',
+      'scripts/review-inbox.mjs',
+      'pnpm-lock.yaml',
+      'tsconfig.base.json',
     ]);
+    for (const changed of [
+      ' M scripts/review-inbox.mjs\n',
+      ' M pnpm-lock.yaml\n',
+      ' M tsconfig.base.json\n',
+    ]) {
+      expect(checkoutProblem('/repo', {}, fakeGit('main', changed))).toBe(
+        'checkout-not-clean',
+      );
+    }
     expect(checkoutProblem('/repo', {}, fakeGit('feature/x', ''))).toBe(
       'checkout-not-clean',
     );
