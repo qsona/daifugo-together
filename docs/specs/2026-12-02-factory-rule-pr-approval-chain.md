@@ -1,6 +1,6 @@
 # 工場: ルールの PR の承認パケットと、承認後の連鎖
 
-- 日付: 2026-12-02 / 状態: 実装待ち([審査の工程](2026-12-02-factory-judge-station.md) が main に入ってから着手する。窓口の `ref` の項目と、`claude -p` の呼び方を共有するため)
+- 日付: 2026-12-02 / 状態: 実装中([審査の工程](2026-12-02-factory-judge-station.md) は main `8af76c1` に入った。窓口の `ref` の項目、道具を持たない `claude -p` の呼び方、出力を絞る入口の作り方は、そこにあるものを使う)
 - 関連: [decision-log.md](../decision-log.md) G-65・G-75・G-77・G-80、[software-factory-elements.md](../software-factory-elements.md) 要素 4・要素 6、[software-factory-design.md](../software-factory-design.md) の「承認パケット」、[2026-12-01-factory-rule-classification.md](2026-12-01-factory-rule-classification.md)
 - 依頼先: Claude Opus 5.5 の実装エージェント / レビュー: 完了レビューのみ
 
@@ -101,6 +101,8 @@
 - [review-inbox/runbook-details.md](../review-inbox/runbook-details.md) に、「`rule-pr` の依頼に `merge` の答えを記録したら、`factory:merge` を 1 回実行する」を足す。
 
 ## 6. 技術設計メモ [参考]
+
+- 審査の工程で作ったもの(そのまま使う・広げる): `packages/pipeline/src/claude-judge.ts`(道具を持たない `claude -p` の呼び出しと、起動時の一覧の検査)、`factory-io.ts`(置き場所の検査、窓口の呼び出し)、`factory-errors.ts`(出してよい語だけを出す)、`scripts/run-cli.mjs`(2 つの入口では build の出力を捨てる)、`scripts/review-inbox.mjs` の `ref`(いまは `reconciliation:<番号>` の形だけを受ける。この PRD で要る形を足す)。裁定は [decision-log.md](../decision-log.md) G-81〜G-87。
 
 - 実装のジョブと PR: `packages/pipeline/src/implement-cli.ts`、`implementation-cli-workflow.ts`、`implementation-api.ts`、`git-publisher.ts`、`ci-monitor.ts`。
 - マージ後の手順(いまは skill の中): `.agents/skills/implement-rule/SKILL.md` の後半。
