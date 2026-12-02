@@ -74,7 +74,7 @@
 
 - `fnm exec --using=26 node /Users/qsona/projects/daifugo-together/packages/pipeline/scripts/run-cli.mjs dist/factory-implement-resolve-cli.js --request <id> --inbox-dir /Users/qsona/dev-state/daifugo-together/inbox/`
   - 開発者が答えた、実装が止まった依頼(`implement-stuck`)を実行する。`retry` は、いまの `main` から作り直して、実装の工程(`factory:implement`)に続きを進めさせる。`fail` は、ジョブを失敗にする(提案者に「実装できなかった」の通知が届く)。許可の確認に応じることが、本人が答えたことの確認になる(G-75)。
-  - 答えがない、文章だけ、ジョブがもう実装中でない、依頼のあとで作り直された、選択肢がもう実行できない、などのときは、何もせずに `NOOP <理由>` を返す。二度実行しても、二度は作り直さない・失敗にしない。
+  - 答えがない、文章だけ、実装の工程が出した依頼でない、実装の工程のジョブでない、ジョブがもう実装中でない(失敗にしたあとは `job-not-found`)、依頼のあとで作り直された、選択肢がもう実行できない、などのときは、何もせずに `NOOP <理由>` を返す。二度実行しても、二度は作り直さない・失敗にしない。
 
 画像を開くこと(Read)も、確認が出たら、その都度応じる。
 

@@ -302,3 +302,47 @@ PRD §7-1 の答えが出るまで、実際の `codex` は実行していない�
   3. 止まったジョブの作業ディレクトリは消すので、開発者が `$implement-rule` で引き取るときは、手の経路の `implement:resume` が作り直す(Codex の途中のファイルは残らない)。
   4. `implement-stuck` の依頼が古くなっても(ジョブが手で進められた、など)、工程は取り下げない。答えても resolve が `NOOP` を返すだけ。
   5. 開発者の `$implement-rule` と、この工程が同じ `queued` のジョブを同時に取りにいった場合は、サーバーの遷移の検査(`from: 'queued'`)で片方だけが通る。負けた側の工程は、作った scaffold のブランチを消さない(勝った側と同じブランチ名・同じ中身なので、勝った側の publish が回収する)。
+
+### 完了レビューへの対応(2026-12-02)
+
+完了レビューの結果は、要件適合 FAIL(受け入れ条件 3・4)、品質 CHANGES REQUESTED だった。設計側の裁定に従って直した。この節は、上の記述のうち次の点を置き換える: 「時間切れのあとは同じ `codex/` で続ける」、1 回の実行の時間(9 分 → 8 分半、番人は 9 分)、ロックの置き場所、状態ファイルが消えたときの、窓口の依頼からの拾い直し、秘密とみなす環境変数の範囲。
+
+| 指摘 | 対応 | 確かめ方 |
+|---|---|---|
+| I-1・M-1 `codex/VIOLATIONS.txt` を symlink にされると、sandbox の外のスクリプトが `codex/` の外へ書く。前の実行が書いた `codex/` を、`codex` 本体が読む | 直した。`codex exec` と起動ごとの確かめを起動するたびに、Codex が触れていない `base/` から新しい `codex/` を作り直す。前の `codex/` から引き継ぐのは、安全に読み出した `rule.ts` と `rule.test.ts` の内容だけで、新しい `codex/` に、スクリプトが新しく書く。`VIOLATIONS.txt` は、作業の根の `last-violations.txt`(スクリプトだけが書く)から、新しい `codex/` に新しく書く。Codex に渡す `TMPDIR`(`.codex-tmp/`)も、毎回新しく作る通常のディレクトリ。古い `codex/` は、読み出しのあとで `rm`(リンクを辿らない)で消す。準備の段階は `base/` だけを作る | テスト「前の起動が置いた VIOLATIONS.txt の symlink・AGENTS.md・.codex/config.toml・.git/config・.codex-tmp の symlink は、次の起動の codex/ にない」: 偽の codex が 1 回目にこれらを置き、検収に 1 回落ちる。2 回目の起動の時点で、`codex/` に `AGENTS.md` と `.codex/config.toml` がなく、`.codex-tmp` は通常のディレクトリ、`VIOLATIONS.txt` は通常のファイル、`.git/config` に目印がなく、`rule.ts` は引き継がれている。リンクの先のファイルは作られていない。時間切れの続きのテストでは、2 回目の起動で `rule.ts` が引き継がれている |
+| M-2 resolve が、工程のジョブか確かめない | 直した。依頼の `requestedBy` が `factory-implement` でなければ `NOOP not-from-implement-station`、ジョブの版が `cx02-v6` でなければ `NOOP not-a-station-job`。依頼のファイルの真正性そのものは確かめない(G-87) | テスト「cx02-v5 のジョブ・手で足した依頼には、何もせずに NOOP」(`fail` も `retry` も送らない) |
+| M-3 検収の対象のコードが、検収の途中で `verify-<n>/` を書き換えられる | 直した(a と b の両方)。(a) sandbox の profile で、2 ファイルとその親のディレクトリ(`verify-<n>/` まで)の literal への `file-write*` を断る。(b) 各 step のあとで、2 ファイルを検収の前に読んだ内容と照らし(リンクを辿らない読み方で)、違えば違反 `verify-tampered` | 本物の `sandbox-exec` のテスト: 中から、2 ファイルへの書き込み、別のファイルからの rename での差し替え、消すこと、ルールのディレクトリと `packages/rules` の rename が、すべて断られる(同じディレクトリの別のファイルは書ける)。scratchpad の実物の clone で、この profile のまま検収の 6 項目が通ることも確かめた(下の「実測」)。偽の sandbox のテスト: step の途中で `rule.test.ts` を書き換えると、その round は落ちる。`verifyInSandbox` が、各 step のあとの検査の違反でそこで止まる |
+| M-4 検収の sandbox の中から、外のプロセスに signal を送れる | 直した。`(deny signal)` と `(allow signal (target same-sandbox))` | 本物の `sandbox-exec` のテスト: 中から外の node のプロセスへの `SIGTERM` は `EPERM` で、外のプロセスは生きている。中で起動した子プロセスには送れる。vitest(forks)の実行も、この形で通った |
+| M-5 `-c` の key が誤っていても、黙って無視されうる | 文書だけ(裁定のとおり)。手順書の「Codex の sandbox」に、「Web 検索の項目での検出は事後で、その時点で検索の文字列は外へ出ている。実際の `codex` で、設定によって Web 検索の道具そのものがないことを確かめるまで、定期タスクを登録しない」を書いた。この節にも書く | — |
+| M-6 推奨に従って文章で答えると、`retry`・`fail` を選べなくなる | 直した。`secret-found` と `sandbox-unverified` の推奨の文を、「原因を調べるのは設計側のセッション。原因がわかるまで答えなくてよい。直ったら `retry`、やめるなら `fail`。文章で答えた場合は、設計側が読んで扱い、この依頼からは `retry`・`fail` を実行できなくなる」にした。止まった依頼が文章だけで答えられているときも、`UNRESOLVED <依頼の番号>` で 24 時間に 1 回知らせる | テスト「文章だけで答えた止まった依頼も、UNRESOLVED で知らせる」 |
+| M-7 段階の失敗が続くと、依頼が出ないまま、新しい引き取りも止まる | 直した。(a) `base/` や `accepted/` が消えた、ハッシュが合わない、のときは、準備の段階に戻す(`stage:restart`)。(b) 同じ種類の段階の失敗が 3 回の実行で続いたら、`human-task` の知らせを 1 回だけ出す(`--once`、`ref` は `implement:<ジョブ>@<試行>:failing-<種類>`。窓口の `ref` の形に足した)。出力は `ALERT job:<番号> rule:<番号> error:<種類> request:<番号>`。本文は、種類の意味、いまの状態、開発者か設計側がすること。出したあとも、次の実行はやり直しを続ける。段階が進めば、続いた回数は消える | テスト: `codex-auth` が 8 回の実行で続くと、`STUCK` にならず、知らせが 1 件だけ(`human-task`、選択肢なし)。`accepted/` を消すと `stage:restart` から PR まで進み、PR は 1 つ。知らせの本文の形 |
+| N-1 sandbox の読み取りの説明 | 直した。コメントと手順書を「禁止の一覧の方式。`/etc/passwd`・`/Users/Shared`・`/Library/Preferences`・`/opt/homebrew/etc` などは読める。ホーム・主の `.env.local`・`~/.ssh`・`$TMPDIR`・作業の根は読めない」にした | — |
+| N-2 番人を 9 分に。SIGTERM と番人で git・pnpm も止める | 直した。番人は 9 分、1 回の実行の期限は 8 分半(`DEFAULT_BUDGET_MS = 510_000`)。sandbox の外の子プロセスは `TrackedProcessPort`(自分のプロセスグループで起動し、`killAll()` で孫ごと止める)で実行し、入口の SIGTERM・SIGINT・SIGHUP と番人で、`codex`・検収と一緒に止める | 型と既存の流れのテスト(番人そのものの発火は、テストでは確かめていない) |
+| N-3 `stuck()` は依頼を出してから作業ディレクトリを消す | 直した | 既存の止まったときのテスト |
+| N-4 `UNRESOLVED` の番号を形で確かめる | 直した(`R-YYYYMMDD-xxxxxx` の形のものだけ) | — |
+| N-5 meta の step が 1 件以上実行したこと | 直した。出力(色の制御の列を落としたもの)の `Tests <n> passed` が 1 以上でなければ違反 `meta: no test ran`。子プロセスに `NO_COLOR=1`・`FORCE_COLOR=0` を渡す。出力は sandbox の中のコードも書けるので、補助の検査である | テスト(`ranAtLeastOne`) |
+| N-6 秘密とみなす環境変数を広げる | 直した。名前に `KEY`・`TOKEN`・`SECRET`・`PASSWORD`・`PASSWD`・`CREDENTIAL`・`PRIVATE`・`AUTH` を含むもの、`PAT` を語として含むもの(`PATH` は含めない)。資格情報を含む URL のユーザー名とパスワード。8 文字未満は除く | テスト(`OPENAI_KEY`・`GITHUB_PAT`・`DATABASE_URL` の資格情報を拾い、`PATH` と短い値は拾わない) |
+| N-7 開発者の `implement:retry --kind administrative` のジョブを拾わない | 直した。状態ファイルが消えたときに拾い直すのは、版が `cx02-v6` のジョブだけにした。retry のあと(版もブランチもない)のジョブは、resolve が状態ファイルに書く印(`adoptAttempt`)があるときだけ引き継ぐ。窓口の `retry` の答えからの拾い直しはやめた(答えがあっても、この工程が retry を実行したとは限らないため)。状態ファイルが消えると、その印も消えるので、そのジョブは拾わない(設計側のセッションが手の経路で扱う) | 既存の立て直しのテストと、resolve の retry のあとに工程が PR まで進めるテスト |
+| N-8 ロックの場所 | 直した。作業の根(`IMPLEMENT_WORK_ROOT`、なければ `$TMPDIR`)の `daifugo-factory-implement.lock`。resolve も同じ関数で決める | テスト「ロックは作業の根の下にあり、工程の実行中は ERROR busy」(resolve が `ERROR busy`、定期実行が `NONE`) |
+| N-9 `fail` のあとの 2 回目の NOOP の種類 | 直した。本番のサーバーは失敗にしたジョブを引けないので `NOOP job-not-found`。偽の管理 API も、failed のジョブは引けないようにした。手順書と runbook-details.md を直した | テスト(`fail` → `FAILED`、2 回目は `NOOP job-not-found`) |
+| N-11 2 ファイルの読み出し | 直した。`O_RDONLY`・`O_NOFOLLOW`・`O_NONBLOCK` で開き、開いた fd の `fstat` で、通常のファイル・link の数が 1・大きさの上限を確かめてから読む(開く前の `lstat` はやめた) | テスト: hard link のファイル、FIFO、symlink、大きすぎるファイル、リンクのディレクトリを読まない |
+
+#### 実測(2026-12-02、この Mac、`sandbox-exec`)
+
+- 本番と同じ形の profile(`sandboxProfile()` と同じ規則)に、2 ファイルと親のディレクトリの literal への書き込みの禁止と、signal の制限を足したもので、scratchpad の実物の clone(`verify`)に対して、検収の 6 項目(prettier、core の build、registry の生成、rules の typecheck、meta の一致(1 passed・1 skipped)、r0001 のテスト(6 passed))がすべて終了コード 0 だった。
+- 同じ profile の中で: 2 ファイルへの書き込み、rename での差し替え、消すことは `EPERM`。ルールのディレクトリと `packages/rules` の rename も `EPERM`。外のプロセスへの `SIGTERM` は `EPERM`(外のプロセスは生きていた)。自分の子プロセスへの `SIGKILL` は通った。
+- 最初は 2 ファイルの literal だけを断ったが、親のディレクトリの rename(`r0001-eight-cut` → `r0001-eight-cut-moved`)が通った。そのため、親のディレクトリ(`verify` まで)の literal への書き込みも断る形にした。そのあとで、上の 6 項目が通ることを確かめ直した。
+
+#### 裁定で直しが要らなかったもの
+
+認証の形、時間の扱い (a)(暫定)、モデルと推論の強さ、retry のあとの依頼の出し直し、PR の件数、`fail` の errorCode、`SUPPORTED_PROMPT_VERSIONS` の `cx02-v6`、ディレクトリの分割、`clone-or-copy`、sandbox の中で `pnpm` を使わないこと、meta の検査、依頼の本文の検査、時間切れを 3 回に数えないこと、引き取りの前の確かめ、`UNRESOLVED`、`STUCK` の `event:` は、採用された。`pnpm install` の lifecycle script を sandbox の外で実行することは、そのままでよい。受け入れ条件 9 の「scaffold の検査がそう示した」は、設計側が条件から外す。[変更不可] への提案 1 は、実際の `codex` で確かめたあとで決める。
+
+#### 作業の記録
+
+- 実際の `codex` は実行していない。`~/.codex/` の下は読んでいない。
+- 確かめに使ったのは、scratchpad に `rsync` で写した worktree の複製(git を使わずに)と、`sandbox-exec` の中の害のない node のスクリプトだけ。外のプロセスへの signal の確かめは、そのために起動した node のプロセスに対してだけ行った。
+
+#### 検証(対応のあと)
+
+- `pnpm verify` は終了コード 0。テストの末尾: `Test Files  199 passed (199)` / `Tests  1831 passed (1831)`。
+- `factory-implement.test.ts` は 55 件(対応の前は 43 件)。既存のテストで変えたのは、偽の管理 API が failed のジョブを引けないようにしたこと(本番に合わせた)と、2 回目の `fail` の期待を `job-not-found` にしたこと、時間切れの続きの期待を「同じパス」から「2 ファイルを引き継いだ新しい `codex/`」にしたこと、偽の検収の sandbox の meta の step が `Tests 1 passed` を出すようにしたことだけ。
