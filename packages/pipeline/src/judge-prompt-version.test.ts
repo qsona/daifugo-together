@@ -27,6 +27,8 @@ const PROMPT_HASHES: Record<string, string> = {
     '5e6b243159f7fc7cc60806e42abf6db53665132988fe3d6c5097c3d6adb062c9',
   'cx01-v21':
     '1dcca4c53d01e3c3ee855dc361446a1a5a0df0eb2722fbd55050f97bc74fcf29',
+  'cx01-v22':
+    '0d825b288a46ef1ee93e909816151351acd08e909137b2be5199690aec4be57f',
 };
 
 const TEXT = 'ダミー\nダミー本文。';

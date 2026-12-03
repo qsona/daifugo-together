@@ -116,4 +116,20 @@ describe('CX-01 プロンプトとエンジン語彙のパリティ', () => {
     expect(prompt).toContain('onTurnAdvance');
     expect(prompt).toContain('needs_review にしない');
   });
+
+  // spec.summary は scaffold で meta.json の description になり、そのままプレイヤーに表示される。
+  // 2026-12-02 に「自然な」・カットイン・skipTurns を含む説明文を 14 件書き直した原因が
+  // プロンプトに書き方の指示がなかったことなので、その指示が残っていることを確かめる。
+  it('spec.summary をプレイヤー向けの説明文として書くよう指示する', () => {
+    const rule = prompt
+      .split('\n- ')
+      .find((line) => line.startsWith('spec.summary'));
+    expect(rule, 'spec.summary の出力規則がない').toBeDefined();
+    expect(rule).toContain('プレイヤーに表示');
+    expect(rule).toContain('「自然な」は使わず');
+    expect(rule).toContain('ジョーカー');
+    expect(rule).toContain('革命などに関係なく通常の順');
+    expect(rule).toContain('UI 演出');
+    expect(rule).toContain('コード上の識別子');
+  });
 });

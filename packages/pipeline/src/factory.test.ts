@@ -45,6 +45,7 @@ import {
   tempDir,
   type FakeClaudeMode,
 } from './factory-test-helpers.test-support.js';
+import { CX01_PROMPT_VERSION } from './judge-prompt.js';
 
 afterEach(() => cleanupTempDirs());
 
@@ -102,7 +103,7 @@ describe('Claude の側の審査: 道具を持たないことを、実行のた�
     expect(result.body).toMatchObject({
       side: 'claude',
       model: 'claude-opus-5-5',
-      promptVersion: 'cx01-v21',
+      promptVersion: CX01_PROMPT_VERSION,
       e6: { verdict: 'clean' },
       cx01: { verdict: 'reject', rejectCategory: 'game_breaking' },
     });
@@ -293,7 +294,7 @@ describe('factory:judge', () => {
     expect(state.sideRecords[0]!.body).toMatchObject({
       side: 'claude',
       runId: expect.any(String),
-      promptVersion: 'cx01-v21',
+      promptVersion: CX01_PROMPT_VERSION,
     });
     expect(readCalls(recordFile)).toHaveLength(6);
     const lines = out.stdout.trim().split('\n');
