@@ -1,0 +1,26 @@
+{
+  "description": "scripts/prod-db-read.mjs が本番 SQLite で読んでよいテーブル。ここにないテーブル(users、push_subscriptions、notifications など個人に結びつくもの)を読む SELECT は、実行前に拒否される。",
+  "tables": [
+    "announcements",
+    "conflict_events",
+    "game_sets",
+    "judgement_reconciliations",
+    "judgements",
+    "migration_sentinel",
+    "pipeline_jobs",
+    "proposal_checks",
+    "proposal_reopenings",
+    "proposal_signal_checks",
+    "proposals",
+    "rule_disable_alerts",
+    "rule_eliminations",
+    "rule_evaluations",
+    "rule_incidents",
+    "rule_versions",
+    "rules",
+    "set_evaluations",
+    "set_results",
+    "set_rules",
+    "side_judgements"
+  ]
+}
