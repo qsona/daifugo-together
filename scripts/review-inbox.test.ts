@@ -732,6 +732,70 @@ describe('ルールの PR と連鎖の ref、--once(2026-12-02 追記)', () => {
   });
 });
 
+describe('依頼を出したセッション(--session、2026-12-04 追記)', () => {
+  const add = (inbox: string, work: string, extra: string[], name: string) =>
+    run(inbox, [
+      'add',
+      '--kind',
+      'other',
+      '--requested-by',
+      'design-session',
+      ...extra,
+      '--file',
+      writeBody(work, '# 確認: 設計の問い\n', name),
+    ]).trim();
+
+  it('local_ の形だけ受け付け、記録して、答えたあとも残す', () => {
+    const work = tempDir();
+    const inbox = join(work, 'inbox');
+    const session = 'local_c215ec82-7e89-4333-ae2b-29b99f7e7570';
+    const id = add(
+      inbox,
+      work,
+      ['--session', session, '--options', 'go'],
+      'a.md',
+    );
+    expect(readFileSync(join(inbox, `${id}.md`), 'utf8')).toContain(
+      `session: ${session}\n`,
+    );
+    run(inbox, ['answer', id, '--choice', 'go']);
+    const [request] = readInbox(inbox).requests;
+    expect(request?.session).toBe(session);
+    expect(request?.status).toBe('answered');
+    // 付けなければ、これまでどおり欄を書かない。
+    const plain = add(inbox, work, [], 'b.md');
+    expect(readFileSync(join(inbox, `${plain}.md`), 'utf8')).not.toContain(
+      'session:',
+    );
+    for (const bad of [
+      'c215ec82',
+      'local_',
+      'local_a b',
+      'cse_abc',
+      'local_x;rm',
+    ]) {
+      expect(() => add(inbox, work, ['--session', bad], 'bad.md')).toThrow(
+        /--session/,
+      );
+    }
+  });
+
+  it('手で書き換えた形の崩れた session は、形の誤りにする', () => {
+    const work = tempDir();
+    const inbox = join(work, 'inbox');
+    const id = add(inbox, work, ['--session', 'local_abc'], 'a.md');
+    const file = join(inbox, `${id}.md`);
+    writeFileSync(
+      file,
+      readFileSync(file, 'utf8').replace(
+        'session: local_abc',
+        'session: local_a$b',
+      ),
+    );
+    expect(readInbox(inbox).requests).toHaveLength(0);
+  });
+});
+
 describe('定期タスクの手順書', () => {
   const read = (path: string) =>
     readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');

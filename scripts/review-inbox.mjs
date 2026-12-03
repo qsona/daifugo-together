@@ -9,7 +9,7 @@
 //   node scripts/review-inbox.mjs answer <id> [--choice <option>] [--text-file <path>]
 //   node scripts/review-inbox.mjs add --kind <kind> --requested-by <name> --file <body.md>
 //                                     [--options a,b] [--image <abs path>]... [--source-comment <key>]
-//                                     [--ref <key> [--once]]
+//                                     [--ref <key> [--once]] [--session <local_id>]
 //   node scripts/review-inbox.mjs withdraw <id>
 //
 // 置き場所は `--dir <絶対パス>` か環境変数 REVIEW_INBOX_DIR で渡す。既定値はない。
@@ -66,6 +66,7 @@ export const REQUEST_FIELDS = Object.freeze([
   'images',
   'source_comment',
   'ref',
+  'session',
   'presented_at',
   'presented_count',
   'answer_choice',
@@ -96,6 +97,8 @@ export const NOTICES_FILE = '.review-inbox-notices.json';
 export const REQUEST_ID = /^R-\d{8}-[0-9a-f]{6}$/;
 const REQUEST_FILE = /^R-\d{8}-[0-9a-f]{6}\.md$/;
 const SLUG = /^[a-z0-9][a-z0-9-]{0,39}$/;
+/** 依頼を出した Claude アプリのセッション。判断待ちアプリが、答える場所としてそこを開く。 */
+const SESSION_ID = /^local_[A-Za-z0-9-]{1,64}$/;
 const OPTION = /^[a-z0-9][a-z0-9-]{0,29}$/;
 const TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 const COUNT = /^[1-9]\d{0,5}$/;
@@ -249,6 +252,7 @@ export function parseRequest(text, fileName, now = new Date()) {
     return bad('source_comment');
   }
   if (f.ref && !REF_KEY.test(f.ref)) return bad('ref');
+  if (f.session && !SESSION_ID.test(f.session)) return bad('session');
   for (const key of ['presented_at', 'answered_at', 'withdrawn_at']) {
     if (f[key] && !isValidTimestamp(f[key], now)) return bad(key);
   }
@@ -307,6 +311,7 @@ export function parseRequest(text, fileName, now = new Date()) {
       images,
       sourceComment: f.source_comment ?? null,
       ref: f.ref ?? null,
+      session: f.session ?? null,
       presentedAt: f.presented_at ?? null,
       presentedCount: f.presented_count ? Number(f.presented_count) : 0,
       answerChoice: f.answer_choice ?? null,
@@ -349,6 +354,7 @@ function fieldsOf(request) {
     images: request.images.join(','),
     source_comment: request.sourceComment,
     ref: request.ref,
+    session: request.session,
     presented_at: request.presentedAt,
     presented_count: request.presentedCount || null,
     answer_choice: request.answerChoice,
@@ -878,6 +884,7 @@ export function addRequest(
     sourceComment,
     ref,
     once = false,
+    session,
   },
   now,
   random,
@@ -919,6 +926,9 @@ export function addRequest(
     throw new InboxError(
       '--ref must look like reconciliation:<id>, pr:<number>@<sha>, <event>:<sha>, implement:<job>@<attempt>:<event>, or implement-run:<date>:failing',
     );
+  }
+  if (session !== undefined && !SESSION_ID.test(session)) {
+    throw new InboxError('--session must look like local_<id>');
   }
   if (once && ref === undefined) {
     throw new InboxError('--once requires --ref');
@@ -976,6 +986,7 @@ export function addRequest(
     images,
     sourceComment: sourceComment ?? null,
     ref: ref ?? null,
+    session: session ?? null,
     presentedAt: null,
     presentedCount: 0,
     answerChoice: null,
@@ -1046,7 +1057,7 @@ const USAGE = `usage: node scripts/review-inbox.mjs <command> [--dir <absolute p
   list [--status new,presented,answered,withdrawn] [--json]
   mark-presented <id> [<id> ...]
   answer <id> [--choice <option>] [--text-file ${ANSWER_DIR}/<file>]
-  add --kind <kind> --requested-by <name> --file <body.md> [--options a,b] [--image <abs path>]... [--source-comment <key>] [--ref <key> [--once]]
+  add --kind <kind> --requested-by <name> --file <body.md> [--options a,b] [--image <abs path>]... [--source-comment <key>] [--ref <key> [--once]] [--session <local_id>]
   withdraw <id>`;
 
 const VALUE_OPTIONS = [
@@ -1061,6 +1072,7 @@ const VALUE_OPTIONS = [
   '--image',
   '--source-comment',
   '--ref',
+  '--session',
 ];
 
 function toJson(request) {
@@ -1196,6 +1208,7 @@ export function main(argv = process.argv.slice(2), io = {}) {
           sourceComment: optionValue(args, '--source-comment'),
           ref: optionValue(args, '--ref'),
           once: args.includes('--once'),
+          session: optionValue(args, '--session'),
         },
         now,
         io.random,

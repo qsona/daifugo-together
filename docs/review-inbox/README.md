@@ -2,10 +2,10 @@
 
 開発者の判断が要るものを、工場のほうから開発者に届けるための置き場所と道具である([PRD](../specs/2026-12-01-factory-review-inbox.md)、[decision-log.md](../decision-log.md) G-65)。
 
-- 依頼を出す側(工場の工程、設計側のセッション)は、`add` で依頼を 1 件ずつ置く。
+- 依頼を出す側(工場の工程、設計側のセッション)は、`add` で依頼を 1 件ずつ置く。開発者と話している Claude アプリのセッションが出すときは、`--session` に自分のセッションの ID(`local_…`。`get_session` に `self` を渡すとわかる)を付ける。判断待ちアプリが、答える場所としてそのセッションを開く。
 - Claude アプリの定期タスク(30 分ごと)が、[runbook.md](runbook.md) に従って未処理の依頼を開発者に見せ、答えを `answer` で書き戻す。
 - 依頼を出した側は、あとで `show` で答えを読み、答えに従って自分で実行する(窓口は、答えを記録するところまで)。
-- 試行中(2026-12-03〜): Mac のメニューバーに判断待ちの件数を出すアプリ「判断待ち」。Claude の artifact(`desktop` の機能)を Mac アプリとして入れて使う。元のコードは [`scripts/decision-inbox-app/index.html`](../../scripts/decision-inbox-app/index.html)、公開先は https://claude.ai/artifact/DZQt91DRTKcJjx3MRMYiHx 。置き場所の未処理(`new`・`presented`)と、状態が「開発者の承認前」なのに依頼の出ていない `docs/specs/` の設計書を数え、増えたら Mac の通知を出す。アプリから答えると `answer` で記録するところまで行う。審査の確定・PR のマージ・実装の再実行は、試行中はアプリから実行しない(Claude のセッションに渡す文をコピーする。本人の答えの確認は、これまでどおり実行の許可の確認で行う。G-75)。教訓の候補は台帳への記入が要るので、アプリでは答えない。直したら `publish_files` で同じ artifact に出し直す。
+- 試行中(2026-12-03〜): Mac のメニューバーに判断待ちの件数を出すアプリ「判断待ち」。Claude の artifact(`desktop` の機能)を Mac アプリとして入れて使う。元のコードは [`scripts/decision-inbox-app/index.html`](../../scripts/decision-inbox-app/index.html)、公開先は https://claude.ai/artifact/DZQt91DRTKcJjx3MRMYiHx 。置き場所の未処理(`new`・`presented`)と、状態が「開発者の承認前」なのに依頼の出ていない `docs/specs/` の設計書を数え、増えたら Mac の通知を出す。アプリは答えを記録しない(2026-12-04 に、答える欄をやめた。答えたあとの作業は、どのみち Claude のセッションで行うため)。メニューか一覧で依頼を選ぶと、Claude アプリの Code タブを開く。依頼に `session` があればそのセッションに戻り(`claude://code/continue?session=<id>`)、なければ daifugo-together の新しいセッションを、依頼の番号と「runbook-details.md の手順で見せて、答えを受け、記録と続きまで扱って」という文を入れた状態で開く(`claude://code/new?folder=…&q=…`。送信はしない)。この 2 つのリンクは Claude アプリが受け付ける形で、正式な案内はなく、アプリの更新で変わりうる(2026-12-04 に、どちらも開くことを開発者の画面で確かめた)。直したら `publish_files` で同じ artifact に出し直す。
 
 | 文書                                       | 読む人                         |
 | ------------------------------------------ | ------------------------------ |
@@ -35,7 +35,7 @@
 | `inbox list [--status new,presented,answered,withdrawn] [--json]`                | 一覧                                                                                                                                                              |
 | `inbox mark-presented <id> [<id> ...]` | 見せた時刻を記録する(`new` か `presented` のものだけ。1 件でも違えば、どれにも記録しない)。定期タスクは `pending --claim` を使うので、ふつうは使わない |
 | `inbox answer <id> [--choice <値>] [--text-file /tmp/review-inbox-answers/<file>]` | 答えを記録する。文章はファイルで渡す。ファイルは `/tmp/review-inbox-answers/` の直下の、シンボリックリンクでもハードリンクでもない通常のファイルだけ受け付け、記録できたら消す |
-| `inbox add --kind <種類> --requested-by <名前> --file <本文> [--options a,b] ...` | 依頼を足し、`id` を 1 行で出す。ほかに `--image <絶対パス>`(複数可)、`--source-comment <キー>`、`--ref <キー>`、`--once`(`--ref` と一緒に使う。取り下げたものも含め、同じ `ref` の依頼が一度でもあれば、何も書かずに `EXISTS <id>` を出す) |
+| `inbox add --kind <種類> --requested-by <名前> --file <本文> [--options a,b] ...` | 依頼を足し、`id` を 1 行で出す。ほかに `--image <絶対パス>`(複数可)、`--source-comment <キー>`、`--ref <キー>`、`--once`(`--ref` と一緒に使う。取り下げたものも含め、同じ `ref` の依頼が一度でもあれば、何も書かずに `EXISTS <id>` を出す)、`--session <local_…>` |
 | `inbox withdraw <id>`                                                            | 依頼を取り下げる(`new` か `presented` のものだけ)                                                                                                               |
 
 `pending` の出力の例:
@@ -94,6 +94,7 @@ frontmatter は、道具だけが書く。値は、すべて決まった形の 1
 | `images`          | 画像の絶対パスをカンマで区切る(任意)。`add --image` が形と存在を確かめる                                                                        |
 | `source_comment`  | `lesson-check` のときの、元の PR のコメントのキー(`github:issue-comment:<id>` など)                                                             |
 | `ref`             | 依頼と、依頼を出した側の記録を結ぶ印。決まった形だけ: 審査の照合 `reconciliation:<番号>`(`factory:judge` が付け、`factory:confirm` が読む)、ルールの PR `pr:<PR の番号>@<先頭コミット>`(`factory:packets` が付け、`factory:merge` が読む)、連鎖が止まった知らせ `<出来事>:<コミット>` / `<出来事>:<番号>@<コミット>`(`factory:advance` が付ける。読む側はない) |
+| `session`         | 依頼を出した Claude アプリのセッションの ID(`local_` と英数字・`-`。任意)。判断待ちアプリが、答える場所としてそこを開く |
 | `presented_at`    | 最後に見せた時刻。`presented_count` は見せた回数                                                                                                  |
 | `answer_choice`   | 選んだ選択肢(文章だけの答えなら書かない)                                                                                                        |
 | `answered_at`     | 答えた時刻                                                                                                                                        |

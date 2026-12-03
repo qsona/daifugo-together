@@ -1,337 +1,847 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="ja">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>判断待ち</title>
-<script type="application/json" id="claude-artifacts-manifest">{"permissions": ["full-access", "notifications", "menu-bar"]}</script>
-<style>
-/* VOICE: 静かな事務の道具。待っているものと、答える場所だけ。
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>判断待ち</title>
+    <script type="application/json" id="claude-artifacts-manifest">
+      { "permissions": ["full-access", "notifications", "menu-bar"] }
+    </script>
+    <style>
+      /* VOICE: 静かな事務の道具。待っているものと、答える場所だけ。
    IDEA: 役所の受付票の束。上から古い順に一枚ずつ処理する。
    PICTURE: 左に票の束(件数と待ち時間)、右に開いた一枚(判断カード)。
    COLOUR and TYPE: 白地に墨 #14161a、深い青緑 #0b5d63 を一色だけ。和文はヒラギノ、欧文は Inter。
    LAYOUT: 2 列。600px 未満では束の下にカード。 */
-:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0d1416);--ink:light-dark(#14161a,#e7ecec);--sub:light-dark(#5b6166,#9aa6a8);--rule:light-dark(#e3e6e8,#223034);--teal:light-dark(#0b5d63,#5fb8be);--tint:light-dark(#e8f2f2,#13292c);--warn:light-dark(#8a4b00,#f0b35c);--warnbg:light-dark(#fbf1e2,#2a1f10)}
-:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
-*{box-sizing:border-box;min-width:0}
-body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.65 Inter,-apple-system,"Hiragino Sans","Hiragino Kaku Gothic ProN",sans-serif;overflow-x:clip}
-header{app-region:drag;display:flex;align-items:center;gap:12px;padding:14px 20px 12px 84px;border-bottom:1px solid var(--rule)}
-header h1{font-size:17px;font-weight:600;margin:0}
-header .n{font-size:13px;color:var(--sub)}
-header button{app-region:no-drag;margin-left:auto}
-main{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.6fr);min-height:calc(100vh - 52px)}
-#list{border-right:1px solid var(--rule);overflow-y:auto;max-height:calc(100vh - 52px)}
-#list h2{font-size:12px;font-weight:500;color:var(--sub);margin:16px 20px 6px}
-.item{display:block;width:100%;text-align:left;border:0;border-bottom:1px solid var(--rule);background:none;color:inherit;padding:12px 20px;font:inherit;cursor:pointer;min-height:44px}
-.item:hover{background:var(--tint)}.item[aria-current=true]{background:var(--tint);box-shadow:inset 3px 0 var(--teal)}
-.item b{display:block;font-weight:500;font-size:14px;line-height:1.45}
-.item span{font-size:12px;color:var(--sub)}
-.item.orphan span{color:var(--warn)}
-#card{padding:22px 28px 40px;overflow-y:auto;max-height:calc(100vh - 52px)}
-#card h1{font-size:20px;line-height:1.35;margin:0 0 6px;text-wrap:balance}
-#card h2{font-size:15px;margin:22px 0 6px}
-#card h3{font-size:14px;margin:16px 0 4px}
-#card p,#card li{font-size:14px}
-#card blockquote{margin:8px 0;padding:6px 12px;border-left:3px solid var(--rule);color:var(--sub)}
-#card pre{background:var(--tint);padding:10px 12px;border-radius:6px;font-size:12.5px;overflow-x:auto;white-space:pre}
-#card code{font:12.5px ui-monospace,Menlo,monospace;overflow-wrap:anywhere}
-.meta{font-size:12px;color:var(--sub);margin-bottom:14px}
-.answer{margin-top:26px;padding:16px;border:1px solid var(--rule);border-radius:10px}
-.answer h2{margin-top:0!important}
-.choices{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}
-.choices label{display:flex;align-items:center;gap:6px;border:1px solid var(--rule);border-radius:8px;padding:8px 12px;min-height:44px;cursor:pointer;font-size:14px}
-.choices input{accent-color:var(--teal)}
-textarea{width:100%;min-height:90px;font:inherit;font-size:15px;line-height:1.5;padding:10px;border:1px solid var(--rule);border-radius:8px;background:var(--bg);color:var(--ink)}
-button{font:inherit;font-size:14px;min-height:40px;padding:6px 14px;border-radius:8px;border:1px solid var(--rule);background:var(--bg);color:var(--ink);cursor:pointer}
-button.primary{background:var(--teal);border-color:var(--teal);color:#fff}
-button:focus-visible,.item:focus-visible,textarea:focus-visible{outline:2px solid var(--teal);outline-offset:2px}
-.note{font-size:13px;color:var(--sub)}
-.err{font-size:13px;color:var(--warn);background:var(--warnbg);padding:8px 10px;border-radius:6px;white-space:pre-wrap}
-.ok{font-size:13px;color:var(--teal)}
-.empty{padding:40px 28px;color:var(--sub)}
-#gate{max-width:560px;margin:12vh auto;padding:0 24px}
-#gate h1{font-size:24px;margin:0 0 8px}
-@media(max-width:600px){main{grid-template-columns:1fr}#list{border-right:0;max-height:none}#card{max-height:none}header{padding-left:20px}}
-</style>
-</head>
-<body>
-<div id="gate" hidden>
-  <h1>判断待ち</h1>
-  <p id="gate-text">daifugo-together の確認の窓口に入った依頼を、メニューバーに件数で出すアプリです。</p>
-  <p class="note" id="gate-note"></p>
-  <p><button class="primary" id="gate-btn" hidden></button></p>
-</div>
-<div id="app" hidden>
-  <header><h1>判断待ち</h1><span class="n" id="count"></span><button id="reload">読み直す</button></header>
-  <main><nav id="list" aria-label="判断待ちの一覧"></nav><section id="card" aria-live="polite"></section></main>
-</div>
-<script type="module">
-{
-const INBOX = '/Users/qsona/dev-state/daifugo-together/inbox/';
-const REPO = '/Users/qsona/projects/daifugo-together';
-const SPECS = REPO + '/docs/specs';
-const FNM = '/opt/homebrew/bin/fnm exec --using=26 node';
-const ANSWER_DIR = '/tmp/review-inbox-answers';
-const POLL_MS = 60000;
-const ID_RE = /^R-\d{8}-[0-9a-f]{6}$/;
-const CHOICE_RE = /^[a-z0-9-]+$/;
-const PERMS = ['full-access', 'notifications', 'menu-bar'];
-const KIND = {'extension-review':'審査: 拡張が要る','judgement-confirm':'審査の確定','judgement-mismatch':'審査がずれた','rule-pr':'ルールの PR','implement-stuck':'実装が止まった','human-task':'作業の依頼','lesson-check':'教訓の候補','ui-review':'画面のレビュー','other':'その他'};
-const $ = (s) => document.querySelector(s);
-let desktop = null, items = [], orphans = [], selected = null, lastShown = null, justAnswered = {}, timer = null, notifyOk = false;
+      :root {
+        color-scheme: light dark;
+        --bg: light-dark(#ffffff, #0d1416);
+        --ink: light-dark(#14161a, #e7ecec);
+        --sub: light-dark(#5b6166, #9aa6a8);
+        --rule: light-dark(#e3e6e8, #223034);
+        --teal: light-dark(#0b5d63, #5fb8be);
+        --tint: light-dark(#e8f2f2, #13292c);
+        --warn: light-dark(#8a4b00, #f0b35c);
+        --warnbg: light-dark(#fbf1e2, #2a1f10);
+      }
+      :root[data-theme='light'] {
+        color-scheme: light;
+      }
+      :root[data-theme='dark'] {
+        color-scheme: dark;
+      }
+      * {
+        box-sizing: border-box;
+        min-width: 0;
+      }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--ink);
+        font:
+          15px/1.65 Inter,
+          -apple-system,
+          'Hiragino Sans',
+          'Hiragino Kaku Gothic ProN',
+          sans-serif;
+        overflow-x: clip;
+      }
+      header {
+        app-region: drag;
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        padding: 14px 20px 12px 84px;
+        border-bottom: 1px solid var(--rule);
+      }
+      header h1 {
+        font-size: 17px;
+        font-weight: 600;
+        margin: 0;
+      }
+      header .n {
+        font-size: 13px;
+        color: var(--sub);
+      }
+      header button {
+        app-region: no-drag;
+        margin-left: auto;
+      }
+      main {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr);
+        min-height: calc(100vh - 52px);
+      }
+      #list {
+        border-right: 1px solid var(--rule);
+        overflow-y: auto;
+        max-height: calc(100vh - 52px);
+      }
+      #list h2 {
+        font-size: 12px;
+        font-weight: 500;
+        color: var(--sub);
+        margin: 16px 20px 6px;
+      }
+      .item {
+        display: block;
+        width: 100%;
+        text-align: left;
+        border: 0;
+        border-bottom: 1px solid var(--rule);
+        background: none;
+        color: inherit;
+        padding: 12px 20px;
+        font: inherit;
+        cursor: pointer;
+        min-height: 44px;
+      }
+      .item:hover {
+        background: var(--tint);
+      }
+      .item[aria-current='true'] {
+        background: var(--tint);
+        box-shadow: inset 3px 0 var(--teal);
+      }
+      .item b {
+        display: block;
+        font-weight: 500;
+        font-size: 14px;
+        line-height: 1.45;
+      }
+      .item span {
+        font-size: 12px;
+        color: var(--sub);
+      }
+      .item.orphan span {
+        color: var(--warn);
+      }
+      #card {
+        padding: 22px 28px 40px;
+        overflow-y: auto;
+        max-height: calc(100vh - 52px);
+      }
+      #card h1 {
+        font-size: 20px;
+        line-height: 1.35;
+        margin: 0 0 6px;
+        text-wrap: balance;
+      }
+      #card h2 {
+        font-size: 15px;
+        margin: 22px 0 6px;
+      }
+      #card h3 {
+        font-size: 14px;
+        margin: 16px 0 4px;
+      }
+      #card p,
+      #card li {
+        font-size: 14px;
+      }
+      #card blockquote {
+        margin: 8px 0;
+        padding: 6px 12px;
+        border-left: 3px solid var(--rule);
+        color: var(--sub);
+      }
+      #card pre {
+        background: var(--tint);
+        padding: 10px 12px;
+        border-radius: 6px;
+        font-size: 12.5px;
+        overflow-x: auto;
+        white-space: pre;
+      }
+      #card code {
+        font:
+          12.5px ui-monospace,
+          Menlo,
+          monospace;
+        overflow-wrap: anywhere;
+      }
+      .meta {
+        font-size: 12px;
+        color: var(--sub);
+        margin-bottom: 14px;
+      }
+      .open {
+        position: sticky;
+        top: -22px;
+        z-index: 1;
+        margin: -22px -28px 18px;
+        padding: 14px 28px;
+        background: var(--bg);
+        border-bottom: 1px solid var(--rule);
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px 14px;
+      }
+      .open .note {
+        margin: 0;
+        flex: 1 1 240px;
+      }
+      button {
+        font: inherit;
+        font-size: 14px;
+        min-height: 40px;
+        padding: 6px 14px;
+        border-radius: 8px;
+        border: 1px solid var(--rule);
+        background: var(--bg);
+        color: var(--ink);
+        cursor: pointer;
+      }
+      button.primary {
+        background: var(--teal);
+        border-color: var(--teal);
+        color: #fff;
+      }
+      button:focus-visible,
+      .item:focus-visible {
+        outline: 2px solid var(--teal);
+        outline-offset: 2px;
+      }
+      .note {
+        font-size: 13px;
+        color: var(--sub);
+      }
+      .err {
+        font-size: 13px;
+        color: var(--warn);
+        background: var(--warnbg);
+        padding: 8px 10px;
+        border-radius: 6px;
+        white-space: pre-wrap;
+      }
+      .ok {
+        font-size: 13px;
+        color: var(--teal);
+      }
+      .empty {
+        padding: 40px 28px;
+        color: var(--sub);
+      }
+      #gate {
+        max-width: 560px;
+        margin: 12vh auto;
+        padding: 0 24px;
+      }
+      #gate h1 {
+        font-size: 24px;
+        margin: 0 0 8px;
+      }
+      @media (max-width: 600px) {
+        main {
+          grid-template-columns: 1fr;
+        }
+        #list {
+          border-right: 0;
+          max-height: none;
+        }
+        #card {
+          max-height: none;
+        }
+        header {
+          padding-left: 20px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div id="gate" hidden>
+      <h1>判断待ち</h1>
+      <p id="gate-text">
+        daifugo-together
+        の確認の窓口に入った依頼を、メニューバーに件数で出すアプリです。答えるときは、Claude
+        のセッションを開きます。
+      </p>
+      <p class="note" id="gate-note"></p>
+      <p><button class="primary" id="gate-btn" hidden></button></p>
+    </div>
+    <div id="app" hidden>
+      <header>
+        <h1>判断待ち</h1>
+        <span class="n" id="count"></span><button id="reload">読み直す</button>
+      </header>
+      <main>
+        <nav id="list" aria-label="判断待ちの一覧"></nav>
+        <section id="card" aria-live="polite"></section>
+      </main>
+    </div>
+    <script type="module">
+      {
+        const INBOX = '/Users/qsona/dev-state/daifugo-together/inbox/';
+        const REPO = '/Users/qsona/projects/daifugo-together';
+        const SPECS = REPO + '/docs/specs';
+        const POLL_MS = 60000;
+        const ID_RE = /^R-\d{8}-[0-9a-f]{6}$/;
+        const SESSION_RE = /^local_[A-Za-z0-9-]{1,64}$/;
+        const PERMS = ['full-access', 'notifications', 'menu-bar'];
+        const KIND = {
+          'extension-review': '審査: 拡張が要る',
+          'judgement-confirm': '審査の確定',
+          'judgement-mismatch': '審査がずれた',
+          'rule-pr': 'ルールの PR',
+          'implement-stuck': '実装が止まった',
+          'human-task': '作業の依頼',
+          'lesson-check': '教訓の候補',
+          'ui-review': '画面のレビュー',
+          other: 'その他',
+        };
+        const $ = (s) => document.querySelector(s);
+        let desktop = null,
+          items = [],
+          orphans = [],
+          selected = null,
+          timer = null,
+          notifyOk = false;
 
-const el = (tag, props = {}, ...kids) => { const e = document.createElement(tag); Object.assign(e, props); for (const k of kids) e.append(k); return e; };
-const sh = (s) => "'" + String(s).replace(/'/g, "'\\''") + "'";
-const fmtAge = (iso) => { const d = new Date(iso); if (isNaN(d)) return ''; const h = (Date.now() - d) / 36e5; const md = `${d.getMonth() + 1}月${d.getDate()}日`; return h < 24 ? `${md} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')} から` : `${md}から(${Math.floor(h / 24)} 日)`; };
+        const el = (tag, props = {}, ...kids) => {
+          const e = document.createElement(tag);
+          Object.assign(e, props);
+          for (const k of kids) e.append(k);
+          return e;
+        };
+        const sh = (s) => "'" + String(s).replace(/'/g, "'\\''") + "'";
+        const fmtAge = (iso) => {
+          const d = new Date(iso);
+          if (isNaN(d)) return '';
+          const h = (Date.now() - d) / 36e5;
+          const md = `${d.getMonth() + 1}月${d.getDate()}日`;
+          return h < 24
+            ? `${md} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')} から`
+            : `${md}から(${Math.floor(h / 24)} 日)`;
+        };
 
-function parseRequest(text) {
-  const m = text.match(/^---\n([\s\S]*?)\n---\n?([\s\S]*)$/);
-  if (!m) return null;
-  const f = {};
-  for (const line of m[1].split('\n')) { const i = line.indexOf(':'); if (i > 0) f[line.slice(0, i).trim()] = line.slice(i + 1).trim(); }
-  const title = (m[2].match(/^# (.+)$/m) || [, f.id])[1];
-  return { ...f, title, body: m[2], options: (f.options || '').split(',').map((s) => s.trim()).filter(Boolean) };
-}
+        function parseRequest(text) {
+          const m = text.match(/^---\n([\s\S]*?)\n---\n?([\s\S]*)$/);
+          if (!m) return null;
+          const f = {};
+          for (const line of m[1].split('\n')) {
+            const i = line.indexOf(':');
+            if (i > 0) f[line.slice(0, i).trim()] = line.slice(i + 1).trim();
+          }
+          const title = (m[2].match(/^# (.+)$/m) || [, f.id])[1];
+          return {
+            ...f,
+            title,
+            body: m[2],
+            options: (f.options || '')
+              .split(',')
+              .map((s) => s.trim())
+              .filter(Boolean),
+          };
+        }
 
-async function loadInbox() {
-  const out = [];
-  for (const e of await desktop.fs.readdir(INBOX)) {
-    if (!e.isFile || !e.name.endsWith('.md') || e.name.startsWith('.') || e.name === 'README.md') continue;
-    const r = parseRequest(await desktop.fs.readFile(INBOX + e.name, 'utf8'));
-    if (r && ID_RE.test(r.id || '') && (r.status === 'new' || r.status === 'presented')) out.push(r);
-  }
-  return out.sort((a, b) => (a.created || '').localeCompare(b.created || ''));
-}
+        async function loadInbox() {
+          const out = [];
+          for (const e of await desktop.fs.readdir(INBOX)) {
+            if (
+              !e.isFile ||
+              !e.name.endsWith('.md') ||
+              e.name.startsWith('.') ||
+              e.name === 'README.md'
+            )
+              continue;
+            const r = parseRequest(
+              await desktop.fs.readFile(INBOX + e.name, 'utf8'),
+            );
+            if (
+              r &&
+              ID_RE.test(r.id || '') &&
+              (r.status === 'new' || r.status === 'presented')
+            )
+              out.push(r);
+          }
+          return out.sort((a, b) =>
+            (a.created || '').localeCompare(b.created || ''),
+          );
+        }
 
-async function loadOrphans(pendingText) {
-  const out = [];
-  let entries = [];
-  try { entries = await desktop.fs.readdir(SPECS); } catch { return out; }
-  for (const e of entries) {
-    if (!e.isFile || !e.name.endsWith('.md')) continue;
-    const head = (await desktop.fs.readFile(`${SPECS}/${e.name}`, 'utf8')).slice(0, 1500);
-    const status = (head.match(/^- 日付:.*?状態: ?(.+)$/m) || [])[1] || '';
-    if (!/開発者の(承認|レビュー)(前|待ち)/.test(status)) continue;
-    if (pendingText.includes(e.name)) continue;
-    out.push({ file: e.name, title: (head.match(/^# (.+)$/m) || [, e.name])[1], status });
-  }
-  return out;
-}
+        async function loadOrphans(pendingText) {
+          const out = [];
+          let entries = [];
+          try {
+            entries = await desktop.fs.readdir(SPECS);
+          } catch {
+            return out;
+          }
+          for (const e of entries) {
+            if (!e.isFile || !e.name.endsWith('.md')) continue;
+            const head = (
+              await desktop.fs.readFile(`${SPECS}/${e.name}`, 'utf8')
+            ).slice(0, 1500);
+            const status =
+              (head.match(/^- 日付:.*?状態: ?(.+)$/m) || [])[1] || '';
+            if (!/開発者の(承認|レビュー)(前|待ち)/.test(status)) continue;
+            if (pendingText.includes(e.name)) continue;
+            out.push({
+              file: e.name,
+              title: (head.match(/^# (.+)$/m) || [, e.name])[1],
+              status,
+            });
+          }
+          return out;
+        }
 
-function inline(parent, text) {
-  const re = /`([^`]+)`|\*\*([^*]+)\*\*|\[([^\]]+)\]\((https:\/\/[^)\s]+)\)/g;
-  let last = 0, m;
-  while ((m = re.exec(text))) {
-    parent.append(text.slice(last, m.index));
-    if (m[1] !== undefined) parent.append(el('code', { textContent: m[1] }));
-    else if (m[2] !== undefined) parent.append(el('strong', { textContent: m[2] }));
-    else parent.append(el('a', { textContent: m[3], href: m[4], target: '_blank', rel: 'noopener' }));
-    last = re.lastIndex;
-  }
-  parent.append(text.slice(last));
-}
+        function inline(parent, text) {
+          const re =
+            /`([^`]+)`|\*\*([^*]+)\*\*|\[([^\]]+)\]\((https:\/\/[^)\s]+)\)/g;
+          let last = 0,
+            m;
+          while ((m = re.exec(text))) {
+            parent.append(text.slice(last, m.index));
+            if (m[1] !== undefined)
+              parent.append(el('code', { textContent: m[1] }));
+            else if (m[2] !== undefined)
+              parent.append(el('strong', { textContent: m[2] }));
+            else
+              parent.append(
+                el('a', {
+                  textContent: m[3],
+                  href: m[4],
+                  target: '_blank',
+                  rel: 'noopener',
+                }),
+              );
+            last = re.lastIndex;
+          }
+          parent.append(text.slice(last));
+        }
 
-function renderMarkdown(md) {
-  const root = el('div'); const lines = md.split('\n'); let list = null, quote = null;
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    if (/^(```|~~~)/.test(line)) { const fence = line.slice(0, 3); const buf = []; while (++i < lines.length && !lines[i].startsWith(fence)) buf.push(lines[i]); root.append(el('pre', { textContent: buf.join('\n') })); list = quote = null; continue; }
-    const h = line.match(/^(#{1,3}) (.+)$/);
-    if (h) { root.append(el('h' + h[1].length, { textContent: h[2] })); list = quote = null; continue; }
-    if (line.startsWith('|')) { const buf = [line]; while (i + 1 < lines.length && lines[i + 1].startsWith('|')) buf.push(lines[++i]); root.append(el('pre', { textContent: buf.join('\n') })); list = quote = null; continue; }
-    if (/^>/.test(line)) { if (!quote) root.append(quote = el('blockquote')); const p = el('p', { style: 'margin:2px 0' }); inline(p, line.replace(/^> ?/, '')); quote.append(p); list = null; continue; }
-    const li = line.match(/^(\s*)[-*] (.+)$/);
-    if (li) { if (!list) root.append(list = el('ul')); const item = el('li'); inline(item, li[2]); if (li[1].length) item.style.marginLeft = '1.2em'; list.append(item); quote = null; continue; }
-    if (!line.trim()) { list = quote = null; continue; }
-    const p = el('p'); inline(p, line); root.append(p); list = quote = null;
-  }
-  return root;
-}
+        function renderMarkdown(md) {
+          const root = el('div');
+          const lines = md.split('\n');
+          let list = null,
+            quote = null;
+          for (let i = 0; i < lines.length; i++) {
+            const line = lines[i];
+            if (/^(```|~~~)/.test(line)) {
+              const fence = line.slice(0, 3);
+              const buf = [];
+              while (++i < lines.length && !lines[i].startsWith(fence))
+                buf.push(lines[i]);
+              root.append(el('pre', { textContent: buf.join('\n') }));
+              list = quote = null;
+              continue;
+            }
+            const h = line.match(/^(#{1,3}) (.+)$/);
+            if (h) {
+              root.append(el('h' + h[1].length, { textContent: h[2] }));
+              list = quote = null;
+              continue;
+            }
+            if (line.startsWith('|')) {
+              const buf = [line];
+              while (i + 1 < lines.length && lines[i + 1].startsWith('|'))
+                buf.push(lines[++i]);
+              root.append(el('pre', { textContent: buf.join('\n') }));
+              list = quote = null;
+              continue;
+            }
+            if (/^>/.test(line)) {
+              if (!quote) root.append((quote = el('blockquote')));
+              const p = el('p', { style: 'margin:2px 0' });
+              inline(p, line.replace(/^> ?/, ''));
+              quote.append(p);
+              list = null;
+              continue;
+            }
+            const li = line.match(/^(\s*)[-*] (.+)$/);
+            if (li) {
+              if (!list) root.append((list = el('ul')));
+              const item = el('li');
+              inline(item, li[2]);
+              if (li[1].length) item.style.marginLeft = '1.2em';
+              list.append(item);
+              quote = null;
+              continue;
+            }
+            if (!line.trim()) {
+              list = quote = null;
+              continue;
+            }
+            const p = el('p');
+            inline(p, line);
+            root.append(p);
+            list = quote = null;
+          }
+          return root;
+        }
 
-const FOLLOW = {
-  'judgement-confirm': '審査の確定(factory:confirm)',
-  'judgement-mismatch': '審査の確定(factory:confirm)',
-  'extension-review': '審査の確定(factory:confirm。proceed はもともと何も確定しない)',
-  'rule-pr': 'PR のマージ(factory:merge)',
-  'implement-stuck': '実装のやり直しか失敗の記録(factory:implement-resolve)',
-};
+        // Claude アプリの Code タブを開くリンク(アプリが受け付ける claude:// の形。正式な案内はなく、
+        // Claude アプリの更新で変わりうる)。依頼を出したセッションがわかればそこへ戻り、なければ
+        // daifugo-together の新しいセッションを、頼む文を入れた状態で開く(送信はしない)。
+        function sessionLink(target) {
+          if (target.session)
+            return `claude://code/continue?session=${encodeURIComponent(target.session)}&source=url_external`;
+          return `claude://code/new?folder=${encodeURIComponent(REPO)}&q=${encodeURIComponent(target.prompt)}&source=url_external`;
+        }
+        function targetOf(key) {
+          const r = items.find((x) => x.id === key);
+          if (r)
+            return {
+              session: SESSION_RE.test(r.session || '') ? r.session : null,
+              prompt: `確認の窓口の依頼 ${r.id} に答えたい。docs/review-inbox/runbook-details.md の手順で、依頼の本文をそのまま見せて、私の答えを受け、記録と続き(実行の許可の確認を含む)まで扱ってください。`,
+            };
+          const o = orphans.find((x) => 'spec:' + x.file === key);
+          if (o)
+            return {
+              session: null,
+              prompt: `docs/specs/${o.file} は「${o.status}」のまま、確認の窓口に依頼が出ていない。開発者に聞くことを判断カードにして、このセッションの ID を --session に付けて確認の窓口に add し、そのまま私に見せてください。`,
+            };
+          return null;
+        }
+        async function openSession(key) {
+          const t = targetOf(key);
+          if (!t) return;
+          const res = await desktop.childProcess.exec(
+            `/usr/bin/open ${sh(sessionLink(t))}`,
+            { timeout: 15000 },
+          );
+          if (res.code !== 0)
+            throw new Error(
+              (res.stdout + res.stderr).trim() ||
+                'Claude アプリを開けませんでした',
+            );
+        }
+        function openButton(key) {
+          const t = targetOf(key);
+          const b = el('button', {
+            className: 'primary',
+            textContent: t.session
+              ? '依頼を出したセッションで答える'
+              : 'Claude のセッションを開いて答える',
+          });
+          const msg = el('p', {
+            className: 'note',
+            textContent: t.session
+              ? 'この依頼を出した Claude のセッションに戻ります。そこで答えを書いてください。'
+              : 'daifugo-together の新しいセッションが、頼む文を入れた状態で開きます。送信すると、Claude が依頼を見せて答えを受けます。',
+          });
+          b.onclick = () =>
+            openSession(key).catch((e) =>
+              msg.replaceChildren(
+                el('span', {
+                  className: 'err',
+                  textContent: String(e.message || e),
+                }),
+              ),
+            );
+          return el('div', { className: 'open' }, b, msg);
+        }
 
-async function run(cmd) {
-  const res = await desktop.childProcess.exec(cmd, { cwd: REPO, timeout: 120000 });
-  return { ok: res.code === 0, text: (res.stdout + res.stderr).trim() };
-}
+        function show(key) {
+          selected = key;
+          for (const b of document.querySelectorAll('.item'))
+            b.setAttribute('aria-current', String(b.dataset.key === key));
+          const card = $('#card');
+          const r = items.find((x) => x.id === key);
+          const o = orphans.find((x) => 'spec:' + x.file === key);
+          if (r) {
+            card.replaceChildren(
+              el('div', {
+                className: 'meta',
+                textContent: `${KIND[r.kind] || r.kind} · ${r.id} · ${fmtAge(r.created)}${r.presented_count ? ` · 見せた回数 ${r.presented_count}` : ''}`,
+              }),
+              openButton(r.id),
+              renderMarkdown(r.body),
+            );
+          } else if (o) {
+            const open = el('button', { textContent: '設計書を開く' });
+            open.onclick = () =>
+              desktop.shell
+                .openPath(`${SPECS}/${o.file}`)
+                .catch((e) =>
+                  open.after(
+                    el('p', { className: 'err', textContent: e.message }),
+                  ),
+                );
+            card.replaceChildren(
+              el('div', {
+                className: 'meta',
+                textContent: '確認の窓口に依頼が出ていない判断待ち',
+              }),
+              el('h1', { textContent: o.title }),
+              el('p', {
+                textContent: `設計書 docs/specs/${o.file} の状態が「${o.status}」なのに、確認の窓口に依頼がありません。設計書の中の「開発者に聞くこと」を、まだ誰もあなたに聞いていない可能性があります。`,
+              }),
+              el('p', {}, open),
+              openButton(key),
+            );
+          } else {
+            card.replaceChildren(
+              el('div', {
+                className: 'empty',
+                textContent:
+                  items.length + orphans.length
+                    ? '左の一覧から選んでください。'
+                    : '判断待ちはありません。',
+              }),
+            );
+          }
+        }
 
-function followPanel(box, r, choice) {
-  const f = choice && FOLLOW[r.kind];
-  if (!f) { box.append(el('p', { className: 'note', textContent: '続きの実行はありません。依頼を出した側が答えを読んで扱います。' })); return; }
-  const prompt = `確認の窓口の依頼 ${r.id} に、判断待ちアプリで答え(${choice})を記録した。docs/review-inbox/runbook-details.md §3 の手順で、続きの ${f} を扱ってください。`;
-  const copy = el('button', { textContent: 'Claude に渡す文をコピー' });
-  copy.onclick = () => navigator.clipboard.writeText(prompt).then(() => { copy.textContent = 'コピーしました'; }, () => { copy.textContent = 'コピーできませんでした'; });
-  box.append(el('p', { className: 'note', textContent: `続きの ${f} は、試行中のこのアプリでは実行しません。Claude のセッションで、実行の許可の確認に応じて進めてください。` }), copy);
-}
+        function renderList() {
+          const nav = $('#list');
+          nav.replaceChildren();
+          const n = items.length + orphans.length;
+          $('#count').textContent = n ? `${n} 件` : 'なし';
+          const add = (key, title, sub, cls = '') => {
+            const b = el(
+              'button',
+              { className: 'item ' + cls },
+              el('b', { textContent: title }),
+              el('span', { textContent: sub }),
+            );
+            b.dataset.key = key;
+            b.onclick = () => show(key);
+            nav.append(b);
+          };
+          if (orphans.length) {
+            nav.append(el('h2', { textContent: '依頼が出ていない判断待ち' }));
+            for (const o of orphans)
+              add('spec:' + o.file, o.title, o.status, 'orphan');
+          }
+          if (items.length) {
+            nav.append(el('h2', { textContent: '確認の窓口(古い順)' }));
+            for (const r of items)
+              add(
+                r.id,
+                r.title,
+                `${KIND[r.kind] || r.kind} · ${fmtAge(r.created)}${r.session ? ' · 依頼を出したセッションあり' : ''}`,
+              );
+          }
+          if (!n)
+            nav.append(
+              el('p', {
+                className: 'empty',
+                textContent: '判断待ちはありません。',
+              }),
+            );
+        }
 
-function answerBox(r) {
-  const box = el('div', { className: 'answer' }, el('h2', { textContent: '答える' }));
-  const done = justAnswered[r.id];
-  if (done) {
-    box.append(el('p', { className: 'ok', textContent: done.line }));
-    followPanel(box, r, done.choice);
-    return box;
-  }
-  if (r.kind === 'lesson-check') {
-    const prompt = `確認の窓口の依頼 ${r.id}(教訓の候補)に答えたい。docs/review-inbox/runbook-details.md の手順で扱ってください。`;
-    const copy = el('button', { textContent: 'Claude に渡す文をコピー' });
-    copy.onclick = () => navigator.clipboard.writeText(prompt).then(() => { copy.textContent = 'コピーしました'; }, () => { copy.textContent = 'コピーできませんでした'; });
-    box.append(el('p', { className: 'note', textContent: '教訓の候補は、答えると教訓の台帳への記入が要ります。台帳への記入はこのアプリではできないので、Claude のセッションで答えてください。' }), copy);
-    return box;
-  }
-  const choices = el('div', { className: 'choices', role: 'radiogroup' });
-  for (const o of r.options) choices.append(el('label', {}, el('input', { type: 'radio', name: 'choice', value: o }), o));
-  if (r.options.length) choices.append(el('label', {}, el('input', { type: 'radio', name: 'choice', value: '' }), '選ばない(文章だけ)'));
-  const ta = el('textarea', { placeholder: '文章で答える・指摘を書く(なくてもよい)', id: 'answer-text' });
-  const msg = el('div');
-  const submit = el('button', { className: 'primary', textContent: '答えを記録する' });
-  submit.onclick = async () => {
-    const choice = (choices.querySelector('input:checked') || {}).value || '';
-    const text = ta.value.trim();
-    if (!choice && !text) { msg.replaceChildren(el('p', { className: 'err', textContent: '選択肢を選ぶか、文章を書いてください。' })); return; }
-    if (choice && (!CHOICE_RE.test(choice) || !r.options.includes(choice))) return;
-    submit.disabled = true; msg.replaceChildren(el('p', { className: 'note', textContent: '記録中…' }));
-    try {
-      let cmd = `${FNM} ${REPO}/scripts/review-inbox.mjs answer --dir ${INBOX} ${r.id}`;
-      if (choice) cmd += ` --choice ${choice}`;
-      if (text) { await desktop.fs.mkdir(ANSWER_DIR, { recursive: true }); const file = `${ANSWER_DIR}/${r.id}.txt`; await desktop.fs.writeFile(file, text + '\n', 'utf8'); cmd += ` --text-file ${sh(file)}`; }
-      const res = await run(cmd);
-      if (!res.ok) throw new Error(res.text || '記録に失敗しました');
-      justAnswered[r.id] = { line: res.text, choice, request: r };
-      await refresh();
-    } catch (e) { msg.replaceChildren(el('p', { className: 'err', textContent: String(e.message || e) })); submit.disabled = false; }
-  };
-  box.append(r.options.length ? el('p', { className: 'note', textContent: '選択肢を選ぶか、文章で答えます。決めないときは、何もしなくてよい(件数は残ります)。' }) : el('p', { className: 'note', textContent: 'この依頼に選択肢はありません。文章で答えるか、作業が済んだら一言書いて記録します。' }), choices, ta, el('p', {}, submit), msg);
-  return box;
-}
+        function trayIcon() {
+          const c = document.createElement('canvas');
+          c.width = c.height = 36;
+          const g = c.getContext('2d');
+          g.fillStyle = '#000';
+          g.font = '600 26px "Hiragino Sans", sans-serif';
+          g.textAlign = 'center';
+          g.textBaseline = 'middle';
+          g.fillText('判', 18, 20);
+          return c.toDataURL('image/png');
+        }
+        function appIcon() {
+          const c = document.createElement('canvas');
+          c.width = c.height = 256;
+          const g = c.getContext('2d');
+          g.fillStyle = '#0b5d63';
+          g.beginPath();
+          g.roundRect(16, 16, 224, 224, 52);
+          g.fill();
+          g.fillStyle = '#fff';
+          g.font = '600 150px "Hiragino Sans", sans-serif';
+          g.textAlign = 'center';
+          g.textBaseline = 'middle';
+          g.fillText('判', 128, 138);
+          return c.toDataURL('image/png');
+        }
 
-function show(key) {
-  selected = key; lastShown = key;
-  for (const b of document.querySelectorAll('.item')) b.setAttribute('aria-current', String(b.dataset.key === key));
-  const card = $('#card');
-  const r = items.find((x) => x.id === key) || (justAnswered[key] && justAnswered[key].request);
-  const o = orphans.find((x) => 'spec:' + x.file === key);
-  if (r) {
-    card.replaceChildren(el('div', { className: 'meta', textContent: `${KIND[r.kind] || r.kind} · ${r.id} · ${fmtAge(r.created)}${r.presented_count ? ` · 見せた回数 ${r.presented_count}` : ''}` }), renderMarkdown(r.body.replace(/\n## 開発者の答え[\s\S]*$/, '')), answerBox(r));
-  } else if (o) {
-    const open = el('button', { textContent: '設計書を開く' });
-    open.onclick = () => desktop.shell.openPath(`${SPECS}/${o.file}`).catch((e) => open.after(el('p', { className: 'err', textContent: e.message })));
-    const prompt = `docs/specs/${o.file} は「${o.status}」のまま、確認の窓口に依頼が出ていない。開発者に聞くことを判断カードにして、確認の窓口に add してください。`;
-    const copy = el('button', { textContent: 'Claude に渡す文をコピー' });
-    copy.onclick = () => navigator.clipboard.writeText(prompt).then(() => { copy.textContent = 'コピーしました'; }, () => { copy.textContent = 'コピーできませんでした'; });
-    card.replaceChildren(el('div', { className: 'meta', textContent: '確認の窓口に依頼が出ていない判断待ち' }), el('h1', { textContent: o.title }), el('p', { textContent: `設計書 docs/specs/${o.file} の状態が「${o.status}」なのに、確認の窓口に依頼がありません。設計書の中の「開発者に聞くこと」を、まだ誰もあなたに聞いていない可能性があります。` }), el('p', {}, open, ' ', copy));
-  } else {
-    card.replaceChildren(el('div', { className: 'empty', textContent: items.length + orphans.length ? '左の一覧から選んでください。' : '判断待ちはありません。' }));
-  }
-}
+        async function updateTray() {
+          const n = items.length + orphans.length;
+          const menu = [];
+          const pick = (key) => () =>
+            openSession(key).catch((e) => {
+              desktop.window.show();
+              show(key);
+              console.error(e);
+            });
+          for (const o of orphans)
+            menu.push({
+              label: ('[依頼なし] ' + o.title).slice(0, 60),
+              click: pick('spec:' + o.file),
+            });
+          for (const r of items)
+            menu.push({ label: r.title.slice(0, 60), click: pick(r.id) });
+          if (menu.length) menu.push({ type: 'separator' });
+          menu.push(
+            { label: '一覧を開く', click: () => desktop.window.show() },
+            { label: '読み直す', click: () => refresh() },
+          );
+          try {
+            await desktop.tray.set({
+              icon: trayIcon(),
+              title: n ? String(n) : '',
+              toolTip: n ? `判断待ち ${n} 件` : '判断待ちはありません',
+              menu,
+            });
+          } catch (e) {
+            console.error(e);
+          }
+          desktop.app.dock.setBadge(n ? String(n) : '').catch(() => {});
+        }
 
-function renderList() {
-  const nav = $('#list'); nav.replaceChildren();
-  const n = items.length + orphans.length;
-  $('#count').textContent = n ? `${n} 件` : 'なし';
-  const add = (key, title, sub, cls = '') => { const b = el('button', { className: 'item ' + cls }, el('b', { textContent: title }), el('span', { textContent: sub })); b.dataset.key = key; b.onclick = () => show(key); nav.append(b); };
-  const recent = Object.keys(justAnswered).filter((id) => !items.some((x) => x.id === id));
-  if (orphans.length) { nav.append(el('h2', { textContent: '依頼が出ていない判断待ち' })); for (const o of orphans) add('spec:' + o.file, o.title, o.status, 'orphan'); }
-  if (items.length) { nav.append(el('h2', { textContent: '確認の窓口(古い順)' })); for (const r of items) add(r.id, r.title, `${KIND[r.kind] || r.kind} · ${fmtAge(r.created)}`); }
-  if (recent.length) { nav.append(el('h2', { textContent: 'いま答えたもの' })); for (const id of recent) add(id, justAnswered[id].request.title, '答えを記録した'); }
-  if (!n && !recent.length) nav.append(el('p', { className: 'empty', textContent: '判断待ちはありません。' }));
-}
+        function notifyNew() {
+          let seen = null;
+          try {
+            seen = JSON.parse(localStorage.getItem('seen') || 'null');
+          } catch {}
+          const keys = [
+            ...items.map((r) => r.id),
+            ...orphans.map((o) => 'spec:' + o.file),
+          ];
+          if (seen && notifyOk) {
+            const fresh = [
+              ...items.filter((r) => !seen.includes(r.id)).map((r) => r.title),
+              ...orphans
+                .filter((o) => !seen.includes('spec:' + o.file))
+                .map((o) => '[依頼なし] ' + o.title),
+            ];
+            if (fresh.length)
+              desktop.notification
+                .show({
+                  body: `判断待ちが ${fresh.length} 件増えました: ${fresh.join(' / ')}`.slice(
+                    0,
+                    300,
+                  ),
+                })
+                .catch(console.error);
+          }
+          try {
+            localStorage.setItem('seen', JSON.stringify(keys));
+          } catch {}
+        }
 
-function trayIcon() {
-  const c = document.createElement('canvas'); c.width = c.height = 36; const g = c.getContext('2d');
-  g.fillStyle = '#000'; g.font = '600 26px "Hiragino Sans", sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText('判', 18, 20);
-  return c.toDataURL('image/png');
-}
-function appIcon() {
-  const c = document.createElement('canvas'); c.width = c.height = 256; const g = c.getContext('2d');
-  g.fillStyle = '#0b5d63'; g.beginPath(); g.roundRect(16, 16, 224, 224, 52); g.fill();
-  g.fillStyle = '#fff'; g.font = '600 150px "Hiragino Sans", sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText('判', 128, 138);
-  return c.toDataURL('image/png');
-}
+        async function refresh() {
+          try {
+            items = await loadInbox();
+            const pendingText = items.map((r) => r.body).join('\n');
+            orphans = await loadOrphans(pendingText);
+          } catch (e) {
+            $('#card').replaceChildren(
+              el('p', {
+                className: 'err',
+                textContent: `読めませんでした: ${e.message || e}`,
+              }),
+            );
+            return;
+          }
+          renderList();
+          await updateTray();
+          notifyNew();
+          const stillThere =
+            selected &&
+            (items.some((x) => x.id === selected) ||
+              orphans.some((o) => 'spec:' + o.file === selected));
+          if (stillThere) {
+            for (const b of document.querySelectorAll('.item'))
+              b.setAttribute(
+                'aria-current',
+                String(b.dataset.key === selected),
+              );
+            return;
+          }
+          show(
+            stillThere
+              ? selected
+              : items[0]?.id || (orphans[0] && 'spec:' + orphans[0].file),
+          );
+        }
 
-async function updateTray() {
-  const n = items.length + orphans.length;
-  const menu = [];
-  for (const o of orphans) menu.push({ label: ('[依頼なし] ' + o.title).slice(0, 60), click: () => { desktop.window.show(); show('spec:' + o.file); } });
-  for (const r of items) menu.push({ label: r.title.slice(0, 60), click: () => { desktop.window.show(); show(r.id); } });
-  if (menu.length) menu.push({ type: 'separator' });
-  menu.push({ label: '一覧を開く', click: () => desktop.window.show() }, { label: '読み直す', click: () => refresh() });
-  try { await desktop.tray.set({ icon: trayIcon(), title: n ? String(n) : '', toolTip: n ? `判断待ち ${n} 件` : '判断待ちはありません', menu }); } catch (e) { console.error(e); }
-  desktop.app.dock.setBadge(n ? String(n) : '').catch(() => {});
-}
+        async function start() {
+          $('#gate').hidden = true;
+          $('#app').hidden = false;
+          notifyOk =
+            (await desktop.permissions.state('notifications')) === 'granted';
+          $('#reload').onclick = () => refresh();
+          await refresh();
+          clearInterval(timer);
+          timer = setInterval(refresh, POLL_MS);
+        }
 
-function notifyNew() {
-  let seen = null;
-  try { seen = JSON.parse(localStorage.getItem('seen') || 'null'); } catch {}
-  const keys = [...items.map((r) => r.id), ...orphans.map((o) => 'spec:' + o.file)];
-  if (seen && notifyOk) {
-    const fresh = [...items.filter((r) => !seen.includes(r.id)).map((r) => r.title), ...orphans.filter((o) => !seen.includes('spec:' + o.file)).map((o) => '[依頼なし] ' + o.title)];
-    if (fresh.length) desktop.notification.show({ body: `判断待ちが ${fresh.length} 件増えました: ${fresh.join(' / ')}`.slice(0, 300) }).catch(console.error);
-  }
-  try { localStorage.setItem('seen', JSON.stringify(keys)); } catch {}
-}
+        function gate(text, label, action) {
+          $('#app').hidden = true;
+          $('#gate').hidden = false;
+          $('#gate-note').textContent = text;
+          const b = $('#gate-btn');
+          b.hidden = !label;
+          b.textContent = label || '';
+          b.onclick = action;
+        }
 
-async function refresh() {
-  try {
-    items = await loadInbox();
-    const pendingText = items.map((r) => r.body).join('\n');
-    orphans = await loadOrphans(pendingText);
-  } catch (e) {
-    $('#card').replaceChildren(el('p', { className: 'err', textContent: `読めませんでした: ${e.message || e}` }));
-    return;
-  }
-  renderList(); await updateTray(); notifyNew();
-  const ta = document.querySelector('#answer-text');
-  const busy = ta && (ta.value || document.activeElement === ta || document.querySelector('#card input:checked'));
-  const stillThere = selected && (items.some((x) => x.id === selected) || justAnswered[selected] || orphans.some((o) => 'spec:' + o.file === selected));
-  if (stillThere && busy) { for (const b of document.querySelectorAll('.item')) b.setAttribute('aria-current', String(b.dataset.key === selected)); return; }
-  if (stillThere && selected === lastShown) { for (const b of document.querySelectorAll('.item')) b.setAttribute('aria-current', String(b.dataset.key === selected)); return; }
-  show(stillThere ? selected : items[0]?.id || (orphans[0] && 'spec:' + orphans[0].file));
-}
-
-async function start() {
-  $('#gate').hidden = true; $('#app').hidden = false;
-  notifyOk = (await desktop.permissions.state('notifications')) === 'granted';
-  $('#reload').onclick = () => refresh();
-  await refresh();
-  clearInterval(timer); timer = setInterval(refresh, POLL_MS);
-}
-
-function gate(text, label, action) {
-  $('#app').hidden = true; $('#gate').hidden = false;
-  $('#gate-note').textContent = text;
-  const b = $('#gate-btn'); b.hidden = !label; b.textContent = label || ''; b.onclick = action;
-}
-
-desktop = await claude.use('desktop');
-if (!desktop?.fs) {
-  const offer = (state) => {
-    if (state === 'opened' || state === 'cancelled') return;
-    const open = state === 'installed' && desktop.install.open;
-    if (open || state === 'available') gate(open ? 'このコンピューターに入っています。アプリから開いてください。' : 'このページは Mac アプリとして入れて使います。入れると、メニューバーに件数が出ます。', open ? 'アプリを開く' : 'アプリとして入れる', () => desktop.install[open ? 'open' : 'request']().then(offer, console.error));
-    else gate('このページは、Claude のデスクトップアプリから Mac アプリとして入れたときだけ動きます。');
-  };
-  offer(await desktop?.install.state());
-} else {
-  desktop.app.dock.setIcon(appIcon()).catch(console.error);
-  desktop.window.setOptions({ titleBarStyle: 'hiddenInset', dragHeight: 52, width: 980, height: 680, minWidth: 420, minHeight: 380 }).catch(console.error);
-  const st = await desktop.permissions.state();
-  if (st['full-access'] === 'granted' && st['menu-bar'] === 'granted') start();
-  else gate('最初に 3 つの許可が要ります: ファイルの読み書きとコマンドの実行(窓口のファイルを読み、答えを記録するため)、通知、メニューバー。', '許可して始める', async () => {
-    try {
-      const res = await desktop.permissions.request(PERMS);
-      if (res['full-access'] === 'granted' && res['menu-bar'] === 'granted') start();
-      else gate(`許可が足りません(ファイルとコマンド: ${res['full-access']}、メニューバー: ${res['menu-bar']})。`, '許可の設定を開く', () => desktop.permissions.manage().then(() => location.reload()));
-    } catch (e) { gate(`許可を求められませんでした: ${e.message || e}`, '許可して始める', () => location.reload()); }
-  });
-}
-}
-</script>
-</body>
+        desktop = await claude.use('desktop');
+        if (!desktop?.fs) {
+          const offer = (state) => {
+            if (state === 'opened' || state === 'cancelled') return;
+            const open = state === 'installed' && desktop.install.open;
+            if (open || state === 'available')
+              gate(
+                open
+                  ? 'このコンピューターに入っています。アプリから開いてください。'
+                  : 'このページは Mac アプリとして入れて使います。入れると、メニューバーに件数が出ます。',
+                open ? 'アプリを開く' : 'アプリとして入れる',
+                () =>
+                  desktop.install[open ? 'open' : 'request']().then(
+                    offer,
+                    console.error,
+                  ),
+              );
+            else
+              gate(
+                'このページは、Claude のデスクトップアプリから Mac アプリとして入れたときだけ動きます。',
+              );
+          };
+          offer(await desktop?.install.state());
+        } else {
+          desktop.app.dock.setIcon(appIcon()).catch(console.error);
+          desktop.window
+            .setOptions({
+              titleBarStyle: 'hiddenInset',
+              dragHeight: 52,
+              width: 980,
+              height: 680,
+              minWidth: 420,
+              minHeight: 380,
+            })
+            .catch(console.error);
+          const st = await desktop.permissions.state();
+          if (st['full-access'] === 'granted' && st['menu-bar'] === 'granted')
+            start();
+          else
+            gate(
+              '最初に 3 つの許可が要ります: ファイルの読み書きとコマンドの実行(窓口のファイルを読み、Claude のセッションを開くため)、通知、メニューバー。',
+              '許可して始める',
+              async () => {
+                try {
+                  const res = await desktop.permissions.request(PERMS);
+                  if (
+                    res['full-access'] === 'granted' &&
+                    res['menu-bar'] === 'granted'
+                  )
+                    start();
+                  else
+                    gate(
+                      `許可が足りません(ファイルとコマンド: ${res['full-access']}、メニューバー: ${res['menu-bar']})。`,
+                      '許可の設定を開く',
+                      () =>
+                        desktop.permissions
+                          .manage()
+                          .then(() => location.reload()),
+                    );
+                } catch (e) {
+                  gate(
+                    `許可を求められませんでした: ${e.message || e}`,
+                    '許可して始める',
+                    () => location.reload(),
+                  );
+                }
+              },
+            );
+        }
+      }
+    </script>
+  </body>
 </html>
