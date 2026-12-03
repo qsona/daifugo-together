@@ -33,6 +33,8 @@ fly scale count 1 --app daifugo-together
 
 AIが出荷してよい条件、出す前の検証(ローカルで行う)、出した後の確認は`AGENTS.md`の「本番への出荷」にある。時間帯の制限はない。
 
+Claude Codeのauto modeでは、本番デプロイにつながるコマンド(`pnpm release`、`gh run rerun`によるデプロイの再実行)を分類器が止める(2026-12-03に両方とも拒否された)。AIに出荷させるには、開発者がClaude Codeの設定(`~/.claude/settings.json`か、このリポジトリの`.claude/settings.local.json`)の`permissions.allow`にそのコマンドを足す。AIは自分の権限設定を変えない。
+
 GitHubの設定(2026-12-03に実際の状態を確認):
 
 - Environment `production`。保護ルールはdeployment branch policyだけで、`main`に限っている。`deploy.yml`は`workflow_run`で起動し、既定ブランチ(`main`)の上で動くので、`release`ではなく`main`で正しい。承認者は置いていない。

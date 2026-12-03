@@ -26,7 +26,7 @@
 - **CX-01 の実 app-server 評価(評価セット 23 件)** — 評価 CLI と Fake テストは完成。実モデルでの評価セット完走の記録がない(稼働実績は代替にならない)。P12「強化Jバック」の単独評価は2026-08-31に一致確認済み。出典: [archive/impl-progress.md](archive/impl-progress.md)「E7 CX-01」節
 - **CX-02 の初回実ジョブ(scaffold 後に停止)の始末** — 以後のパイプラインは健全に一周している。当該 attempt が resume 済みか打ち切りかは本番 SQLite の `pipeline_jobs` を見ないと判らない。出典: [product-backlog.md](product-backlog.md) CX-02
 - **`/about`(プライバシー・保存データの説明)が未実装** — サーバーに `about` ルートなし。Google Console が Privacy policy URL を必須にしている場合のみ必須へ昇格。出典: [release-checklist-2026-08-02.md](release-checklist-2026-08-02.md) §0 #9
-- **本番への出荷は AI が行う(2026-12-03、G-113〜G-115)** — 条件は `AGENTS.md`「本番への出荷」。検証環境はローカル、時間帯の制限なし。デプロイ用の Fly トークンは、開発者の Mac の launchd(`com.qsona.daifugo-fly-token-rotation`)が週 1 回確かめ、期限まで 60 日を切ったら入れ替える(2026-12-03 に登録し、1 回入れ替えた)。**未確認**: 入れ替えた新トークンで Actions のデプロイが通ること(次の出荷で確かめる)。手順は [runbooks/E13-production.md](runbooks/E13-production.md)
+- **本番への出荷は AI が行う(2026-12-03、G-113〜G-115)** — 条件は `AGENTS.md`「本番への出荷」。検証環境はローカル、時間帯の制限なし。デプロイ用の Fly トークンは、開発者の Mac の launchd(`com.qsona.daifugo-fly-token-rotation`)が週 1 回確かめ、期限まで 60 日を切ったら入れ替える(2026-12-03 に登録し、1 回入れ替えた)。**未確認**: 入れ替えた新トークンで Actions のデプロイが通ること(次の出荷で確かめる)。**AI の出荷はまだ動かない**: Claude Code の auto mode が `pnpm release` を止める。開発者が Claude Code の設定に許可を足すまで、出荷は開発者が行う(runbook の「出荷(CD)の仕組み」)。手順は [runbooks/E13-production.md](runbooks/E13-production.md)
 - **SQLite バックアップの定期化(優先度低)** — スクリプトと runbook は揃い、リリース前後は実行済み。`schedule:` トリガのワークフローが 0 件で自動化されていない。出典: [decision-log.md](decision-log.md) C-9 / [runbooks/production-backup.md](runbooks/production-backup.md)
 
 ## 外部ゲート・受入待ち
