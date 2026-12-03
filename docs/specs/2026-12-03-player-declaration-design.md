@@ -26,7 +26,7 @@
 
 ### 拡張なしの近似(案 0)
 
-`onGameStart` と `afterPlay` で、3 を 4 枚持つ人に `requestChoice { kind: 'integer', min: 0, max: 1, defaultValue: 1 }` を出し、1 なら `forceRank` する形は、いまの語彙で書ける(整数の検証は `effects.ts` 649〜665 を通る)。早く宣言するほど順位がよいので、エクゾディア単体の勝敗はほぼ同じになる。ただし次の欠点がある。
+`onGameStart` と `afterPlay` で、3 を 4 枚持つ人に `requestChoice { kind: 'integer', min: 0, max: 1, defaultValue: 1 }` を出し、1 なら `forceRank` する形は、いまの語彙で書ける見込みである。この要求は整数の検証(`effects.ts` 649〜665)を通り、`requestChoice` は両方の hook で許されている。ただし整数の choice の test は `onGameStart` からのものだけで(`rules/choice.test.ts` 500 行)、`afterPlay` から整数を聞く経路は動かして確かめていない(未確認)。早く宣言するほど順位がよいので、エクゾディア単体の勝敗はほぼ同じになる。ただし次の欠点がある。
 
 - エンジンが聞く形であり、本人が起こす宣言ではない。答えるまで全員の進行が止まる
 - 聞かれている席とルール名が全員に配信される(`server/room/view.ts` 437〜448)。断っても、3 を 4 枚持っていることが伝わる
@@ -39,12 +39,13 @@
 
 - ルールは「いま誰が何を宣言できるか」を返す hook と、「宣言されたときの Effect」を返す hook を持つ。押せるかどうかの検証、順序、回数の制限、画面、AI の席の代行はエンジンと server が持つ
 - 新しい Effect は足さない。宣言から返せるのは既存の Effect の一部だけなので、ルールが届く範囲(E07 §2.4)は広がらない。広がるのは「いつ起こせるか」だけである
+- hook は語彙を足す順序の最後だが、ここでは避けられない。足りないのは「プレイも choice の要求もないときに、ルールの code を呼ぶ起点」であり、既存の計算から導く値、Effect の payload、新しい Effect、`engineFeatures` のどれも、既存の hook が呼ばれたあとにしか働かない。条件を `meta` の宣言にする形も、手札の条件を code なしで書く記法(DSL)が要るので取らない。条件を hook にするのは、エンジンが受理の検証と AI の席の代行に使い、画面が「条件を満たしたときだけボタンを出す」ために使うからである
 - 宣言は入力待ちを作らない。押されなければ対局はいまと同じに進むので、宣言が原因で進行が止まることはない
 - 受け付けるタイミング(§5)はエンジンの方針であり、ルールの語彙に入れない。タイミングの決定を後で変えても、ルールは書き直さずに済む。自分の手番だけに絞りたいルールは、hook の中で `context.game.turn` を見て絞れる
 
 ## 3. ルール境界
 
-`RuleHooks` に 2 つ足す。contract version は 2 のままにする(`afterPass` を足したときと同じ扱い)。
+`RuleHooks` に 2 つ足す。`ENGINE_CONTRACT_VERSION` は 2 のままにする(`afterPass` を足したときと同じ扱い)。2 つの hook はルールの `contractVersion` に依存させず、「`requestChoice` を使うなら 2、それ以外は 1」という既存の導出(`judge-prompt.ts` 183 行)も変えない。宣言だけのルールは 1 になる。
 
 ```ts
 // 純粋な問い合わせ。Effect を返さない。modifyLegality と同じ位置づけ
@@ -154,13 +155,15 @@ B で決めておく server の扱い:
 - `declare` は通常の `SetAction`(`{ type: 'declare', player, ruleId, declarationId }`)として記録する。`persistence.ts` の `replayAction` は RoomAction 1 件を core の action 1 件へ写すので、代行の宣言も 1 件ずつ別の RoomAction として流す。受理されなかった宣言は記録しない
 - `listDeclarations` は state の純粋な関数として呼ぶ。`hookCalls` を進めない。`onDeclare` の乱数は既存どおり `gameSeed:ruleId:hook:呼び出し回数` から作るので、ほかのルールとほかの hook の乱数列は変わらない
 - AI の席・退出した席・切断中(AI 代行中)の席は、offer の `automation` に従う。`'declare'` なら server が代わりに宣言し、`'ignore'` なら何もしない。整数の choice が `defaultValue` をルールに決めさせているのと同じ考え方で、AI に効果の損得を推測させない。エクゾディアは `'declare'`
-- 代行の起点(B の場合): 対局の action を 1 件反映するたびに、server が自動の席の offer を調べ、手番の席から席順に 1 件ずつ宣言する。AI の手番と同じ程度の間(0.4〜1.2 秒)を置くかは実装で決める
+- 代行の起点(B の場合)は、action ではなく state から決める。「対局中で、自動の席に、未使用の `automation: 'declare'` の offer がある」あいだ、server が手番の席から席順に 1 件ずつ宣言する(`timers.ts` の `#specification` が state から timer を決めるのと同じ作り)。配った直後(`start` / `continue` / 次の戦への `advance` のあと)に条件を満たしている席と、offer を持ったまま切断した席も、これで拾える。エクゾディアは配った時点で成立することが多いので、対局の action のあとだけを起点にすると漏れる
+- 切断は、通信の瞬断でも直ちに AI 代行へ切り替わる(`server/room/reducer.ts` 1006)。宣言は取り消せないので、切断中の席の代行は、切断中の手番の猶予(`disconnectedTurnLimitMs`、既定 5 秒)と同じ時間だけ待ってから行う。AI の席と退出した席は、AI の手番と同じ程度の間(0.4〜1.2 秒)で行う
 - 接続中の人の手番が時間切れになったときの代打ちは、出すかパスするだけで、宣言はしない(§9 の Q4)。宣言は入力待ちを作らないので、宣言しなくても進行は止まらない
-- simulation(`sim/simulate.ts`)と AI の先読み(`sim/api.ts`)は、各 step のあとに `automation: 'declare'` の offer を席順に適用する。これで全ルール共存の simulation が宣言の経路も通る
+- simulation(`sim/simulate.ts`)と AI の先読み(`sim/api.ts`)は、配った直後と各 step のあとに、`automation: 'declare'` の offer を席順に適用する。これで全ルール共存の simulation が宣言の経路も通る
 
 ## 7. Backward compatibility
 
 - 2 つの hook を持つルールがなければ、offer は常に空で、`declare` は常に拒否され、state・event・乱数は変更前と一致する。既存の 29 本のルールは触らないので、`rule-versions.json` の更新は要らない
+- 公開 event `declared` は `context.game.history` にも入る。履歴を読む既存のルール(r0007・r0008・r0019・r0028・r0038・r0039)と `rules/suit-binding.ts`、`server/room/statuses.ts` は、どれも `played` / `passed` / `fieldCleared` / `ruleFired` を名指しで拾い、知らない種類を読み飛ばすので、`declared` が混ざっても結果は変わらない(code を読んで確認。`declared` は手番の完了として数えない)
 - 既存の replay には `declare` が現れない。contract version と `SUPPORTED_CONTRACT_VERSIONS` は変えない
 - 足すのは、省略可能な private state(受理済みの宣言の一覧)、snapshot の `declarations`、公開 event `declared`、socket の `game:declare`。古い client は `declarations` を読まないだけで、対局は続けられる
 - `RuleChainPort` の新しい method は省略可能にし、既存の port の実装と test double を壊さない
@@ -198,7 +201,7 @@ B で決めておく server の扱い:
 
 - Q1. 宣言を受け付けるタイミングは、A(自分の手番だけ)、B(誰の手番でも。choice 待ちのあいだは不可)、C(choice 待ち・mini-game 中も)のどれにするか。推奨は B(§5)
 - Q2. §1 の近似(案 0。エンジンが聞く形)で済ませず、この拡張を作る、でよいか。推奨は作る。近似は聞かれた席が全員に見え、進行も止まる。なお、宣言を必要とする提案がほかにあるかは未確認である
-- Q3. AI の席・退出した席・切断中の席の宣言は、ルールが offer ごとに決める(`automation`)、常に宣言しない、常に宣言する、のどれにするか。推奨はルールが決める
+- Q3. AI の席・退出した席・切断中の席の宣言は、ルールが offer ごとに決める(`automation`)、常に宣言しない、常に宣言する、のどれにするか。推奨はルールが決める。切断中の席だけは、瞬断で取り消せない宣言が起きないように、5 秒(切断中の手番の猶予と同じ)待ってから代行する。別案は、切断中の席では代行しない
 - Q4. 接続中の人の手番が時間切れになったとき、代打ちは宣言しない、でよいか。推奨は宣言しない(宣言は本人の意思の表明であり、しなくても進行は止まらない)。別案は Q3 の指定に従う
 - Q5. 同じ宣言を 1 ゲームに 1 人 1 回に制限してよいか。推奨は制限する(§3)。制限しないなら、別の上限(1 人 1 ゲーム 8 回など)が要る
 - Q6. 画面は §8 の推奨の組(U1・C1・N1、宣言の toast あり)を出発点にして、実装時に 375×812 の画面でレビューする、でよいか
@@ -218,7 +221,7 @@ B で決めておく server の扱い:
 同じ変更で更新する場所:
 
 1. `packages/core/src/rules/contract.ts`: `RuleHooks` と `RULE_HOOK_NAMES`(+2)、`DeclarationOffer` / `RuleDeclaration`、hook × Effect の表。`EFFECT_TYPES`・`RULE_INPUT_KINDS`・`MINI_GAME_IDS`・`ENGINE_FEATURES` は変えない
-2. `packages/pipeline/src/judge-prompt.ts`: `CONTRACT` に 2 つの hook と許可 Effect、「現行契約で表現できないもの」(94 行)と `CRITERIA` の A1(106 行)から「宣言」を外し、自由入力だけを残す。`CX01_PROMPT_VERSION` を上げ、`PROMPT_HASHES` に追記する
+2. `packages/pipeline/src/judge-prompt.ts`: `CONTRACT` に 2 つの hook と許可 Effect、「現行契約で表現できないもの」(94 行)と `CRITERIA` の A1(106 行)から「宣言」を外し、自由入力だけを残す。履歴の説明に `declared`(手番の完了ではない)を足す。`CX01_PROMPT_VERSION` を上げ、`PROMPT_HASHES` に追記する。parity の test は語が prompt に現れることしか見ないので、周りの説明は rendered prompt を読んで確かめる
 3. `packages/pipeline/src/app-server-judge.ts`: `CX01_OUTPUT_SCHEMA` の `hooks`(+2)
 4. `packages/server/src/pipeline/service.ts`: `HOOKS`(+2)、`EFFECTS_BY_HOOK`(`listDeclarations` は空、`onDeclare` は 6 種)
 5. `scripts/diff-guard.mjs`: 変更なし(`meta.json` の形は変えない)
@@ -226,8 +229,8 @@ B で決めておく server の扱い:
 
 engine 側と周辺:
 
-- core: `rules/chain.ts`(`EffectHook`、port の method)、`rules/in-process.ts`、`rules/safe-port.ts`、`rules/trusted-simulation.ts`(hook の一覧を直接持っている)、`engine/effects.ts`(`effectAllowed`、引数の型)、`engine/reducer.ts`(`declare` の処理と §4 の処理順)、`game/types.ts`(`GameAction`、`PublicGameEvent`、拒否の code、snapshot、private state)、`snapshot/snapshot.ts`、`protocol.ts`、`sim/simulate.ts`、`sim/api.ts`、`rules/README.md`。`priority/effects.ts` の `conflictKeyOf` は、Effect を足さないので変えない
-- server: `room/types.ts`、`room/reducer.ts`(`declare` の action、`turnSeq` と制限時間)、`room/socket-gateway.ts`、`room/timers.ts`(代行の起点)、`room/view.ts`(本人だけへの offer、`declared` の履歴)、`persistence.ts`(`replayAction`)、`rules/service.ts`(port の wrapper)
+- core: `rules/chain.ts`(`EffectHook`、port の method)、`rules/in-process.ts`、`rules/safe-port.ts`、`rules/trusted-simulation.ts`(hook の一覧を直接持っている)、`engine/effects.ts`(`effectAllowed`、引数の型)、`engine/reducer.ts`(`declare` の処理と §4 の処理順)、`game/types.ts`(`GameAction`、`PublicGameEvent`、拒否の code、snapshot、private state)、`snapshot/snapshot.ts`、`protocol.ts`(`game:declare`、view の `declarations`、履歴の `declared`)、`sim/simulate.ts`、`sim/api.ts`、`rules/README.md`。`priority/effects.ts` の `conflictKeyOf` は、Effect を足さないので変えない
+- server: `room/types.ts`、`room/reducer.ts`(`declare` の action、`turnSeq` と制限時間、`publicEngineEvents` の switch)、`room/socket-gateway.ts`、`room/timers.ts`(代行の起点)、`room/view.ts`(本人だけへの offer、`historyView` の switch)、`persistence.ts`(`replayAction`)、`rules/service.ts`(port の wrapper)
 - web: `multiplayer/client.ts`、`App.tsx`、`screens/GameScreen.tsx`、帯の component(新規 1 つ)、`game/table.ts`(`declared` の知らせ)
 - docs: `docs/epics/E01-game-engine.md`(§2.4 の action、§2.5.2、§2.5.6、§2.11、§5.3 の CX-01 の表)、`docs/epics/E12-tech-stack.md`(hook の一覧と「宣言は対象外」の記述)
 - 自動で追従するもの: `packages/sim/src/classify.ts` と `judge-prompt-vocabulary.test.ts`(どちらも `RULE_HOOK_NAMES` を読む)
