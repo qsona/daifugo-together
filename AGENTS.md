@@ -20,6 +20,31 @@ PR を作成するのは、原則としてルール実装のワークフロー�
 - `main`へのpushは、`main`をcheckoutしているworktreeから`git push origin main`で行う。`HEAD:main`、作業ブランチからの`branch:main`、作業ブランチのworktreeからの`git push origin main`は禁止する
 - `--no-verify`でhookを回避してはならない。hookが拒否した場合は、ローカル`main`への取り込みと実行worktreeを修正する
 
+## 本番への出荷(`release`)
+
+AI は、開発者の了承を待たずに `main` を本番へ出荷してよい(2026-12-03 開発者決定、decision-log G-113)。`main` への push だけでは本番に出ない。出荷は `release` ブランチへの fast-forward push で起き、`release` の CI が成功すると `deploy.yml` が Fly へデプロイする。次の条件をすべて満たしたときに出す。
+
+1. **出すもの**: `origin/main` の先端。その commit の `main` の CI(`ci.yml`)が成功していること。出荷の単位は `main` 全体なので、自分以外の未出荷の commit も一緒に出る。`git log --oneline origin/release..origin/main` で中身を確かめる。
+2. **出す前の検証はローカルで行う**(検証用の Fly アプリは作らない)。`pnpm verify` が通っていること。サーバー、画面、ゲームの進行に触れた変更は、ローカルでサーバーを起動し、`node scripts/verify-production-set.mjs http://localhost:3000` で 3 戦セットを完走させる。
+3. **出し方**: `pnpm release`(`scripts/release.sh`)。`--allow-dirty` は、未コミットの変更が出荷と無関係だと確かめたときだけ使う。
+4. **出した後の確認**: `gh run list --workflow deploy.yml --limit 1` が success、`curl --fail https://daifugo-together.fly.dev/health` が `{"status":"ok","db":"ok"}`、`fly logs --app daifugo-together --no-tail` に `uncaught_exception`・`socket_internal_error`・`rule_registry_sync_failed` が出ていないこと。ゲームの進行に触れた変更は、本番でも `verify-production-set.mjs` を実行する。
+5. **確認に失敗したら**、`docs/runbooks/E13-production.md` の「ロールバック」で直前のイメージに戻し、dev-state の `STATUS.md` に記録して、確認の窓口に `human-task` を出す。
+6. **時間帯の制限はない。** 深夜でもよい。
+7. **出したら** dev-state の `STATUS.md` の「リリース状態」を、出した commit と CI・デプロイの run ID で更新する。
+
+次の場合は出さない: 失敗している必要なテストや未解決の重要な問題がある。開発者が止めると言った。列や表を消すスキーマ変更を含む(イメージを戻しても DB は戻らないため。開発者に回す)。`factory:implement`(Codex による無人実装)は、従来どおり出荷しない。ルールの PR の出荷は、承認後の連鎖(`docs/factory/rule-pr-chain.md`)が行う。
+
+デプロイ用の Fly トークンは、この Mac の launchd が週 1 回 `scripts/rotate-fly-deploy-token.mjs` で入れ替える。AI はトークンの値を読まない、表示しない、書き出さない。手順は `docs/runbooks/E13-production.md` にある。
+
+## 文書を実態に合わせ続ける
+
+AI が書いた文書(`docs/` の runbook・設計書・`status.md`・README、dev-state の `STATUS.md`)は、AI が実態に合わせて直し続ける。人が直すのを待たない。
+
+- 作業で実態(手順、設定、構成、権限、出荷の状態)を変えたら、同じ commit で、それを書いている文書を直す。
+- 作業中に古い記述を見つけたら、その場で直す。古い記述を根拠に作業しない。正はコード、設定(`.github/workflows/`、`fly.toml` など)、GitHub と Fly の実際の状態、git の履歴である。
+- 直す前に `grep` で同じ事実を書いている箇所を探し、まとめて直す。
+- 決定の記録(`docs/decision-log.md`)と、PRD の実装記録は履歴なので、過去の行は書き換えない。変わったら新しい行を足し、古い行に「置き換え(G-xxx)」と書く。
+
 ## ファイル名の言語
 
 新規に作成するファイル・ディレクトリの名前には日本語を使わず、英語(ASCII)で命名する。ドキュメントの本文は日本語でよい。既存の日本語名ファイル(`docs/企画書.md` など)は、明示的な指示がない限りリネームしない。

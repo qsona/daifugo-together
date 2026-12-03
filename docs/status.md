@@ -26,6 +26,7 @@
 - **CX-01 の実 app-server 評価(評価セット 23 件)** — 評価 CLI と Fake テストは完成。実モデルでの評価セット完走の記録がない(稼働実績は代替にならない)。P12「強化Jバック」の単独評価は2026-08-31に一致確認済み。出典: [archive/impl-progress.md](archive/impl-progress.md)「E7 CX-01」節
 - **CX-02 の初回実ジョブ(scaffold 後に停止)の始末** — 以後のパイプラインは健全に一周している。当該 attempt が resume 済みか打ち切りかは本番 SQLite の `pipeline_jobs` を見ないと判らない。出典: [product-backlog.md](product-backlog.md) CX-02
 - **`/about`(プライバシー・保存データの説明)が未実装** — サーバーに `about` ルートなし。Google Console が Privacy policy URL を必須にしている場合のみ必須へ昇格。出典: [release-checklist-2026-08-02.md](release-checklist-2026-08-02.md) §0 #9
+- **本番への出荷は AI が行う(2026-12-03、G-113〜G-115)** — 条件は `AGENTS.md`「本番への出荷」。検証環境はローカル、時間帯の制限なし。デプロイ用の Fly トークンは、開発者の Mac の launchd(`com.qsona.daifugo-fly-token-rotation`)が週 1 回確かめ、期限まで 60 日を切ったら入れ替える(2026-12-03 に登録し、1 回入れ替えた)。**未確認**: 入れ替えた新トークンで Actions のデプロイが通ること(次の出荷で確かめる)。手順は [runbooks/E13-production.md](runbooks/E13-production.md)
 - **SQLite バックアップの定期化(優先度低)** — スクリプトと runbook は揃い、リリース前後は実行済み。`schedule:` トリガのワークフローが 0 件で自動化されていない。出典: [decision-log.md](decision-log.md) C-9 / [runbooks/production-backup.md](runbooks/production-backup.md)
 
 ## 外部ゲート・受入待ち
@@ -34,7 +35,6 @@
   - 試行 1: Codex アプリの定期実行で、`$implement-rule` が許可待ちで止まらずに完走するか。PC を開いたときに、未実行分が実行されるか
   - 試行 2: Claude のクラウド実行で、Node 26 と `pnpm verify` が動くか。非公開リポジトリとコミットステータスに書けるか
   - GitHub Actions 用の認証(権限を絞った個人用トークンか GitHub App)。既定のトークンでは、後続のワークフローが起動しない
-  - 検証環境(Fly の別アプリ)の作成。費用が発生する
   - 権限を絞ったトークン 2 つ(判定の記録用、読み取り用)と、自動無効化の通知先を、本番サーバーの秘密として設定する。手順と注意は [runbooks/production-alerting.md](runbooks/production-alerting.md)。設定を誤るとサーバーが起動しないので、直後に `/health` を確かめる
   - 判定の記録用のトークンを、Claude のクラウド実行の「ネットワークの秘密」に登録する(全権限のトークンは渡さない)
 - **E16/E17 の実 Push 受入(デスクトップ / iOS)** — VAPID 本番設定(WP-T2)は完了。実 Push・夜間抑止・ログアウト解除の受入記録が runbook 指定先にない。出典: [runbooks/E16-E17-notifications.md](runbooks/E16-E17-notifications.md) §7 / [epics/E17-web-push.md](epics/E17-web-push.md) §7

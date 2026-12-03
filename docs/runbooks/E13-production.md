@@ -27,34 +27,36 @@ fly scale count 1 --app daifugo-together
 
 `fly.toml`の`DATABASE_PATH=/data/daifugo.sqlite`と`[[mounts]] destination="/data"`は一緒に保つ。片方だけ変えると、再デプロイ時にDBが消える構成になり得る。
 
-## CDの有効化
+## 出荷(CD)の仕組み
 
-`.github/workflows/deploy.yml`は、`CI`がmainへのpushで成功した`head_sha`だけをデプロイする。fork PR、PR上のCI、失敗したCIからはdeploy jobが実行されない。
+`main`へのpushだけでは本番に出ない。`pnpm release`(`scripts/release.sh`)が`origin/main`を`release`ブランチへfast-forward pushし、`release`へのpushで`CI`が成功すると、`.github/workflows/deploy.yml`がその`head_sha`だけをデプロイする。PR上のCI、失敗したCI、`release`以外のブランチのCIからはdeploy jobが実行されない。
 
-GitHubで次を一度だけ設定する。
+AIが出荷してよい条件、出す前の検証(ローカルで行う)、出した後の確認は`AGENTS.md`の「本番への出荷」にある。時間帯の制限はない。
 
-1. Environment `production`を作る。
-2. Deployment branchesを`main`だけに制限する。
-3. app限定・期限付きのFly deploy tokenを作る。
+GitHubの設定(2026-12-03に実際の状態を確認):
 
-   ```sh
-   fly tokens create deploy \
-     --app daifugo-together \
-     --name github-production \
-     --expiry 2160h
-   ```
+- Environment `production`。保護ルールはdeployment branch policyだけで、`main`に限っている。`deploy.yml`は`workflow_run`で起動し、既定ブランチ(`main`)の上で動くので、`release`ではなく`main`で正しい。承認者は置いていない。
+- Environment secret `FLY_API_TOKEN`: app限定・90日期限のFly deploy token。名前は`github-production`。
+- `main`と`release`にブランチ保護・rulesetはない(ゲートは取り決めで守る方針。`docs/software-factory-design.md` P5)。
 
-4. 出力されたtokenをEnvironment secret `FLY_API_TOKEN`へ登録する。tokenをシェル履歴、Issue、ログ、リポジトリへ保存しない。
+## デプロイ用トークンの入れ替え
 
-   ```sh
-   gh secret set FLY_API_TOKEN \
-     --env production \
-     --repo OWNER/REPOSITORY
-   ```
+`FLY_API_TOKEN`は、この開発者のMacのlaunchd(`com.qsona.daifugo-fly-token-rotation`、毎週月曜10:00。寝ていて逃した回は起きたときに実行)が`scripts/rotate-fly-deploy-token.mjs`で入れ替える。人もAIも、トークンの値を見ない。
 
-5. 90日ごとに新tokenへ入れ替え、旧tokenを失効させる。
+- 毎回、`fly auth whoami`と`gh auth status`でログインが切れていないかを確かめる。
+- 有効な`github-production`トークンの期限まで60日を切っていたら、新しいトークン(期限90日)を作る。新トークンで`fly status`が通ることを確かめてから`gh secret set`の標準入力へ渡し、古いトークンを失効させる。値は標準出力・ログ・ファイルに出さない。secretの更新に失敗したら、作ったトークンを失効させて古いものを残す。
+- 失敗したら、確認の窓口(dev-stateの`inbox/`)に`human-task`を1件出し、macOSの通知を出す。
+- ログ: `~/Library/Logs/daifugo-fly-token-rotation.log`(IDと期限だけが出る)。
 
-このリポジトリのremoteが未設定の環境では、Environment作成とsecret登録はリポジトリ作成・接続後に行う。
+```sh
+scripts/install-fly-token-rotation.sh              # 登録(登録済みなら置き換え)
+scripts/install-fly-token-rotation.sh --uninstall  # 登録を外す
+node scripts/rotate-fly-deploy-token.mjs --dry-run # 判定だけ
+node scripts/rotate-fly-deploy-token.mjs --force   # 期限に関係なくすぐ入れ替える
+fly tokens list --app daifugo-together             # 期限と失効の確認
+```
+
+前提: このMacの`fly`と`gh`がログイン済みであること。どちらかのログインが切れたときは、開発者がログインし直す。2026-12-03に登録し、`--force`で1回入れ替えた(新トークン`2jb4bnO8…`、期限2027-03-03。Actions上での新トークンの利用は、次の出荷で確認する)。
 
 ## 稼働確認
 
@@ -129,7 +131,7 @@ fly logs --app daifugo-together --no-tail
 - `ai_turn_summary`: AI手番があった1分間の件数、fallback内訳、mode内訳、world数・候補評価数・模擬手数、queue/setup/search/wall time・playout数、worker再利用数の平均/P95/最大
 - `uncaught_exception`: 未捕捉例外。直後にMachineが再起動したかも確認する
 
-外部通知は初回スコープ外なので、障害は自動通知されない。
+`CI`と`Deploy production`のworkflowの失敗は、`.github/workflows/discord-ci-notify.yml`がDiscordへ通知する。アプリ内の障害(上のログの事象)は自動では通知されない。ルールの自動無効化の通知は、本番に`RULE_ALERT_DISCORD_WEBHOOK_URL`を設定すると届く([production-alerting.md](production-alerting.md))。
 
 ## 手動デプロイとdrain確認
 
