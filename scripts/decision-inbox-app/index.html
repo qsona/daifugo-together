@@ -78,7 +78,7 @@ const CHOICE_RE = /^[a-z0-9-]+$/;
 const PERMS = ['full-access', 'notifications', 'menu-bar'];
 const KIND = {'extension-review':'審査: 拡張が要る','judgement-confirm':'審査の確定','judgement-mismatch':'審査がずれた','rule-pr':'ルールの PR','implement-stuck':'実装が止まった','human-task':'作業の依頼','lesson-check':'教訓の候補','ui-review':'画面のレビュー','other':'その他'};
 const $ = (s) => document.querySelector(s);
-let desktop = null, items = [], orphans = [], selected = null, justAnswered = {}, timer = null, notifyOk = false;
+let desktop = null, items = [], orphans = [], selected = null, lastShown = null, justAnswered = {}, timer = null, notifyOk = false;
 
 const el = (tag, props = {}, ...kids) => { const e = document.createElement(tag); Object.assign(e, props); for (const k of kids) e.append(k); return e; };
 const sh = (s) => "'" + String(s).replace(/'/g, "'\\''") + "'";
@@ -148,37 +148,26 @@ function renderMarkdown(md) {
   return root;
 }
 
-function followUp(r, choice) {
-  if (!choice) return null;
-  const base = `${FNM} ${REPO}/packages/pipeline/scripts/run-cli.mjs`;
-  const tail = `--inbox-dir ${INBOX}`;
-  if (['judgement-confirm', 'judgement-mismatch', 'extension-review'].includes(r.kind))
-    return { label: '確定のコマンドを実行する (factory:confirm)', cmd: `${base} dist/factory-confirm-cli.js --request ${r.id} ${tail}` };
-  if (r.kind === 'rule-pr' && choice === 'merge') {
-    const pr = (r.title.match(/PR #(\d+)/) || [])[1];
-    if (pr) return { label: `PR #${pr} をマージする (factory:merge)`, cmd: `${base} dist/factory-merge-cli.js --request ${r.id} --pr ${pr} ${tail}` };
-  }
-  if (r.kind === 'implement-stuck' && (choice === 'retry' || choice === 'fail'))
-    return { label: '答えを実行する (factory:implement-resolve)', cmd: `${base} dist/factory-implement-resolve-cli.js --request ${r.id} ${tail}` };
-  return null;
-}
+const FOLLOW = {
+  'judgement-confirm': '審査の確定(factory:confirm)',
+  'judgement-mismatch': '審査の確定(factory:confirm)',
+  'extension-review': '審査の確定(factory:confirm。proceed はもともと何も確定しない)',
+  'rule-pr': 'PR のマージ(factory:merge)',
+  'implement-stuck': '実装のやり直しか失敗の記録(factory:implement-resolve)',
+};
 
 async function run(cmd) {
-  const res = await desktop.childProcess.exec(cmd, { cwd: REPO, timeout: 300000 });
+  const res = await desktop.childProcess.exec(cmd, { cwd: REPO, timeout: 120000 });
   return { ok: res.code === 0, text: (res.stdout + res.stderr).trim() };
 }
 
 function followPanel(box, r, choice) {
-  const f = followUp(r, choice);
+  const f = choice && FOLLOW[r.kind];
   if (!f) { box.append(el('p', { className: 'note', textContent: '続きの実行はありません。依頼を出した側が答えを読んで扱います。' })); return; }
-  const out = el('div');
-  const btn = el('button', { className: 'primary', textContent: f.label });
-  btn.onclick = async () => {
-    btn.disabled = true; out.replaceChildren(el('p', { className: 'note', textContent: '実行中…' }));
-    try { const res = await run(f.cmd); out.replaceChildren(el('pre', { textContent: res.text || '(出力なし)' })); justAnswered[r.id].done = res.text; }
-    catch (e) { out.replaceChildren(el('p', { className: 'err', textContent: String(e.message || e) })); btn.disabled = false; }
-  };
-  box.append(el('p', { className: 'note', textContent: 'このボタンを押すことが、あなたが答えたことの確認になります。実行するコマンド:' }), el('pre', { textContent: f.cmd }), btn, out);
+  const prompt = `確認の窓口の依頼 ${r.id} に、判断待ちアプリで答え(${choice})を記録した。docs/review-inbox/runbook-details.md §3 の手順で、続きの ${f} を扱ってください。`;
+  const copy = el('button', { textContent: 'Claude に渡す文をコピー' });
+  copy.onclick = () => navigator.clipboard.writeText(prompt).then(() => { copy.textContent = 'コピーしました'; }, () => { copy.textContent = 'コピーできませんでした'; });
+  box.append(el('p', { className: 'note', textContent: `続きの ${f} は、試行中のこのアプリでは実行しません。Claude のセッションで、実行の許可の確認に応じて進めてください。` }), copy);
 }
 
 function answerBox(r) {
@@ -186,7 +175,7 @@ function answerBox(r) {
   const done = justAnswered[r.id];
   if (done) {
     box.append(el('p', { className: 'ok', textContent: done.line }));
-    if (done.done) box.append(el('pre', { textContent: done.done })); else followPanel(box, r, done.choice);
+    followPanel(box, r, done.choice);
     return box;
   }
   if (r.kind === 'lesson-check') {
@@ -223,7 +212,7 @@ function answerBox(r) {
 }
 
 function show(key) {
-  selected = key;
+  selected = key; lastShown = key;
   for (const b of document.querySelectorAll('.item')) b.setAttribute('aria-current', String(b.dataset.key === key));
   const card = $('#card');
   const r = items.find((x) => x.id === key) || (justAnswered[key] && justAnswered[key].request);
@@ -298,7 +287,12 @@ async function refresh() {
     return;
   }
   renderList(); await updateTray(); notifyNew();
-  if (selected) show(selected); else show(items[0]?.id || (orphans[0] && 'spec:' + orphans[0].file));
+  const ta = document.querySelector('#answer-text');
+  const busy = ta && (ta.value || document.activeElement === ta || document.querySelector('#card input:checked'));
+  const stillThere = selected && (items.some((x) => x.id === selected) || justAnswered[selected] || orphans.some((o) => 'spec:' + o.file === selected));
+  if (stillThere && busy) { for (const b of document.querySelectorAll('.item')) b.setAttribute('aria-current', String(b.dataset.key === selected)); return; }
+  if (stillThere && selected === lastShown) { for (const b of document.querySelectorAll('.item')) b.setAttribute('aria-current', String(b.dataset.key === selected)); return; }
+  show(stillThere ? selected : items[0]?.id || (orphans[0] && 'spec:' + orphans[0].file));
 }
 
 async function start() {
