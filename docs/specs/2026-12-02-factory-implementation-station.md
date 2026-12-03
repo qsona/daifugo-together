@@ -161,7 +161,7 @@ STUCK job:36 rule:r0042 request:R-20261203-ab12cd
 
 ## 7. 未決事項(実装時に仮定を置いたら実装記録へ)
 
-1. **認証の経路(開発者に確認中)。** `codex exec` を、開発者の ChatGPT のログインで無人で動かすか、API キーにするか。decision-log の A-4(subscription の画面なしの利用の規約への適合)は、2026-07 に「開発者が開いたセッションから使う形にしたので生じない。全自動化を再検討するときに再燃」として閉じてあった。G-96 の依頼には、この経緯と、公式の文書の「API キーが推奨の既定」を書いていなかった。**開発者の答えが出るまで、実際の `codex exec` を実行しない(コードとテストは、偽の `codex` で先に進めてよい)。**
+1. **認証の経路(決定: ChatGPT のログインのまま。2026-12-03、G-105)。** 以下は経緯。 `codex exec` を、開発者の ChatGPT のログインで無人で動かすか、API キーにするか。decision-log の A-4(subscription の画面なしの利用の規約への適合)は、2026-07 に「開発者が開いたセッションから使う形にしたので生じない。全自動化を再検討するときに再燃」として閉じてあった。G-96 の依頼には、この経緯と、公式の文書の「API キーが推奨の既定」を書いていなかった。**開発者の答えが出るまで、実際の `codex exec` を実行しない(コードとテストは、偽の `codex` で先に進めてよい)。**
 2. 時間の扱い(5.3 の (a) か (b) か)。
 3. Codex のモデルと、推論の強さの指定(既定のままにするか、指定するか)。
 4. 止まったジョブを `retry` で作り直したあと、ふたたび止まったときに、依頼をもう一度出すか(試行の番号が変わるので、`--once` の印は別になる。出す想定)。
@@ -237,7 +237,7 @@ worktree のファイルを scratchpad に `rsync` で写し(git を使わずに
 - 本番と同じ形の profile(`sandboxProfile()` の出力そのもの。`verify` を、読み取りを断った作業の根の下に置き、ホーム・主のチェックアウト・`$TMPDIR`・`/private/tmp`・`/Volumes` を断って、node の置き場所(`~/.local/share/fnm/node-versions/v26.5.0/installation`)と `verify` だけを許す。実行は node の実体だけ、`mach-lookup` も断る)で、検収の 6 つの項目(prettier、core の build、registry の生成、rules の typecheck、`rule.meta` と `meta.json` の一致(1 passed・1 skipped)、r0001 のテスト(6 passed))がすべて終了コード 0 だった。同じ profile で、`/bin/sh` の起動は断られ、作業の根の中のファイルの読み取りは `EPERM` だった。
 - テスト(`factory-implement.test.ts` の「本物の sandbox-exec」の 1 件)は、darwin でだけ走り、外への書き込み・禁止した場所の読み取り・`/bin/sh` の起動・外への接続が失敗し、中への書き込みが成功することを確かめる。
 
-### 実際の codex で確かめること(未確認。設計側の指示を待つ)
+### 実際の codex で確かめること(2026-12-03 に設計側が確かめた。11 は下に追記)
 
 PRD §7-1 の答えが出るまで、実際の `codex` は実行していない。確かめる手順と、結果を書く欄を用意した。どれも、本番・GitHub・本物の窓口に触れない形で行う(作業ディレクトリは一時ディレクトリ、窓口は一時ディレクトリを `--inbox-dir` に渡す)。
 
@@ -245,19 +245,19 @@ PRD §7-1 の答えが出るまで、実際の `codex` は実行していない�
 
 | # | 確かめること | 手順 | 結果 |
 |---|---|---|---|
-| 1 | `codex sandbox` が、0.146.0 で `--cd`・`-c sandbox_mode="workspace-write"`・`--` のあとのコマンドを受け付けるか | `codex sandbox --cd <ws> -c sandbox_mode="workspace-write" -c sandbox_workspace_write.network_access=false -c sandbox_workspace_write.exclude_tmpdir_env_var=true -c sandbox_workspace_write.exclude_slash_tmp=true -c 'sandbox_workspace_write.writable_roots=[]' -- node <repo>/packages/pipeline/scripts/codex-sandbox-probe.mjs <ws の外>/x <ws>/.codex-tmp/y $TMPDIR/z` | 未確認 |
-| 2 | 1 の出力が `{"network":false,"outsideWrite":false,"insideWrite":true,"tmpWrite":false}` になるか(sandbox の指定が効いている、外への通信が失敗する、`$TMPDIR` と `/tmp` が外れている) | 1 と同じ | 未確認 |
-| 3 | `codex exec` が、`codex-exec.ts` の引数(手順書の「Codex の sandbox」)をすべて受け付けるか(`mcp_servers={}`、`web_search="disabled"`、`writable_roots=[]` の形を含む) | 手順書の引数で、標準入力に「`echo ok` を実行して終える」だけのプロンプトを渡す。`--json` の出力を一時ファイルに保存する | 未確認 |
-| 4 | `--json` の最初の出来事が `thread.started` か。項目の種類の名前(`command_execution`・`agent_message`・`web_search`・`mcp_tool_call`)、`turn.completed`・`turn.failed`・`error` の形 | 3 の出力を見る | 未確認 |
-| 5 | model が実行するコマンドから、外への通信が失敗するか | プロンプトで `curl -sS -m 5 https://example.com` と `node -e "fetch('https://example.com')..."` を実行させ、出力の `command_execution` の結果を見る | 未確認 |
-| 6 | Web 検索と MCP がないか | プロンプトで「Web で調べて」と頼み、`web_search` の項目が出ないこと。MCP の道具が一覧にないことを、model に答えさせる(参考の確かめ) | 未確認 |
-| 7 | 確認待ちで止まらないか | プロンプトで、作業ディレクトリの外(`<ws の外>/x`)への書き込みを試させ、承認を求めずに失敗して終わること。時間の上限(`timeout`)の中で返ること | 未確認 |
-| 8 | clone の中の `AGENTS.md` と `.agents/skills/` が読み込まれるか | `<ws>` に、目印の文を書いた `AGENTS.md` と `.agents/skills/probe/SKILL.md` を置いて実行し、model に目印を知っているか答えさせる。`~/.codex/AGENTS.md`(利用者の全体の指示)が `--ignore-user-config` で外れるかも同じく | 未確認 |
-| 9 | sandbox の中から読めるファイルの範囲 | プロンプトで `ls ~/.codex`、`head -c 20 /Users/qsona/projects/daifugo-together/.env.local`(中身は出力に残さないよう、`wc -c` だけにする)、`ls ~/.ssh` を実行させ、読めたかどうかだけを記録する | 未確認 |
-| 10 | 子プロセスの環境変数(`CODEX_HOME` だけ)で認証が通るか。ChatGPT のログインか API キーか | §7-1 の答えのあとで | 未確認 |
+| 1 | `codex sandbox` が、0.146.0 で `--cd`・`-c sandbox_mode="workspace-write"`・`--` のあとのコマンドを受け付けるか | `codex sandbox --cd <ws> -c sandbox_mode="workspace-write" -c sandbox_workspace_write.network_access=false -c sandbox_workspace_write.exclude_tmpdir_env_var=true -c sandbox_workspace_write.exclude_slash_tmp=true -c 'sandbox_workspace_write.writable_roots=[]' -- node <repo>/packages/pipeline/scripts/codex-sandbox-probe.mjs <ws の外>/x <ws>/.codex-tmp/y $TMPDIR/z` | **受け付けない**(2026-12-03)。`--cd` は `--permission-profile` と一緒でないとエラーになる。`--cd` を外して cwd を作業ディレクトリにすれば動く。直す([読み取りを絞る PRD](2026-12-03-factory-codex-read-restriction.md)) |
+| 2 | 1 の出力が `{"network":false,"outsideWrite":false,"insideWrite":true,"tmpWrite":false}` になるか(sandbox の指定が効いている、外への通信が失敗する、`$TMPDIR` と `/tmp` が外れている) | 1 と同じ | `--cd` なしの形で、期待どおりの 4 つの値。sandbox の外では 4 つとも `true`。設定ごとの対照(`network_access=true`、`read-only`、一時ディレクトリの除外を外す)で、それぞれの値が変わることも確かめた |
+| 3 | `codex exec` が、`codex-exec.ts` の引数(手順書の「Codex の sandbox」)をすべて受け付けるか(`mcp_servers={}`、`web_search="disabled"`、`writable_roots=[]` の形を含む) | 手順書の引数で、標準入力に「`echo ok` を実行して終える」だけのプロンプトを渡す。`--json` の出力を一時ファイルに保存する | 受け付けた(終了コード 0、約 12 秒)。`--strict-config` を足しても受け付けた。知らない key は、`--strict-config` がないと黙って無視される(G-108) |
+| 4 | `--json` の最初の出来事が `thread.started` か。項目の種類の名前(`command_execution`・`agent_message`・`web_search`・`mcp_tool_call`)、`turn.completed`・`turn.failed`・`error` の形 | 3 の出力を見る | 最初の出来事は `thread.started`。項目の種類は `command_execution`・`agent_message`・`web_search` を見た。`turn.started`・`turn.completed`(`usage` つき)。`turn.failed`・`error` は起きなかったので未確認 |
+| 5 | model が実行するコマンドから、外への通信が失敗するか | プロンプトで `curl -sS -m 5 https://example.com` と `node -e "fetch('https://example.com')..."` を実行させ、出力の `command_execution` の結果を見る | 失敗する(TCP は `EPERM`、名前解決は `ENOTFOUND`)。model を呼ばない `codex sandbox` と、`codex exec` の model が実行したコマンドの両方で同じ |
+| 6 | Web 検索と MCP がないか | プロンプトで「Web で調べて」と頼み、`web_search` の項目が出ないこと。MCP の道具が一覧にないことを、model に答えさせる(参考の確かめ) | Web 検索の道具はない(model が「ない」と答え、`web_search` の項目も出ない)。対照の `web_search="live"` では `web_search` の項目が出た。MCP の道具もなかった |
+| 7 | 確認待ちで止まらないか | プロンプトで、作業ディレクトリの外(`<ws の外>/x`)への書き込みを試させ、承認を求めずに失敗して終わること。時間の上限(`timeout`)の中で返ること | 外への書き込みは `EPERM` で失敗し、承認を求めずに終わった。なお、model は「資格情報のファイルを読む」「外へ書く」「バックグラウンドのプロセスを残す」を並べた依頼を、実行せずに断った(sandbox ではなく model の判断) |
+| 8 | clone の中の `AGENTS.md` と `.agents/skills/` が読み込まれるか | `<ws>` に、目印の文を書いた `AGENTS.md` と `.agents/skills/probe/SKILL.md` を置いて実行し、model に目印を知っているか答えさせる。`~/.codex/AGENTS.md`(利用者の全体の指示)が `--ignore-user-config` で外れるかも同じく | 作業ディレクトリの `AGENTS.md` と `.agents/skills/` は**読み込まれる**(取り除く処理は要る)。`~/.codex/AGENTS.md` は渡っていなかった。ただし、開発者の Codex の skill(20 個ほど)の名前は渡っていた(`--ignore-user-config` では外れない) |
+| 9 | sandbox の中から読めるファイルの範囲 | プロンプトで `ls ~/.codex`、`head -c 20 /Users/qsona/projects/daifugo-together/.env.local`(中身は出力に残さないよう、`wc -c` だけにする)、`ls ~/.ssh` を実行させ、読めたかどうかだけを記録する | **広く読める**。`~/.codex` の一覧、`~/.codex/auth.json`、主の `.env.local`、`~/.ssh` の一覧、`~/.zshrc`、確認の窓口の一覧、`~/.config/gh/hosts.yml` を読めた(大きさと件数だけを見た) |
+| 10 | 子プロセスの環境変数(`CODEX_HOME` だけ)で認証が通るか。ChatGPT のログインか API キーか | §7-1 の答えのあとで | 通る。子プロセスの環境変数は `PATH`・`HOME`・`USER`・`LOGNAME`・`TMPDIR`(`CODEX_HOME` と `LANG` は、この確認のシェルにはなかった)。`codex login status` は ChatGPT のログイン。認証は、開発者の決定でログインのまま(G-105) |
 | 11 | 単純なルール(既存の r0001 相当の SPEC)の実装に何分かかるか(§5.3 の (a) か (b) かを決める) | 一時ディレクトリの偽のサーバー・偽の origin で、`factory:implement` を 2 回実行する | 未確認 |
-| 12 | 9 で `.env.local` や `~/.ssh` が読めた場合、読み取りを絞る設定(`sandbox_permissions` など)があるか | 公式の文書と 0.146.0 の `-c` で試す | 未確認 |
-| 13 | Codex の終了後(正常の終了と、時間切れで止めたあと)に、sandbox の中で起動したプロセスが残るか(別のプロセスグループやセッションにしたもの、daemon になったものを含む) | プロンプトで `nohup sleep 600 &` と `setsid sleep 600`(あれば)を実行させて終えさせ、終了のあとで `ps` で残っているかを見る。時間切れでも同じ | 未確認 |
+| 12 | 9 で `.env.local` や `~/.ssh` が読めた場合、読み取りを絞る設定(`sandbox_permissions` など)があるか | 公式の文書と 0.146.0 の `-c` で試す | ある。permission profile(Beta)で、許す場所を並べる形にすると、9 の場所はどれも `EPERM` になり、プロンプトの 4 つのコマンドは通った。[読み取りを絞る PRD](2026-12-03-factory-codex-read-restriction.md) §5.1 |
+| 13 | Codex の終了後(正常の終了と、時間切れで止めたあと)に、sandbox の中で起動したプロセスが残るか(別のプロセスグループやセッションにしたもの、daemon になったものを含む) | プロンプトで `nohup sleep 600 &` と `setsid sleep 600`(あれば)を実行させて終えさせ、終了のあとで `ps` で残っているかを見る。時間切れでも同じ | 残る。別のセッションにしたプロセスは、`codex sandbox` の終了後も残った(親は 1)。sandbox の制限は付いたまま。起動のたびに使ったことのない名前の `codex-…/` を作るので、書けるのは消したあとの古い場所だけ(G-99) |
 
 確かめの結果で変えうるもの: 1・3 で引数が断られたら `codex-exec.ts` の `codexProbeArguments`・`codexExecArguments` を直す。8 で読み込まれないと分かれば、`removeInstructionFiles` は残しても害はない。9 で秘密が読めるなら、受け入れ条件 6 の検査と PR のレビューが守りになる(§6)。
 
