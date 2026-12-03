@@ -27,7 +27,7 @@ AI は、開発者の了承を待たずに `main` を本番へ出荷してよい
 1. **出すもの**: `origin/main` の先端。その commit の `main` の CI(`ci.yml`)が成功していること。出荷の単位は `main` 全体なので、自分以外の未出荷の commit も一緒に出る。`git log --oneline origin/release..origin/main` で中身を確かめる。
 2. **出す前の検証はローカルで行う**(検証用の Fly アプリは作らない)。`pnpm verify` が通っていること。サーバー、画面、ゲームの進行に触れた変更は、ローカルでサーバーを起動し、`node scripts/verify-production-set.mjs http://localhost:3000` で 3 戦セットを完走させる。
 3. **出し方**: `pnpm release`(`scripts/release.sh`)。`--allow-dirty` は、未コミットの変更が出荷と無関係だと確かめたときだけ使う。
-4. **出した後の確認**: `gh run list --workflow deploy.yml --limit 1` が success、`curl --fail https://daifugo-together.fly.dev/health` が `{"status":"ok","db":"ok"}`、`fly logs --app daifugo-together --no-tail` に `uncaught_exception`・`socket_internal_error`・`rule_registry_sync_failed` が出ていないこと。ゲームの進行に触れた変更は、本番でも `verify-production-set.mjs` を実行する。
+4. **出した後の確認**: `gh run list --workflow deploy.yml --limit 1` が success、`curl --fail https://daifugo-together.fly.dev/health` が `{"status":"ok","db":"ok"}`、`fly logs --app daifugo-together --no-tail` で、出荷後の起動に `uncaught_exception`・`socket_internal_error`・`rule_registry_sync_failed` が新しく出ていないこと(出荷前の起動ログと比べる。出荷前から出ているものは今回の出荷の失敗とは扱わず、確認の窓口に同じ件の依頼があるかを確かめ、なければ出す)。ゲームの進行に触れた変更は、本番でも `verify-production-set.mjs` を実行する。
 5. **確認に失敗したら**、`docs/runbooks/E13-production.md` の「ロールバック」で直前のイメージに戻し、dev-state の `STATUS.md` に記録して、確認の窓口に `human-task` を出す。
 6. **時間帯の制限はない。** 深夜でもよい。
 7. **出したら** dev-state の `STATUS.md` の「リリース状態」を、出した commit と CI・デプロイの run ID で更新する。

@@ -5,7 +5,7 @@
 
 ## 進行中
 
-- **不具合修正: 効果の却下が、記録されずにルールを止める** — [PRD](specs/2026-12-01-silent-rule-disable-fix.md)。完了し、main に入った(2026-12-02)。Q-ボンバー(r0017)の修正は保守 PR #52(開発者がマージ)、エンジンの下見の不具合とシミュレーションの不変条件の誤検出は、そのあとで取り込んだ。全ルール共存のシミュレーションは、違反 0、途中で止まるルールなし。**本番には未出荷**(下の「本番への出荷が止まっている」を参照)。出荷したあとの 1 日は、`invalid_effect` の事象の数を見る。積み残し: 保守の差分ガードが、文言を変えない修正でも 4 ファイルすべての変更を求める点、ルールの区分の実測の記録が修正前の挙動に基づく点
+- **不具合修正: 効果の却下が、記録されずにルールを止める** — [PRD](specs/2026-12-01-silent-rule-disable-fix.md)。完了し、main に入った(2026-12-02)。Q-ボンバー(r0017)の修正は保守 PR #52(開発者がマージ)、エンジンの下見の不具合とシミュレーションの不変条件の誤検出は、そのあとで取り込んだ。全ルール共存のシミュレーションは、違反 0、途中で止まるルールなし。本番には 2026-12-02 の出荷(`5ef9a9d`)で出た。出荷したあとの 1 日は、`invalid_effect` の事象の数を見る。積み残し: 保守の差分ガードが、文言を変えない修正でも 4 ファイルすべての変更を求める点、ルールの区分の実測の記録が修正前の挙動に基づく点
 - **エンジン拡張: ほかのルールの効果への割り込み(スペード返しのための拡張)** — [PRD](specs/2026-12-01-reaction-window-extension.md)(起草中)。開発者が提案の仕様をレビューして、進めると決めた(2026-12-01)。**後回し(2026-12-01 開発者)**: 工場を一周させることを先にする。着手するときは、2 パス + 中間レビュー。割り込みの画面は、main に入れる前に開発者が見る
 - **工場(software factory)の実装** — 設計は [software-factory-design.md](software-factory-design.md) と [software-factory-elements.md](software-factory-elements.md)(2026-12-01 に大筋で了承。細部は進めながら調整)。実装は Claude Opus 5.5 の実装エージェントが worktree で行い、設計の相談と取り込みは設計側のセッションが行う。新しい挙動は、設定が「切」の状態で main に入れる(main は、ルールの PR のマージで本番に出るため)。利用者に見える画面と文言は、開発者のレビューを通してから出す。
   - **いまの最優先(2026-12-01 開発者): 工場を一周させる。** 確認用の提案 3 件(救急車、砂嵐、5 飛び)を、開発者のアカウントから本番に入れた(審査待ち)。この 3 件が、提案 → 2 つの AI の審査 → 実装 → PR → レビューと承認の依頼 → マージ → 公開、と人の操作なしで進むことを確かめる。最初の一周は、Mac の上の定期タスク(Claude アプリと Codex アプリ)で回す。足りない部品: Claude の側の審査の実行、無人で完走する実装の手順、PR のレビューと承認パケット、承認後の連鎖
@@ -26,7 +26,7 @@
 - **CX-01 の実 app-server 評価(評価セット 23 件)** — 評価 CLI と Fake テストは完成。実モデルでの評価セット完走の記録がない(稼働実績は代替にならない)。P12「強化Jバック」の単独評価は2026-08-31に一致確認済み。出典: [archive/impl-progress.md](archive/impl-progress.md)「E7 CX-01」節
 - **CX-02 の初回実ジョブ(scaffold 後に停止)の始末** — 以後のパイプラインは健全に一周している。当該 attempt が resume 済みか打ち切りかは本番 SQLite の `pipeline_jobs` を見ないと判らない。出典: [product-backlog.md](product-backlog.md) CX-02
 - **`/about`(プライバシー・保存データの説明)が未実装** — サーバーに `about` ルートなし。Google Console が Privacy policy URL を必須にしている場合のみ必須へ昇格。出典: [release-checklist-2026-08-02.md](release-checklist-2026-08-02.md) §0 #9
-- **本番への出荷は AI が行う(2026-12-03、G-113〜G-115)** — 条件は `AGENTS.md`「本番への出荷」。検証環境はローカル、時間帯の制限なし。デプロイ用の Fly トークンは、開発者の Mac の launchd(`com.qsona.daifugo-fly-token-rotation`)が週 1 回確かめ、期限まで 60 日を切ったら入れ替える(2026-12-03 に登録し、1 回入れ替えた)。**未確認**: 入れ替えた新トークンで Actions のデプロイが通ること(次の出荷で確かめる)。**AI の出荷はまだ動かない**: Claude Code の auto mode が `pnpm release` を止める。開発者が Claude Code の設定に許可を足すまで、出荷は開発者が行う(runbook の「出荷(CD)の仕組み」)。手順は [runbooks/E13-production.md](runbooks/E13-production.md)
+- **本番への出荷は AI が行う(2026-12-03、G-113〜G-115)** — 条件は `AGENTS.md`「本番への出荷」。検証環境はローカル、時間帯の制限なし。デプロイ用の Fly トークンは、開発者の Mac の launchd(`com.qsona.daifugo-fly-token-rotation`)が週 1 回確かめ、期限まで 60 日を切ったら入れ替える(2026-12-03 に登録し、1 回入れ替えた)。2026-12-03 に AI が初めて出荷した(`d7d20c4`、deploy run `47100144178`)。新トークンで Actions のデプロイが通ることも、これで確かめた。Claude Code の auto mode が `pnpm release` を止める件は、開発者が主のチェックアウトの `.claude/settings.local.json` に許可を足して解消した(worktree には効かない。runbook の「出荷(CD)の仕組み」)。手順は [runbooks/E13-production.md](runbooks/E13-production.md)
 - **SQLite バックアップの定期化(優先度低)** — スクリプトと runbook は揃い、リリース前後は実行済み。`schedule:` トリガのワークフローが 0 件で自動化されていない。出典: [decision-log.md](decision-log.md) C-9 / [runbooks/production-backup.md](runbooks/production-backup.md)
 
 ## 外部ゲート・受入待ち

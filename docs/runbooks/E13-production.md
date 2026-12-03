@@ -33,7 +33,7 @@ fly scale count 1 --app daifugo-together
 
 AIが出荷してよい条件、出す前の検証(ローカルで行う)、出した後の確認は`AGENTS.md`の「本番への出荷」にある。時間帯の制限はない。
 
-Claude Codeのauto modeでは、本番デプロイにつながるコマンド(`pnpm release`、`gh run rerun`によるデプロイの再実行)を分類器が止める(2026-12-03に両方とも拒否された)。AIに出荷させるには、開発者がClaude Codeの設定(`~/.claude/settings.json`か、このリポジトリの`.claude/settings.local.json`)の`permissions.allow`にそのコマンドを足す。AIは自分の権限設定を変えない。
+Claude Codeのauto modeでは、本番デプロイにつながるコマンド(`pnpm release`、`gh run rerun`によるデプロイの再実行)を分類器が止める(2026-12-03に両方とも拒否された)。開発者が主のチェックアウトの`.claude/settings.local.json`(gitに入らない)の`permissions.allow`に`Bash(pnpm release:*)`・`Bash(pnpm -s release:*)`・`Bash(scripts/release.sh:*)`を足し、2026-12-03にAIの`pnpm release`が通ることを確かめた。この許可は主のチェックアウトだけに効き、`.claude/worktrees/`の下のworktreeには効かない。`gh run rerun`は許可していない。AIは自分の権限設定を変えない。
 
 GitHubの設定(2026-12-03に実際の状態を確認):
 
@@ -58,7 +58,7 @@ node scripts/rotate-fly-deploy-token.mjs --force   # 期限に関係なくすぐ
 fly tokens list --app daifugo-together             # 期限と失効の確認
 ```
 
-前提: このMacの`fly`と`gh`がログイン済みであること。どちらかのログインが切れたときは、開発者がログインし直す。2026-12-03に登録し、`--force`で1回入れ替えた(新トークン`2jb4bnO8…`、期限2027-03-03。Actions上での新トークンの利用は、次の出荷で確認する)。
+前提: このMacの`fly`と`gh`がログイン済みであること。どちらかのログインが切れたときは、開発者がログインし直す。2026-12-03に登録し、`--force`で1回入れ替えた(新トークン`2jb4bnO8…`、期限2027-03-03。2026-12-03の出荷(deploy run `47100144178`)で、Actionsが新トークンでデプロイできることを確かめた)。
 
 ## 稼働確認
 
