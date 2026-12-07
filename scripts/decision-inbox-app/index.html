@@ -116,6 +116,47 @@
       .item.orphan span {
         color: var(--warn);
       }
+      #list h3 {
+        font-size: 12px;
+        font-weight: 500;
+        color: var(--sub);
+        margin: 10px 20px 2px;
+      }
+      .tag {
+        display: inline-block;
+        font-size: 11.5px;
+        line-height: 1.5;
+        padding: 0 7px;
+        margin-right: 6px;
+        border-radius: 999px;
+        background: var(--tint);
+        color: var(--teal);
+      }
+      .tag.ask {
+        background: var(--warnbg);
+        color: var(--warn);
+      }
+      .board-note {
+        padding: 12px 20px 20px;
+      }
+      .facts {
+        display: grid;
+        grid-template-columns: max-content 1fr;
+        gap: 4px 14px;
+        font-size: 14px;
+        margin: 10px 0 4px;
+      }
+      .facts dt {
+        color: var(--sub);
+      }
+      .facts dd {
+        margin: 0;
+      }
+      .req {
+        border-top: 1px solid var(--rule);
+        margin-top: 22px;
+        padding-top: 4px;
+      }
       #card {
         padding: 22px 28px 40px;
         overflow-y: auto;
@@ -166,13 +207,7 @@
         margin-bottom: 14px;
       }
       .open {
-        position: sticky;
-        top: -22px;
-        z-index: 1;
-        margin: -22px -28px 18px;
-        padding: 14px 28px;
-        background: var(--bg);
-        border-bottom: 1px solid var(--rule);
+        margin: 10px 0 14px;
         display: flex;
         flex-wrap: wrap;
         align-items: center;
@@ -254,7 +289,7 @@
       <h1>判断待ち</h1>
       <p id="gate-text">
         daifugo-together
-        の確認の窓口に入った依頼を、メニューバーに件数で出すアプリです。答えるときは、Claude
+        の、まだ公開していないルールを一覧にし、開発者の判断が要るものを上に出すアプリです。判断待ちの件数をメニューバーに出します。答えるときは、Claude
         のセッションを開きます。
       </p>
       <p class="note" id="gate-note"></p>
@@ -266,7 +301,7 @@
         <span class="n" id="count"></span><button id="reload">読み直す</button>
       </header>
       <main>
-        <nav id="list" aria-label="判断待ちの一覧"></nav>
+        <nav id="list" aria-label="ルールと判断待ちの一覧"></nav>
         <section id="card" aria-live="polite"></section>
       </main>
     </div>
@@ -276,6 +311,11 @@
         const REPO = '/Users/qsona/projects/daifugo-together';
         const SPECS = REPO + '/docs/specs';
         const POLL_MS = 60000;
+        // 本番の提案の状態は scripts/factory-board.mjs で読む(fly ssh で本番の SQLite を
+        // 読み取り専用で引く。1 回 10〜20 秒)。窓口のファイルより重いので、間隔を長くとる。
+        const BOARD_MS = 10 * 60000;
+        const BOARD_CMD = `/opt/homebrew/bin/fnm exec --using=26 node ${REPO}/scripts/factory-board.mjs`;
+        const PR_URL = 'https://github.com/qsona/daifugo-together/pull/';
         const ID_RE = /^R-\d{8}-[0-9a-f]{6}$/;
         const SESSION_RE = /^local_[A-Za-z0-9-]{1,64}$/;
         const PERMS = ['full-access', 'notifications', 'menu-bar'];
@@ -294,8 +334,13 @@
         let desktop = null,
           items = [],
           orphans = [],
+          board = null,
+          boardError = '',
+          boardLoading = false,
+          model = { asks: [], loose: [], quiet: [] },
           selected = null,
           timer = null,
+          boardTimer = null,
           notifyOk = false;
 
         const el = (tag, props = {}, ...kids) => {
@@ -313,6 +358,11 @@
           return h < 24
             ? `${md} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')} から`
             : `${md}から(${Math.floor(h / 24)} 日)`;
+        };
+        const fmtTime = (iso) => {
+          const d = new Date(iso);
+          if (isNaN(d)) return '-';
+          return `${d.getMonth() + 1}月${d.getDate()}日 ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
         };
 
         function parseRequest(text) {
@@ -384,6 +434,113 @@
             });
           }
           return out;
+        }
+
+        async function loadBoard() {
+          const res = await desktop.childProcess.exec(BOARD_CMD, {
+            timeout: 90000,
+          });
+          if (res.code !== 0)
+            throw new Error(
+              (res.stderr || res.stdout).trim().split('\n').pop() ||
+                `終了コード ${res.code}`,
+            );
+          const data = JSON.parse(res.stdout);
+          if (!Array.isArray(data.rows)) throw new Error('rows がありません');
+          return data;
+        }
+
+        // ルールがいまどこにいて、次に何が動かすかを、本番の状態から決める。
+        // 知らない組み合わせは、生の値をそのまま出す(黙って消さない)。
+        function statusOf(row) {
+          if (row.status === 'screening') {
+            switch (row.latestOutcome) {
+              case null:
+              case undefined:
+                return ['審査中', '審査の定期タスク(毎時 15・45 分)が判定する'];
+              case 'match_approve':
+              case 'match_card':
+                return ['審査: 承認で一致', '開発者の確定を待つ'];
+              case 'match_reject':
+                return ['審査: 却下で一致', '開発者の確定を待つ'];
+              case 'match_extension':
+                return [
+                  '審査: エンジン拡張が要る',
+                  '拡張の設計と開発者の判断を待つ',
+                ];
+              case 'mismatch':
+                return ['審査: 判定が割れた', '開発者の判断を待つ'];
+            }
+          }
+          if (row.status === 'implementing') {
+            switch (row.phase) {
+              case 'queued':
+                return [
+                  '実装待ち(未着手)',
+                  '実装の定期タスクは未登録。$implement-rule を手で実行するまで進まない',
+                ];
+              case 'implementing':
+                return ['実装中', '実装の担当が rule.ts とテストを書いている'];
+              case 'pr_open':
+                return [
+                  `PR #${row.pr} を検査・承認中`,
+                  '検査のあと、承認の依頼が窓口に出る',
+                ];
+              case 'merged':
+                return [
+                  'マージ済み・出荷待ち',
+                  '連鎖の定期タスクが出荷と公開を進める',
+                ];
+            }
+          }
+          return [`${row.status} / ${row.phase ?? 'ジョブなし'}`, '未確認'];
+        }
+
+        // 窓口の依頼の ref から、どのルールの話かを決める。決まらなければ null。
+        function ruleOf(r, rows) {
+          const ref = r.ref || '';
+          let m;
+          if ((m = ref.match(/^reconciliation:(\d+)$/)))
+            return rows.find((x) => x.reconciliationIds.includes(+m[1]));
+          if ((m = ref.match(/^(?:pr|pr-closed):(\d+)@/)))
+            return rows.find((x) => x.pr === +m[1]);
+          if ((m = ref.match(/^implement:(\d+)@/)))
+            return rows.find((x) => x.jobId === +m[1]);
+          if ((m = ref.match(/^[a-z-]+:(\d+)@[0-9a-f]+$/)))
+            return rows.find((x) => x.jobId === +m[1]);
+          return null;
+        }
+
+        function buildModel() {
+          const rows = board?.rows || [];
+          const byRule = new Map();
+          const loose = [];
+          for (const r of items) {
+            const row = ruleOf(r, rows);
+            if (!row) {
+              loose.push(r);
+              continue;
+            }
+            if (!byRule.has(row.proposalId)) byRule.set(row.proposalId, []);
+            byRule.get(row.proposalId).push(r);
+          }
+          const asks = [];
+          const quiet = [];
+          for (const row of rows) {
+            const reqs = byRule.get(row.proposalId);
+            if (reqs) asks.push({ row, reqs });
+            else quiet.push({ row, reqs: [] });
+          }
+          asks.sort((a, b) =>
+            (a.reqs[0].created || '').localeCompare(b.reqs[0].created || ''),
+          );
+          const order = Object.keys(KIND);
+          loose.sort(
+            (a, b) =>
+              order.indexOf(a.kind) - order.indexOf(b.kind) ||
+              (a.created || '').localeCompare(b.created || ''),
+          );
+          model = { asks, loose, quiet };
         }
 
         function inline(parent, text) {
@@ -533,22 +690,86 @@
           return el('div', { className: 'open' }, b, msg);
         }
 
+        function facts(pairs) {
+          const dl = el('dl', { className: 'facts' });
+          for (const [k, v] of pairs) {
+            if (v === null || v === undefined || v === '') continue;
+            dl.append(el('dt', { textContent: k }), el('dd', {}, v));
+          }
+          return dl;
+        }
+
+        function requestBlock(r, wrap) {
+          const parts = [
+            el('div', {
+              className: 'meta',
+              textContent: `${KIND[r.kind] || r.kind} · ${r.id} · ${fmtAge(r.created)}${r.presented_count ? ` · 見せた回数 ${r.presented_count}` : ''}`,
+            }),
+            openButton(r.id),
+            renderMarkdown(r.body),
+          ];
+          return wrap ? el('div', { className: 'req' }, ...parts) : parts;
+        }
+
+        function ruleEntry(key) {
+          const id = key.slice(5);
+          return [...model.asks, ...model.quiet].find(
+            (x) => x.row.proposalId === id,
+          );
+        }
+
         function show(key) {
           selected = key;
           for (const b of document.querySelectorAll('.item'))
             b.setAttribute('aria-current', String(b.dataset.key === key));
           const card = $('#card');
+          const entry = key?.startsWith('rule:') ? ruleEntry(key) : null;
           const r = items.find((x) => x.id === key);
           const o = orphans.find((x) => 'spec:' + x.file === key);
-          if (r) {
+          if (entry) {
+            const { row, reqs } = entry;
+            const [label, next] = statusOf(row);
+            const pr = row.pr
+              ? el('a', {
+                  textContent: `#${row.pr}`,
+                  href: PR_URL + row.pr,
+                  target: '_blank',
+                  rel: 'noopener',
+                })
+              : null;
             card.replaceChildren(
               el('div', {
                 className: 'meta',
-                textContent: `${KIND[r.kind] || r.kind} · ${r.id} · ${fmtAge(r.created)}${r.presented_count ? ` · 見せた回数 ${r.presented_count}` : ''}`,
+                textContent: [
+                  `提案 #${row.number}`,
+                  row.ruleId,
+                  row.jobId ? `ジョブ ${row.jobId}` : null,
+                ]
+                  .filter(Boolean)
+                  .join(' · '),
               }),
-              openButton(r.id),
-              renderMarkdown(r.body),
+              el('h1', { textContent: row.name }),
+              facts([
+                ['いまの状態', label],
+                [
+                  '次に動かすもの',
+                  reqs.length ? 'あなたの判断(下の依頼)' : next,
+                ],
+                [
+                  'この状態になった時期',
+                  row.jobId ? fmtAge(row.jobUpdatedAt) : null,
+                ],
+                ['PR', pr],
+                ['提案を受けた日', fmtAge(row.createdAt)],
+              ]),
+              el('p', {
+                className: 'note',
+                textContent: `本番の状態は ${board ? fmtTime(board.asOf) : '-'} の時点のもの。提案の名前は利用者が書いた文字列。`,
+              }),
+              ...reqs.map((x) => requestBlock(x, true)),
             );
+          } else if (r) {
+            card.replaceChildren(...requestBlock(r, false));
           } else if (o) {
             const open = el('button', { textContent: '設計書を開く' });
             open.onclick = () =>
@@ -575,10 +796,7 @@
             card.replaceChildren(
               el('div', {
                 className: 'empty',
-                textContent:
-                  items.length + orphans.length
-                    ? '左の一覧から選んでください。'
-                    : '判断待ちはありません。',
+                textContent: '左の一覧から選んでください。',
               }),
             );
           }
@@ -588,37 +806,113 @@
           const nav = $('#list');
           nav.replaceChildren();
           const n = items.length + orphans.length;
-          $('#count').textContent = n ? `${n} 件` : 'なし';
-          const add = (key, title, sub, cls = '') => {
+          $('#count').textContent = n ? `判断待ち ${n} 件` : '判断待ちなし';
+          const add = (key, title, tag, sub, cls = '') => {
+            const line = el('span');
+            if (tag)
+              line.append(
+                el('span', {
+                  className: 'tag' + (cls === 'ask' ? ' ask' : ''),
+                  textContent: tag,
+                }),
+              );
+            line.append(sub);
             const b = el(
               'button',
               { className: 'item ' + cls },
               el('b', { textContent: title }),
-              el('span', { textContent: sub }),
+              line,
             );
             b.dataset.key = key;
             b.onclick = () => show(key);
             nav.append(b);
           };
-          if (orphans.length) {
-            nav.append(el('h2', { textContent: '依頼が出ていない判断待ち' }));
-            for (const o of orphans)
-              add('spec:' + o.file, o.title, o.status, 'orphan');
-          }
-          if (items.length) {
-            nav.append(el('h2', { textContent: '確認の窓口(古い順)' }));
-            for (const r of items)
+          const { asks, loose, quiet } = model;
+
+          nav.append(
+            el('h2', { textContent: `判断が要るルール(${asks.length})` }),
+          );
+          if (!asks.length)
+            nav.append(
+              el('p', {
+                className: 'note board-note',
+                textContent: board
+                  ? 'いまはありません。'
+                  : '本番の状態を読めていないので、ルールごとに分けられません。下の一覧に全部出しています。',
+              }),
+            );
+          for (const { row, reqs } of asks)
+            add(
+              'rule:' + row.proposalId,
+              `#${row.number} ${row.name}`,
+              reqs.length > 1
+                ? `判断 ${reqs.length} 件`
+                : KIND[reqs[0].kind] || reqs[0].kind,
+              // 審査の段階は、依頼の種類のラベルが状態も表すので、状態を重ねて書かない
+              row.status === 'screening'
+                ? fmtAge(reqs[0].created)
+                : `${statusOf(row)[0]} · ${fmtAge(reqs[0].created)}`,
+              'ask',
+            );
+
+          const looseCount = loose.length + orphans.length;
+          if (looseCount) {
+            nav.append(
+              el('h2', {
+                textContent: `ルールに結びつかない判断(${looseCount})`,
+              }),
+            );
+            let kind = null;
+            for (const r of loose) {
+              if (r.kind !== kind) {
+                kind = r.kind;
+                nav.append(
+                  el('h3', {
+                    textContent: `${KIND[kind] || kind} · ${loose.filter((x) => x.kind === kind).length} 件`,
+                  }),
+                );
+              }
               add(
                 r.id,
                 r.title,
-                `${KIND[r.kind] || r.kind} · ${fmtAge(r.created)}${r.session ? ' · 依頼を出したセッションあり' : ''}`,
+                '',
+                `${fmtAge(r.created)}${r.session ? ' · 依頼を出したセッションあり' : ''}`,
               );
+            }
+            if (orphans.length) {
+              nav.append(
+                el('h3', {
+                  textContent: `窓口に依頼が出ていない設計書 · ${orphans.length} 件`,
+                }),
+              );
+              for (const o of orphans)
+                add('spec:' + o.file, o.title, '', o.status, 'orphan');
+            }
           }
-          if (!n)
+
+          nav.append(
+            el('h2', {
+              textContent: `進行中のルール(いまは判断なし)(${quiet.length})`,
+            }),
+          );
+          for (const { row } of quiet)
+            add(
+              'rule:' + row.proposalId,
+              `#${row.number} ${row.name}`,
+              statusOf(row)[0],
+              row.jobId ? fmtAge(row.jobUpdatedAt) : '',
+            );
+
+          const note = el('p', { className: 'note board-note' });
+          if (board) note.append(`本番の状態: ${fmtTime(board.asOf)} の時点。`);
+          if (boardLoading) note.append(' 本番の状態を読み直しています…');
+          nav.append(note);
+          if (boardError)
             nav.append(
               el('p', {
-                className: 'empty',
-                textContent: '判断待ちはありません。',
+                className: 'err',
+                style: 'margin:0 20px 20px',
+                textContent: `本番の状態を読めませんでした: ${boardError}`,
               }),
             );
         }
@@ -659,17 +953,26 @@
               show(key);
               console.error(e);
             });
+          for (const { row, reqs } of model.asks)
+            menu.push({
+              label:
+                `#${row.number} ${row.name}: ${KIND[reqs[0].kind] || reqs[0].kind}`.slice(
+                  0,
+                  60,
+                ),
+              click: pick(reqs[0].id),
+            });
+          for (const r of model.loose)
+            menu.push({ label: r.title.slice(0, 60), click: pick(r.id) });
           for (const o of orphans)
             menu.push({
               label: ('[依頼なし] ' + o.title).slice(0, 60),
               click: pick('spec:' + o.file),
             });
-          for (const r of items)
-            menu.push({ label: r.title.slice(0, 60), click: pick(r.id) });
           if (menu.length) menu.push({ type: 'separator' });
           menu.push(
             { label: '一覧を開く', click: () => desktop.window.show() },
-            { label: '読み直す', click: () => refresh() },
+            { label: '読み直す', click: () => refreshAll() },
           );
           try {
             await desktop.tray.set({
@@ -715,6 +1018,34 @@
           } catch {}
         }
 
+        function firstKey() {
+          const a = model.asks[0];
+          if (a) return 'rule:' + a.row.proposalId;
+          if (model.loose[0]) return model.loose[0].id;
+          if (orphans[0]) return 'spec:' + orphans[0].file;
+          const q = model.quiet[0];
+          return q ? 'rule:' + q.row.proposalId : null;
+        }
+
+        function exists(key) {
+          if (!key) return false;
+          if (key.startsWith('rule:')) return Boolean(ruleEntry(key));
+          if (key.startsWith('spec:'))
+            return orphans.some((o) => 'spec:' + o.file === key);
+          return items.some((x) => x.id === key);
+        }
+
+        function redraw() {
+          buildModel();
+          renderList();
+          // 依頼を選んでいて、その依頼がルールにまとまったら、ルールの表示に移る
+          const owner = model.asks.find((a) =>
+            a.reqs.some((r) => r.id === selected),
+          );
+          if (owner) selected = 'rule:' + owner.row.proposalId;
+          show(exists(selected) ? selected : firstKey());
+        }
+
         async function refresh() {
           try {
             items = await loadInbox();
@@ -729,26 +1060,33 @@
             );
             return;
           }
-          renderList();
+          redraw();
           await updateTray();
           notifyNew();
-          const stillThere =
-            selected &&
-            (items.some((x) => x.id === selected) ||
-              orphans.some((o) => 'spec:' + o.file === selected));
-          if (stillThere) {
-            for (const b of document.querySelectorAll('.item'))
-              b.setAttribute(
-                'aria-current',
-                String(b.dataset.key === selected),
-              );
-            return;
+        }
+
+        async function refreshBoard() {
+          if (boardLoading) return;
+          boardLoading = true;
+          renderList();
+          try {
+            board = await loadBoard();
+            boardError = '';
+            try {
+              localStorage.setItem('board', JSON.stringify(board));
+            } catch {}
+          } catch (e) {
+            boardError = String(e.message || e);
+          } finally {
+            boardLoading = false;
           }
-          show(
-            stillThere
-              ? selected
-              : items[0]?.id || (orphans[0] && 'spec:' + orphans[0].file),
-          );
+          redraw();
+          await updateTray();
+        }
+
+        function refreshAll() {
+          refresh();
+          refreshBoard();
         }
 
         async function start() {
@@ -756,10 +1094,16 @@
           $('#app').hidden = false;
           notifyOk =
             (await desktop.permissions.state('notifications')) === 'granted';
-          $('#reload').onclick = () => refresh();
+          try {
+            board = JSON.parse(localStorage.getItem('board') || 'null');
+          } catch {}
+          $('#reload').onclick = () => refreshAll();
           await refresh();
+          refreshBoard();
           clearInterval(timer);
           timer = setInterval(refresh, POLL_MS);
+          clearInterval(boardTimer);
+          boardTimer = setInterval(refreshBoard, BOARD_MS);
         }
 
         function gate(text, label, action) {
