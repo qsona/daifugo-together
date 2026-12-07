@@ -9,6 +9,7 @@ import type {
   PendingCxJudgement,
   PendingLocalScreening,
   PendingSideJudgement,
+  PendingVerdictConfirmation,
   PipelineJob,
   ReconciliationDetail,
 } from '@daifugo/server';
@@ -28,7 +29,13 @@ function object(value: unknown): JsonObject | null {
 export type ScreeningListItem =
   | ({ stage: 'e6' } & PendingLocalScreening)
   | ({ stage: 'cx01' } & PendingCxJudgement)
-  | { stage: 'confirmation'; proposal: { id: string } };
+  | ({ stage: 'confirmation' } & PendingVerdictConfirmation);
+
+/** 確定を待つ項目 (Claude の判定を記録したあと、開発者の確定を待つもの)。 */
+export type ConfirmationListItem = Extract<
+  ScreeningListItem,
+  { stage: 'confirmation' }
+>;
 
 export type FetchLike = (
   input: URL,
@@ -96,6 +103,45 @@ export class FactoryAdminClient {
     const items = object(body)?.items;
     if (!Array.isArray(items)) throw new FactoryError('admin-api-shape');
     return items as ScreeningListItem[];
+  }
+
+  /**
+   * E6 の L3 の判定を記録する (POST /admin/proposals/:id/check)。サーバーが計算した
+   * 最終判定 (recorded のとき) と、記録の結果の status を返す。
+   */
+  async recordCheck(
+    proposalId: string,
+    payload: unknown,
+  ): Promise<{ status: string; finalVerdict: string | null }> {
+    const { body } = await this.#request(
+      `/admin/proposals/${encodeURIComponent(proposalId)}/check`,
+      { method: 'POST', body: payload },
+      (status) => status === 200 || status === 404 || status === 409,
+    );
+    const result = object(body);
+    const status = result?.status;
+    const finalVerdict = object(result?.result)?.finalVerdict;
+    return {
+      status: typeof status === 'string' ? status : 'unknown',
+      finalVerdict: typeof finalVerdict === 'string' ? finalVerdict : null,
+    };
+  }
+
+  /**
+   * CX-01 の AI の判定を記録する (POST /admin/proposals/:id/judge、`record_ai`)。
+   * 確定の操作 (`confirm_rejection` など) は、この関数からは送らない。
+   */
+  async recordAiJudgement(
+    proposalId: string,
+    payload: unknown,
+  ): Promise<string> {
+    const { body } = await this.#request(
+      `/admin/proposals/${encodeURIComponent(proposalId)}/judge`,
+      { method: 'POST', body: { action: 'record_ai', payload } },
+      (status) => status === 200 || status === 404 || status === 409,
+    );
+    const status = object(body)?.status;
+    return typeof status === 'string' ? status : 'unknown';
   }
 
   async claudePending(limit: number): Promise<PendingSideJudgement[]> {

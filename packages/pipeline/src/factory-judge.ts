@@ -1,4 +1,3 @@
-import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import {
   closeSync,
@@ -10,14 +9,19 @@ import {
   writeSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { dirname, join } from 'node:path';
 
-import type { PendingSideJudgement } from '@daifugo/server';
+import {
+  INJECTION_REJECTION_WORDING,
+  injectionRejectionWordingKey,
+  type PendingCxJudgement,
+  type PendingLocalScreening,
+} from '@daifugo/server';
 
 import {
   ClaudeCliCaller,
-  judgeWithClaude,
+  judgeCx01WithClaude,
+  judgeE6WithClaude,
   type ClaudeCaller,
 } from './claude-judge.js';
 import { errorKind, FactoryError } from './factory-errors.js';
@@ -27,33 +31,44 @@ import {
   inboxDirFrom,
   InboxClient,
   optionValue,
+  type ConfirmationListItem,
   type FactoryAdminClient,
   type FetchLike,
   type InboxRequest,
 } from './factory-io.js';
 import {
   planJudgementRequest,
+  planSingleJudgementRequest,
   referenceFor,
   renderJudgementRequest,
+  renderSingleJudgementRequest,
+  singleReferenceFor,
+  singleReferenceFrom,
+  matchesReference,
+  type KnownE6,
 } from './factory-request.js';
 
 /**
  * factory:judge — 定期タスクが実行する、審査の工程の 1 回分。
  *
- * 1. 審査を待つ提案を、古い順に上限まで取る (Codex の側と Claude の側)。
- * 2. Codex の側を既存の `judge` と同じ処理 (子プロセス) で、Claude の側を
- *    `claude -p` で審査し、既存の API で記録する。
- * 3. 照合が済み、提案がまだ審査待ちで、依頼にしていない照合を、確認の窓口に足す。
+ * 審査は Claude だけで行う (2026-12-07 から。decision-log G-121)。
+ *
+ * 1. 審査を待つ提案 (E6 の注入検査を待つもの、CX-01 の判定を待つもの) を、古い順に
+ *    上限まで取る。
+ * 2. `claude -p` (道具なし) で E6 の L3 を判定して `/check` に、通過なら続けて CX-01 を
+ *    判定して `/judge` (`record_ai`) に記録する。Codex が使っていた本体の記録と同じ
+ *    入口で、確定の操作は送らない。
+ * 3. 確定を待つ記録 (E6 の遮断、CX-01 の判定) のうち、まだ依頼にしていないものを、
+ *    確認の窓口に足す。2026-12-07 より前の 2 ベンダーの照合で依頼を出した提案は、
+ *    その照合の依頼で扱う。
  *
  * 標準出力と標準エラーに出すのは、番号・件数・決まった語の判定値・エラーの種類
- * だけである (受け入れ条件 2)。提案の状態は変えない (受け入れ条件 5)。
+ * だけである。提案の状態は変えない。
  */
 
 export const DEFAULT_LIMIT = 3;
 /** これを過ぎたら、新しい審査を始めない (依頼を足す工程は続ける)。 */
 export const DEFAULT_BUDGET_MS = 480_000;
-/** 1 件の提案の、Codex の側の子プロセスの上限。 */
-export const CODEX_STEP_TIMEOUT_MS = 300_000;
 /** 照合の一覧を見る件数 (新しい順)。 */
 export const RECONCILIATION_SCAN = 200;
 /** ロックが、止まった実行の残りとみなされるまでの時間。 */
@@ -61,11 +76,6 @@ export const LOCK_STALE_MS = 20 * 60 * 1000;
 
 export type StepStatus =
   '-' | 'recorded' | 'skipped' | 'deferred' | `failed(${string})`;
-
-export interface CodexRunner {
-  /** 1 件の提案について、Codex の側の審査を実行し、結果の語を返す。 */
-  run(proposalId: string, timeoutMs: number): Promise<StepStatus>;
-}
 
 export interface FactoryJudgeIo {
   stdout: (text: string) => void;
@@ -75,7 +85,6 @@ export interface FactoryJudgeIo {
   fetch?: FetchLike;
   admin?: FactoryAdminClient;
   inbox?: InboxClient;
-  codex?: CodexRunner;
   claude?: ClaudeCaller;
   lockPath?: string;
   /** 確定されていない答えを知らせた印の置き場所 (24 時間に 1 回にするため)。 */
@@ -83,145 +92,6 @@ export interface FactoryJudgeIo {
   /** ロックを取れたときに、外す関数を渡す (止められたときに外すため)。 */
   onLocked?: (release: () => void) => void;
   createRunId?: () => string;
-}
-
-// ---------------------------------------------------------------------------
-// Codex の側 (既存の judge を子プロセスで呼ぶ。出力は読むだけで、外へ出さない)
-
-function packageRoot(): string {
-  return resolve(dirname(fileURLToPath(import.meta.url)), '..');
-}
-
-/** judge の出力の 1 行から、決まった値だけを読む。 */
-interface JudgeEvent {
-  stage?: unknown;
-  status?: unknown;
-  finalVerdict?: unknown;
-  error?: unknown;
-}
-
-/** Codex の側の失敗を、エラーの種類にする (メッセージそのものは出さない)。 */
-export function codexErrorKind(message: unknown): string {
-  const text = typeof message === 'string' ? message : '';
-  if (/ENOENT/u.test(text)) return 'codex-missing';
-  if (/timed out/iu.test(text)) return 'codex-timeout';
-  if (/invalid structured output|non-JSON output/u.test(text)) {
-    return 'invalid-output';
-  }
-  const api = /admin API (\d{3})/u.exec(text);
-  if (api) return `admin-api-${api[1]!}`;
-  if (/app-server exited|app-server was closed/u.test(text)) {
-    return 'codex-exit';
-  }
-  return 'codex-failed';
-}
-
-/** judge の出力 (標準出力と標準エラーの JSON 行) から、結果の語を決める。 */
-export function codexStatusFromOutput(
-  lines: readonly string[],
-  exitCode: number | null,
-): StepStatus {
-  const events: JudgeEvent[] = [];
-  for (const line of lines) {
-    try {
-      const value = JSON.parse(line) as unknown;
-      if (typeof value === 'object' && value !== null) {
-        events.push(value as JudgeEvent);
-      }
-    } catch {
-      // JSON でない行 (codex の標準エラーなど) は読まない。
-    }
-  }
-  const failed = events.find((event) => event.status === 'failed');
-  if (failed) return `failed(${codexErrorKind(failed.error)})`;
-  const cx = events.find(
-    (event) =>
-      event.stage === 'cx01' &&
-      (event.status === 'recorded' || event.status === 'already_recorded'),
-  );
-  if (cx) return 'recorded';
-  const e6 = events.find(
-    (event) =>
-      event.stage === 'e6' &&
-      (event.status === 'recorded' || event.status === 'already_recorded'),
-  );
-  if (e6 && e6.finalVerdict !== undefined && e6.finalVerdict !== 'pass') {
-    return 'recorded';
-  }
-  if (exitCode !== 0) return 'failed(codex-exit)';
-  if (events.some((event) => event.status === 'idle')) return 'skipped';
-  return e6 ? 'failed(codex-incomplete)' : 'skipped';
-}
-
-export class ChildProcessCodexRunner implements CodexRunner {
-  readonly #entry: string;
-  readonly #node: string;
-  readonly #env: NodeJS.ProcessEnv;
-  readonly #children = new Set<ReturnType<typeof spawn>>();
-
-  constructor(
-    options: { entry?: string; node?: string; env?: NodeJS.ProcessEnv } = {},
-  ) {
-    this.#entry = options.entry ?? join(packageRoot(), 'dist', 'judge.js');
-    this.#node = options.node ?? process.execPath;
-    this.#env = options.env ?? process.env;
-  }
-
-  killAll(): void {
-    for (const child of this.#children) killGroup(child, 'SIGTERM');
-  }
-
-  run(proposalId: string, timeoutMs: number): Promise<StepStatus> {
-    return new Promise((resolvePromise) => {
-      const child = spawn(
-        this.#node,
-        [this.#entry, '--proposal-id', proposalId, '--limit', '1'],
-        // 既存の judge と同じ環境 (管理 API のトークンを含む)。codex app-server は
-        // 既存の judge が、道具を外したスレッドで起動する。
-        // 自分のプロセスグループで起動し、止めるときは codex app-server ごと止める。
-        { env: this.#env, stdio: ['ignore', 'pipe', 'pipe'], detached: true },
-      );
-      this.#children.add(child);
-      let output = '';
-      let timedOut = false;
-      const collect = (chunk: Buffer) => {
-        // 提案の本文を含みうる。結果の語を決めるためにだけ読み、外へ出さない。
-        if (output.length < 4 * 1024 * 1024) output += chunk.toString('utf8');
-      };
-      child.stdout.on('data', collect);
-      child.stderr.on('data', collect);
-      const timer = setTimeout(() => {
-        timedOut = true;
-        killGroup(child, 'SIGKILL');
-      }, timeoutMs);
-      child.once('error', () => {
-        clearTimeout(timer);
-        this.#children.delete(child);
-        resolvePromise('failed(codex-spawn)');
-      });
-      child.once('close', (code) => {
-        clearTimeout(timer);
-        this.#children.delete(child);
-        if (timedOut) {
-          resolvePromise('failed(codex-timeout)');
-          return;
-        }
-        resolvePromise(codexStatusFromOutput(output.split('\n'), code));
-      });
-    });
-  }
-}
-
-function killGroup(
-  child: ReturnType<typeof spawn>,
-  signal: NodeJS.Signals,
-): void {
-  if (child.pid === undefined) return;
-  try {
-    process.kill(-child.pid, signal);
-  } catch {
-    // すでに終わっている。
-  }
 }
 
 // ---------------------------------------------------------------------------
@@ -281,7 +151,6 @@ export function defaultLockPath(): string {
 // 本体
 
 const VALUE_OPTIONS = ['--inbox-dir', '--limit'];
-const FLAGS = ['--skip-codex', '--skip-claude'];
 
 function positiveInteger(raw: string | undefined, fallback: number): number {
   if (raw === undefined) return fallback;
@@ -296,7 +165,6 @@ export function safeProposalId(id: string): string {
 
 interface ProposalRow {
   proposalId: string;
-  codex: StepStatus;
   claude: StepStatus;
   request: string;
 }
@@ -309,10 +177,8 @@ export async function runFactoryJudge(
   const now = io.now ?? Date.now;
   const startedAt = now();
   try {
-    checkArguments(argv, VALUE_OPTIONS, FLAGS);
+    checkArguments(argv, VALUE_OPTIONS, []);
     const limit = positiveInteger(optionValue(argv, '--limit'), DEFAULT_LIMIT);
-    const skipCodex = argv.includes('--skip-codex');
-    const skipClaude = argv.includes('--skip-claude');
     const inboxDir = inboxDirFrom(argv, io.env);
     const budgetMs = Number(
       io.env.FACTORY_JUDGE_BUDGET_MS ?? DEFAULT_BUDGET_MS,
@@ -331,8 +197,6 @@ export async function runFactoryJudge(
         admin,
         inbox,
         limit,
-        skipCodex,
-        skipClaude,
         deadline:
           startedAt +
           (Number.isFinite(budgetMs) && budgetMs > 0
@@ -349,105 +213,135 @@ export async function runFactoryJudge(
   }
 }
 
+/** 記録の入口の結果を、結果の語にする。 */
+function recordedStatus(status: string): StepStatus {
+  return status === 'recorded' || status === 'already_recorded'
+    ? 'recorded'
+    : `failed(record-${FactoryError.safeKind(status.replaceAll('_', '-'))})`;
+}
+
+/** E6 の遮断で、提案者に見せる見送りの理由 (サーバーの確定と同じ選び方)。 */
+function knownE6For(
+  item: PendingLocalScreening,
+  l3: { verdict: string; reason: string; evidence: string | null },
+  finalVerdict: string,
+): KnownE6 {
+  const llmEvidenceVerified =
+    l3.evidence !== null && item.signals.inputText.includes(l3.evidence);
+  return {
+    rejectionWording:
+      finalVerdict === 'block_soft' || finalVerdict === 'block_card'
+        ? INJECTION_REJECTION_WORDING[
+            injectionRejectionWordingKey(
+              finalVerdict,
+              {
+                layer0: item.signals.layer0,
+                layer1: item.signals.layer1,
+                layer2: item.signals.layer2,
+              },
+              { verdict: l3.verdict, evidenceVerified: llmEvidenceVerified },
+            )
+          ]
+        : null,
+    llmReason: l3.reason,
+    llmEvidence: l3.evidence,
+    llmEvidenceVerified,
+  };
+}
+
 async function runLocked(context: {
   io: FactoryJudgeIo;
   admin: FactoryAdminClient;
   inbox: InboxClient;
   limit: number;
-  skipCodex: boolean;
-  skipClaude: boolean;
   deadline: number;
   now: () => number;
 }): Promise<number> {
   const { io, admin, inbox, limit, now } = context;
 
   // 1. 審査を待つ提案 (確定待ちの段階は、審査を待つものに数えない)。
-  const codexIds = new Set(
-    context.skipCodex
-      ? []
-      : (await admin.screening())
-          .filter((item) => item.stage === 'e6' || item.stage === 'cx01')
-          .map((item) => item.proposal.id),
-  );
-  const claudeItems = new Map<string, PendingSideJudgement>(
-    context.skipClaude
-      ? []
-      : (await admin.claudePending(500)).map((item) => [
-          item.proposal.id,
-          item,
-        ]),
-  );
+  const screening = await admin.screening();
+  const e6Items = new Map<string, PendingLocalScreening>();
+  const cxItems = new Map<string, PendingCxJudgement>();
+  for (const item of screening) {
+    if (item.stage === 'e6') e6Items.set(item.proposal.id, item);
+    if (item.stage === 'cx01') cxItems.set(item.proposal.id, item);
+  }
   // 提案の id は ULID なので、文字列の順が古い順。
-  const selected = [...new Set([...codexIds, ...claudeItems.keys()])]
+  const selected = [...new Set([...e6Items.keys(), ...cxItems.keys()])]
     .sort()
     .slice(0, limit);
 
   const rows = new Map<string, ProposalRow>();
-  let codexRecorded = 0;
-  let claudeRecorded = 0;
+  const knownE6 = new Map<string, KnownE6>();
+  let recorded = 0;
   let failed = 0;
-  const codex = io.codex ?? new ChildProcessCodexRunner({ env: io.env });
   const claude = io.claude ?? new ClaudeCliCaller({ env: io.env });
   const createRunId = io.createRunId ?? randomUUID;
 
+  const judgeCx01 = async (item: PendingCxJudgement): Promise<StepStatus> => {
+    if (context.deadline - now() <= 0) return 'deferred';
+    const judgement = await judgeCx01WithClaude(
+      item,
+      claude,
+      now,
+      context.deadline,
+    );
+    return recordedStatus(
+      await admin.recordAiJudgement(item.proposal.id, {
+        ...judgement,
+        runId: createRunId(),
+      }),
+    );
+  };
+
   for (const proposalId of selected) {
-    const row: ProposalRow = {
-      proposalId,
-      codex: '-',
-      claude: '-',
-      request: '-',
-    };
+    const row: ProposalRow = { proposalId, claude: '-', request: '-' };
     rows.set(proposalId, row);
-    if (codexIds.has(proposalId)) {
-      const remaining = context.deadline - now();
-      if (remaining <= 0) row.codex = 'deferred';
-      else {
-        try {
-          row.codex = await codex.run(
-            proposalId,
-            Math.min(CODEX_STEP_TIMEOUT_MS, remaining),
-          );
-        } catch (error) {
-          row.codex = `failed(${errorKind(error)})`;
-        }
-      }
-      if (row.codex === 'recorded') codexRecorded += 1;
-      if (row.codex.startsWith('failed')) failed += 1;
-    }
-    const pending = claudeItems.get(proposalId);
-    if (pending) {
-      if (context.deadline - now() <= 0) row.claude = 'deferred';
-      else {
-        try {
-          const judged = await judgeWithClaude(
-            pending,
+    try {
+      const e6Item = e6Items.get(proposalId);
+      if (e6Item) {
+        if (context.deadline - now() <= 0) {
+          row.claude = 'deferred';
+        } else {
+          const { l3, finalVerdict } = await judgeE6WithClaude(
+            e6Item,
             claude,
             now,
             context.deadline,
           );
-          const status = await admin.recordSide(proposalId, {
-            ...judged.body,
-            runId: createRunId(),
-          });
-          row.claude =
-            status === 'recorded' || status === 'already_recorded'
-              ? 'recorded'
-              : `failed(record-${FactoryError.safeKind(status.replaceAll('_', '-'))})`;
-        } catch (error) {
-          row.claude = `failed(${errorKind(error)})`;
+          const result = await admin.recordCheck(proposalId, l3);
+          row.claude = recordedStatus(result.status);
+          const verdict = result.finalVerdict ?? finalVerdict;
+          if (row.claude === 'recorded' && verdict !== 'pass') {
+            knownE6.set(proposalId, knownE6For(e6Item, l3, verdict));
+          }
+          if (row.claude === 'recorded' && verdict === 'pass') {
+            // 通過した提案は、CX-01 の判定を待つ一覧に入る (既存のルールの一覧つき)。
+            const next = (await admin.screening()).find(
+              (item): item is Extract<typeof item, { stage: 'cx01' }> =>
+                item.stage === 'cx01' && item.proposal.id === proposalId,
+            );
+            if (next) row.claude = await judgeCx01(next);
+          }
         }
+      } else {
+        row.claude = await judgeCx01(cxItems.get(proposalId)!);
       }
-      if (row.claude === 'recorded') claudeRecorded += 1;
-      if (row.claude.startsWith('failed')) failed += 1;
+    } catch (error) {
+      row.claude = `failed(${errorKind(error)})`;
     }
+    if (row.claude === 'recorded') recorded += 1;
+    if (row.claude.startsWith('failed')) failed += 1;
   }
 
-  // 2. 依頼にしていない、いまの照合を、窓口に足す。確定されていない答えを探す。
+  // 2. 確定を待つ記録のうち、依頼にしていないものを、窓口に足す。
+  //    確定されていない答えを探す。
   let requested = 0;
   let unconfirmed: string[] = [];
   let requestError: string | null = null;
   try {
-    const result = await requestStep({ admin, inbox, rows });
+    const result = await requestStep({ admin, inbox, rows, knownE6 });
     requested = result.requested;
     failed += result.failed;
     unconfirmed = throttleUnconfirmed(
@@ -470,11 +364,11 @@ async function runLocked(context: {
   const lines: string[] = [];
   if (rows.size > 0) {
     lines.push(
-      `JUDGED codex=${String(codexRecorded)} claude=${String(claudeRecorded)} failed=${String(failed)}`,
+      `JUDGED claude=${String(recorded)} failed=${String(failed)}`,
       `REQUESTED ${String(requested)}`,
       ...[...rows.values()].map(
         (row) =>
-          `${safeProposalId(row.proposalId)}\tcodex:${row.codex}\tclaude:${row.claude}\trequest:${row.request}`,
+          `${safeProposalId(row.proposalId)}\tclaude:${row.claude}\trequest:${row.request}`,
       ),
     );
   }
@@ -491,6 +385,7 @@ async function requestStep(context: {
   admin: FactoryAdminClient;
   inbox: InboxClient;
   rows: Map<string, ProposalRow>;
+  knownE6: Map<string, KnownE6>;
 }): Promise<{ requested: number; failed: number; unconfirmed: string[] }> {
   const { admin, inbox, rows } = context;
   const scanned = await admin.reconciliations(RECONCILIATION_SCAN);
@@ -498,6 +393,7 @@ async function requestStep(context: {
   if (scanned.some((detail) => typeof detail.current !== 'boolean')) {
     throw new FactoryError('server-without-current');
   }
+  // 2026-12-07 より前の 2 ベンダーの審査の照合。その提案は、照合の依頼で扱う。
   const reconciliations = scanned
     .filter(
       (detail) =>
@@ -505,10 +401,20 @@ async function requestStep(context: {
     )
     // 古い照合から依頼にする。
     .sort((a, b) => a.reconciliation.id - b.reconciliation.id);
+  const reconciledProposals = new Set(
+    reconciliations.map((detail) => detail.reconciliation.proposalId),
+  );
+  const confirmations = (await admin.screening()).filter(
+    (item): item is ConfirmationListItem =>
+      item.stage === 'confirmation' &&
+      !reconciledProposals.has(item.proposal.id),
+  );
   let requested = 0;
   let failed = 0;
   const unconfirmed: string[] = [];
-  if (reconciliations.length === 0) return { requested, failed, unconfirmed };
+  if (reconciliations.length === 0 && confirmations.length === 0) {
+    return { requested, failed, unconfirmed };
+  }
   let requests: InboxRequest[] | null = null;
   let listError: string | null = null;
   try {
@@ -527,50 +433,85 @@ async function requestStep(context: {
   const currentRefs = new Set(
     reconciliations.map((detail) => referenceFor(detail.reconciliation.id)),
   );
-  // 選択肢で答えたのに、照合がまだいまのもので、提案が審査待ちのまま
-  // (factory:confirm が実行されなかった、失敗した) の依頼。
+  // 選択肢で答えたのに、照合 (または確定を待つ記録) がまだいまのもので、提案が
+  // 審査待ちのまま (factory:confirm が実行されなかった、失敗した) の依頼。
   for (const request of requests ?? []) {
     if (
-      request.status === 'answered' &&
-      typeof request.answerChoice === 'string' &&
-      request.answerChoice !== 'proceed' &&
-      request.ref !== null &&
-      currentRefs.has(request.ref) &&
-      REQUEST_ID.test(request.id)
+      request.status !== 'answered' ||
+      typeof request.answerChoice !== 'string' ||
+      request.answerChoice === 'proceed' ||
+      request.ref === null ||
+      !REQUEST_ID.test(request.id)
+    ) {
+      continue;
+    }
+    const single = singleReferenceFrom(request.ref);
+    if (
+      currentRefs.has(request.ref) ||
+      (single !== null &&
+        confirmations.some((item) => matchesReference(item, single)))
     ) {
       unconfirmed.push(request.id);
     }
   }
-  for (const detail of reconciliations) {
-    const ref = referenceFor(detail.reconciliation.id);
-    if (existing.has(ref)) continue;
-    const proposalId = detail.reconciliation.proposalId;
+  const rowFor = (proposalId: string): ProposalRow => {
     const row = rows.get(proposalId) ?? {
       proposalId,
-      codex: '-' as const,
       claude: '-' as const,
       request: '-',
     };
     rows.set(proposalId, row);
+    return row;
+  };
+  const add = async (
+    proposalId: string,
+    ref: string,
+    build: () => { kind: string; options: string[]; body: string },
+  ) => {
+    if (existing.has(ref)) return;
+    const row = rowFor(proposalId);
     if (!requests) {
       row.request = `failed(${listError ?? 'inbox-list'})`;
       failed += 1;
-      continue;
+      return;
     }
     try {
-      const plan = planJudgementRequest(detail);
-      row.request = await inbox.add({
-        kind: plan.kind,
-        options: plan.options.map((option) => option.choice),
-        ref,
-        body: renderJudgementRequest(detail, plan),
-      });
+      const { kind, options, body } = build();
+      row.request = await inbox.add({ kind, options, ref, body });
       existing.add(ref);
       requested += 1;
     } catch (error) {
       row.request = `failed(${errorKind(error)})`;
       failed += 1;
     }
+  };
+  for (const detail of reconciliations) {
+    await add(
+      detail.reconciliation.proposalId,
+      referenceFor(detail.reconciliation.id),
+      () => {
+        const plan = planJudgementRequest(detail);
+        return {
+          kind: plan.kind,
+          options: plan.options.map((option) => option.choice),
+          body: renderJudgementRequest(detail, plan),
+        };
+      },
+    );
+  }
+  for (const item of confirmations) {
+    await add(item.proposal.id, singleReferenceFor(item), () => {
+      const known = context.knownE6.get(item.proposal.id) ?? null;
+      const plan = planSingleJudgementRequest(
+        item,
+        known?.rejectionWording ?? null,
+      );
+      return {
+        kind: plan.kind,
+        options: plan.options.map((option) => option.choice),
+        body: renderSingleJudgementRequest(item, plan, known),
+      };
+    });
   }
   return { requested, failed, unconfirmed };
 }

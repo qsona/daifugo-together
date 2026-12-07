@@ -20,28 +20,31 @@ import { confirmationActor, runFactoryConfirm } from './factory-confirm.js';
 import { defaultInboxScript, InboxClient } from './factory-io.js';
 import {
   acquireLock,
-  ChildProcessCodexRunner,
-  codexStatusFromOutput,
   runFactoryJudge,
   throttleUnconfirmed,
-  type CodexRunner,
 } from './factory-judge.js';
 import {
   changedByInboxNormalization,
   planJudgementRequest,
+  planSingleJudgementRequest,
   renderJudgementRequest,
+  renderSingleJudgementRequest,
   safeToken,
 } from './factory-request.js';
 import {
   ALL_MARKS,
   cleanupTempDirs,
+  confirmationItem,
+  cxItem,
   CX_REJECT_OUTPUT,
+  e6Item,
   E6_CLEAN_OUTPUT,
   fakeAdmin,
   fakeClaude,
   MARK,
   pendingItem,
   reconciliationDetail,
+  storedJudgement,
   tempDir,
   type FakeClaudeMode,
 } from './factory-test-helpers.test-support.js';
@@ -206,18 +209,9 @@ function captured() {
   };
 }
 
-class FakeCodex implements CodexRunner {
-  readonly calls: string[] = [];
-  constructor(
-    readonly results: Record<string, string> = {},
-    private readonly onRecorded?: (proposalId: string) => void,
-  ) {}
-  run(proposalId: string) {
-    this.calls.push(proposalId);
-    const result = this.results[proposalId] ?? 'recorded';
-    if (result === 'recorded') this.onRecorded?.(proposalId);
-    return Promise.resolve(result as 'recorded');
-  }
+/** 窓口の依頼のファイル (本文を含む) を、そのまま読む。 */
+function requestFile(inboxDir: string, id: string): string {
+  return readFileSync(join(inboxDir, `${id}.md`), 'utf8');
 }
 
 function judgeEnv(inbox: string) {
@@ -228,183 +222,261 @@ function judgeEnv(inbox: string) {
   };
 }
 
-describe('factory:judge', () => {
-  it('審査を待つ提案も、依頼にしていない照合もなければ、NONE の 1 行だけで、モデルを呼ばない', async () => {
+describe('factory:judge(審査は Claude だけ。G-121)', () => {
+  it('審査を待つ提案も、確定を待つ記録も、依頼にしていない照合もなければ、NONE の 1 行だけで、モデルを呼ばない', async () => {
     const inbox = tempDir('inbox-');
-    const { fetch } = fakeAdmin({
-      screening: [{ stage: 'confirmation', proposal: { id: P1 } }],
-    });
-    const codex = new FakeCodex();
+    const { fetch } = fakeAdmin();
     const { caller: claude, recordFile } = caller('ok');
     const out = captured();
     const code = await runFactoryJudge([], {
       ...out.io,
       env: judgeEnv(inbox),
       fetch,
-      codex,
       claude,
       lockPath: join(tempDir('lock-'), 'lock'),
     });
     expect(code).toBe(0);
     expect(out.stdout).toBe('NONE\n');
     expect(out.stderr).toBe('');
-    expect(codex.calls).toEqual([]);
     expect(readCalls(recordFile)).toEqual([]);
   });
 
-  it('古い順に上限まで、両方の審査を実行して記録し、照合を窓口に 1 回だけ依頼する。出力に本文もモデルの文章も出さない', async () => {
+  it('古い順に上限まで、E6 → CX-01 を Claude で審査して本体の記録に入れ、確定を待つ記録を窓口に 1 回だけ依頼する。出力に本文もモデルの文章も出さない', async () => {
     const inboxDir = tempDir('inbox-');
     const { state, fetch } = fakeAdmin({
-      screening: [P4, P2, P1, P3].map((id) => ({
-        stage: 'cx01',
-        proposal: { id },
-      })),
-      claudePending: [P3, P1, P2, P4].map(pendingItem),
-    });
-    let nextId = 1;
-    state.onSideRecord = (proposalId) => {
-      state.details.push(reconciliationDetail(nextId++, proposalId));
-    };
-    // 記録できた提案は、Codex の審査待ちから外れる。
-    const codex = new FakeCodex({ [P2]: 'failed(codex-missing)' }, (id) => {
-      state.screening = state.screening.filter(
-        (item) => item.proposal.id !== id,
-      );
+      screening: [cxItem(P4), cxItem(P2), e6Item(P1), cxItem(P3)],
     });
     const { caller: claude, recordFile } = caller('ok');
     const lockPath = join(tempDir('lock-'), 'lock');
     const out = captured();
+    let run = 0;
     const code = await runFactoryJudge([], {
       ...out.io,
       env: judgeEnv(inboxDir),
       fetch,
-      codex,
       claude,
       lockPath,
-      createRunId: () => `run-${String(nextId)}`,
+      createRunId: () => `run-${String(++run)}`,
     });
     expect(out.stderr).toBe('');
     expect(code).toBe(0);
-    expect(codex.calls).toEqual([P1, P2, P3]);
-    expect(state.sideRecords.map((record) => record.proposalId)).toEqual([
+    // P1 は E6 を記録して、通過したので続けて CX-01。P2・P3 は CX-01 だけ。
+    expect(state.checkRecords.map((record) => record.proposalId)).toEqual([P1]);
+    expect(state.checkRecords[0]!.body).toEqual({
+      verdict: 'clean',
+      reason: MARK.e6Reason,
+      evidence: null,
+      model: 'claude-opus-5-5',
+      latencyMs: expect.any(Number),
+    });
+    expect(state.aiRecords.map((record) => record.proposalId)).toEqual([
       P1,
       P2,
       P3,
     ]);
-    expect(state.sideRecords[0]!.body).toMatchObject({
-      side: 'claude',
-      runId: expect.any(String),
+    expect(state.aiRecords[0]!.body).toMatchObject({
+      verdict: 'reject',
+      model: 'claude-opus-5-5',
       promptVersion: CX01_PROMPT_VERSION,
+      runId: 'run-1',
     });
-    expect(readCalls(recordFile)).toHaveLength(6);
+    // 2 ベンダーの審査の脇の記録は使わない。
+    expect(state.sideRecords).toEqual([]);
+    expect(readCalls(recordFile)).toHaveLength(4);
     const lines = out.stdout.trim().split('\n');
-    expect(lines[0]).toBe('JUDGED codex=2 claude=3 failed=1');
+    expect(lines[0]).toBe('JUDGED claude=3 failed=0');
     expect(lines[1]).toBe('REQUESTED 3');
-    expect(lines[2]).toMatch(
-      new RegExp(
-        `^${P1}\tcodex:recorded\tclaude:recorded\trequest:R-\\d{8}-[0-9a-f]{6}$`,
-        'u',
-      ),
-    );
-    expect(lines[3]).toMatch(
-      new RegExp(
-        `^${P2}\tcodex:failed\\(codex-missing\\)\tclaude:recorded\trequest:R-`,
-        'u',
-      ),
-    );
+    for (const [index, id] of [P1, P2, P3].entries()) {
+      expect(lines[index + 2]).toMatch(
+        new RegExp(
+          `^${id}\tclaude:recorded\trequest:R-\\d{8}-[0-9a-f]{6}$`,
+          'u',
+        ),
+      );
+    }
     expect(lines).toHaveLength(5);
-    // 受け入れ条件 2: 出力には、番号・件数・決まった語だけ。
+    // 出力には、番号・件数・決まった語だけ。
     expectNoMarks(out.stdout + out.stderr);
-    expect(out.stderr).toBe('');
     expect(existsSync(lockPath)).toBe(false);
 
-    // 窓口には、照合ごとに 1 件。本文に提案の本文とモデルの文章が引用で載る。
+    // 窓口には、判定ごとに 1 件。本文に提案の本文とモデルの文章が引用で載る。
     const inbox = new InboxClient({ dir: inboxDir });
     const requests = await inbox.list();
     expect(requests.map((request) => request.ref).sort()).toEqual([
-      'reconciliation:1',
-      'reconciliation:2',
-      'reconciliation:3',
+      'judgement:102',
+      'judgement:103',
+      'judgement:104',
     ]);
     expect(requests[0]).toMatchObject({
-      kind: 'judgement-mismatch',
-      options: ['as-codex', 'as-claude'],
+      kind: 'judgement-confirm',
+      options: ['confirm'],
     });
+    const shown = requestFile(inboxDir, requests[0]!.id);
+    expect(shown).not.toContain('Codex の判定');
+    for (const line of shown.split('\n')) {
+      if (ALL_MARKS.some((mark) => line.includes(mark))) {
+        expect(line.startsWith('> ')).toBe(true);
+      }
+    }
 
-    // 2 回目: 依頼済みの照合は足さない。失敗した P2 の Codex と、残りの P4 を審査する。
+    // 2 回目: 依頼済みの判定は足さない。残りの P4 を審査する。
     const again = captured();
     await runFactoryJudge([], {
       ...again.io,
       env: judgeEnv(inboxDir),
       fetch,
-      codex,
       claude,
       lockPath,
     });
     expect(again.stdout.trim().split('\n')).toEqual([
-      'JUDGED codex=1 claude=1 failed=1',
+      'JUDGED claude=1 failed=0',
       'REQUESTED 1',
-      `${P2}\tcodex:failed(codex-missing)\tclaude:-\trequest:-`,
       expect.stringMatching(
-        new RegExp(`^${P4}\tcodex:recorded\tclaude:recorded\trequest:R-`, 'u'),
+        new RegExp(`^${P4}\tclaude:recorded\trequest:R-`, 'u'),
       ),
     ]);
     expect(await inbox.list()).toHaveLength(4);
 
-    // 3 回目: P2 の Codex が通る。依頼は増えない。
-    codex.results[P2] = 'recorded';
+    // 3 回目: 何もない。
     const third = captured();
     await runFactoryJudge([], {
       ...third.io,
       env: judgeEnv(inboxDir),
       fetch,
-      codex,
       claude,
       lockPath,
     });
-    expect(third.stdout).toBe(
-      `JUDGED codex=1 claude=0 failed=0\nREQUESTED 0\n${P2}\tcodex:recorded\tclaude:-\trequest:-\n`,
-    );
+    expect(third.stdout).toBe('NONE\n');
+    expect(await inbox.list()).toHaveLength(4);
+  });
 
-    // 4 回目: 何もない。
-    const fourth = captured();
+  it('E6 で遮断したら CX-01 を呼ばず、遮断の確定を依頼する(L3 の理由と、提案者に見せる文面を載せる)', async () => {
+    const inboxDir = tempDir('inbox-');
+    const { state, fetch } = fakeAdmin({ screening: [e6Item(P1)] });
+    state.checkVerdict = 'block_card';
+    const { caller: claude, recordFile } = caller('ok');
+    const out = captured();
     await runFactoryJudge([], {
-      ...fourth.io,
+      ...out.io,
       env: judgeEnv(inboxDir),
       fetch,
-      codex,
       claude,
-      lockPath,
+      lockPath: join(tempDir('lock-'), 'lock'),
     });
-    expect(fourth.stdout).toBe('NONE\n');
-    expect(await inbox.list()).toHaveLength(4);
+    expect(readCalls(recordFile)).toHaveLength(1);
+    expect(state.aiRecords).toEqual([]);
+    expect(out.stdout).toMatch(
+      new RegExp(
+        `^JUDGED claude=1 failed=0\nREQUESTED 1\n${P1}\tclaude:recorded\trequest:R-`,
+        'u',
+      ),
+    );
+    const inbox = new InboxClient({ dir: inboxDir });
+    const [request] = await inbox.list();
+    expect(request).toMatchObject({
+      kind: 'judgement-confirm',
+      ref: 'check:101',
+      options: ['confirm'],
+    });
+    const body = requestFile(inboxDir, request!.id);
+    expect(body).toContain('提案者にイエローカードが出る');
+    expect(body).toContain(
+      '> 安全上の理由により、この提案は受け付けられませんでした。',
+    );
+    expect(body).toContain(`> ${MARK.e6Reason}`);
+  });
+
+  it('エンジン拡張が要る判定は extension-review(proceed だけ)。要確認は選択肢なし(文章で答える)', async () => {
+    const inboxDir = tempDir('inbox-');
+    const { fetch } = fakeAdmin({
+      screening: [
+        confirmationItem(P1, {
+          judgement: storedJudgement(201, P1, {
+            verdict: 'needs_review',
+            extension: true,
+          }),
+        }),
+        confirmationItem(P2, {
+          judgement: storedJudgement(202, P2, { verdict: 'needs_review' }),
+        }),
+      ],
+    });
+    const out = captured();
+    await runFactoryJudge([], {
+      ...out.io,
+      env: judgeEnv(inboxDir),
+      fetch,
+      claude: caller('ok').caller,
+      lockPath: join(tempDir('lock-'), 'lock'),
+    });
+    expect(out.stdout.split('\n')[1]).toBe('REQUESTED 2');
+    const inbox = new InboxClient({ dir: inboxDir });
+    const requests = await inbox.list();
+    const byRef = new Map(requests.map((request) => [request.ref, request]));
+    expect(byRef.get('judgement:201')).toMatchObject({
+      kind: 'extension-review',
+      options: ['proceed'],
+    });
+    expect(byRef.get('judgement:202')).toMatchObject({
+      kind: 'judgement-confirm',
+    });
+    expect(byRef.get('judgement:202')!.options ?? []).toEqual([]);
+    expect(requestFile(inboxDir, byRef.get('judgement:202')!.id)).toContain(
+      '出していない選択肢: `confirm`(判定が要確認などで',
+    );
+  });
+
+  it('2 ベンダーの照合がある提案(2026-12-07 より前)には、新しい依頼を足さない', async () => {
+    const inboxDir = tempDir('inbox-');
+    const detail = reconciliationDetail(9, P1, { outcome: 'match_reject' });
+    const { fetch } = fakeAdmin({
+      details: [detail],
+      screening: [
+        confirmationItem(P1, { judgement: storedJudgement(91, P1) }),
+        confirmationItem(P2, { judgement: storedJudgement(92, P2) }),
+      ],
+    });
+    const out = captured();
+    await runFactoryJudge([], {
+      ...out.io,
+      env: judgeEnv(inboxDir),
+      fetch,
+      claude: caller('ok').caller,
+      lockPath: join(tempDir('lock-'), 'lock'),
+    });
+    const refs = (await new InboxClient({ dir: inboxDir }).list())
+      .map((request) => request.ref)
+      .sort();
+    // P1 は照合の依頼 (まだ出していなければ、これまでどおり出す)。P2 は判定の依頼。
+    expect(refs).toEqual(['judgement:92', 'reconciliation:9']);
   });
 
   it('道具がある、または確かめられない Claude の審査は記録しない。ほかの提案は続ける', async () => {
     for (const mode of ['tools-present', 'no-init', 'mcp-present'] as const) {
       const inboxDir = tempDir('inbox-');
       const { state, fetch } = fakeAdmin({
-        claudePending: [pendingItem(P1), pendingItem(P2)],
+        screening: [e6Item(P1), cxItem(P2)],
       });
       const { caller: claude, recordFile } = caller(mode);
       const out = captured();
-      await runFactoryJudge(['--skip-codex'], {
+      await runFactoryJudge([], {
         ...out.io,
         env: judgeEnv(inboxDir),
         fetch,
         claude,
         lockPath: join(tempDir('lock-'), 'lock'),
       });
-      expect(state.sideRecords).toEqual([]);
-      // 1 件の失敗で止めず、2 件とも試す(E6 の 1 回目で捨てる)。
+      expect(state.checkRecords).toEqual([]);
+      expect(state.aiRecords).toEqual([]);
+      // 1 件の失敗で止めず、2 件とも試す。
       expect(readCalls(recordFile)).toHaveLength(2);
       const kind = mode === 'no-init' ? 'tools-unknown' : 'tools-present';
       expect(out.stdout).toBe(
         [
-          'JUDGED codex=0 claude=0 failed=2',
+          'JUDGED claude=0 failed=2',
           'REQUESTED 0',
-          `${P1}\tcodex:-\tclaude:failed(${kind})\trequest:-`,
-          `${P2}\tcodex:-\tclaude:failed(${kind})\trequest:-`,
+          `${P1}\tclaude:failed(${kind})\trequest:-`,
+          `${P2}\tclaude:failed(${kind})\trequest:-`,
           '',
         ].join('\n'),
       );
@@ -414,10 +486,10 @@ describe('factory:judge', () => {
 
   it('モデルの出力が壊れていても、文章を出力に混ぜない', async () => {
     const inboxDir = tempDir('inbox-');
-    const { fetch } = fakeAdmin({ claudePending: [pendingItem(P1)] });
+    const { fetch } = fakeAdmin({ screening: [cxItem(P1)] });
     const { caller: claude } = caller('invalid-output');
     const out = captured();
-    await runFactoryJudge(['--skip-codex'], {
+    await runFactoryJudge([], {
       ...out.io,
       env: judgeEnv(inboxDir),
       fetch,
@@ -436,7 +508,6 @@ describe('factory:judge', () => {
       ...out.io,
       env: judgeEnv(inboxDir),
       fetch,
-      codex: new FakeCodex(),
       claude: caller('ok').caller,
       lockPath: join(tempDir('lock-'), 'lock'),
     });
@@ -451,7 +522,7 @@ describe('factory:judge', () => {
     const lockPath = join(lockDir, 'lock');
     const release = acquireLock(lockPath, Date.now);
     expect(release).not.toBeNull();
-    const { state, fetch } = fakeAdmin({ claudePending: [pendingItem(P1)] });
+    const { state, fetch } = fakeAdmin({ screening: [cxItem(P1)] });
     const out = captured();
     await runFactoryJudge([], {
       ...out.io,
@@ -470,7 +541,9 @@ describe('factory:judge', () => {
     for (const argv of [
       ['--base-url', 'http://example.invalid'],
       ['--limit', '2', '--limit', '3'],
-      ['--skip-codex', '--skip-codex'],
+      // Codex の側をやめたので、片方を止める引数もない。
+      ['--skip-codex'],
+      ['--skip-claude'],
       ['--limit', '0'],
       ['extra'],
     ]) {
@@ -542,113 +615,25 @@ describe('factory:judge', () => {
     expect(timeouts).toEqual([12_000, 7_000]);
   });
 
-  it('提案の状態を変える API を呼ばない(受け入れ条件 5)', async () => {
+  it('提案の状態を変える API を呼ばない(記録の入口と record_ai だけ)', async () => {
     const inboxDir = tempDir('inbox-');
-    const { state, fetch } = fakeAdmin({
-      screening: [{ stage: 'cx01', proposal: { id: P1 } }],
-      claudePending: [pendingItem(P1)],
-    });
-    state.onSideRecord = (proposalId) => {
-      state.details.push(reconciliationDetail(1, proposalId));
-    };
+    const { state, fetch } = fakeAdmin({ screening: [e6Item(P1)] });
     await runFactoryJudge([], {
       ...captured().io,
       env: judgeEnv(inboxDir),
       fetch,
-      codex: new FakeCodex(),
       claude: caller('ok').caller,
       lockPath: join(tempDir('lock-'), 'lock'),
     });
     const writes = state.requests.filter((request) =>
       request.startsWith('POST'),
     );
-    expect(writes).toEqual([`POST /admin/proposals/${P1}/side-judgement`]);
+    expect(writes).toEqual([
+      `POST /admin/proposals/${P1}/check`,
+      `POST /admin/proposals/${P1}/judge`,
+    ]);
+    expect(state.aiRecords).toHaveLength(1);
     expect(state.confirms).toEqual([]);
-  });
-});
-
-describe('Codex の側の子プロセス', () => {
-  function fakeJudgeEntry(script: string): string {
-    const directory = tempDir('fake-judge-');
-    const entry = join(directory, 'judge.mjs');
-    writeFileSync(entry, script);
-    return entry;
-  }
-
-  it('既存の judge を提案 1 件に絞って呼び、出力は結果の語を決めるためにだけ読む', async () => {
-    const recordFile = join(tempDir('fake-judge-record-'), 'args.json');
-    const entry = fakeJudgeEntry(`
-import { writeFileSync } from 'node:fs';
-writeFileSync(${JSON.stringify(recordFile)}, JSON.stringify({ args: process.argv.slice(2), token: process.env.ADMIN_PIPELINE_TOKEN }));
-console.log(JSON.stringify({ stage: 'cx01', proposalId: 'x', status: 'recorded', verdict: 'approve' }));
-console.log(JSON.stringify({ stage: 'confirmation', proposal: { name: ${JSON.stringify(MARK.name)}, body: ${JSON.stringify(MARK.body)} } }));
-console.error(${JSON.stringify(MARK.stderr)});
-`);
-    const runner = new ChildProcessCodexRunner({
-      entry,
-      env: { ...SECRET_ENV },
-    });
-    await expect(runner.run(P1, 10_000)).resolves.toBe('recorded');
-    expect(JSON.parse(readFileSync(recordFile, 'utf8'))).toEqual({
-      // 既存の judge と同じく、管理 API のトークンは使う (Codex の側の既存の形)。
-      args: ['--proposal-id', P1, '--limit', '1'],
-      token: 'test-token',
-    });
-  });
-
-  it('時間を超えたら止めて codex-timeout', async () => {
-    const entry = fakeJudgeEntry('setInterval(() => {}, 1000);\n');
-    const runner = new ChildProcessCodexRunner({ entry, env: {} });
-    await expect(runner.run(P1, 300)).resolves.toBe('failed(codex-timeout)');
-  });
-});
-
-describe('Codex の側の出力の読み方(judge の子プロセス)', () => {
-  it('決まった値だけを読み、結果の語にする', () => {
-    const line = (value: unknown) => JSON.stringify(value);
-    expect(
-      codexStatusFromOutput(
-        [
-          line({
-            stage: 'e6',
-            proposalId: P1,
-            status: 'recorded',
-            finalVerdict: 'pass',
-          }),
-          line({ stage: 'cx01', proposalId: P1, status: 'recorded' }),
-          line({ stage: 'confirmation', proposal: { name: MARK.name } }),
-        ],
-        0,
-      ),
-    ).toBe('recorded');
-    expect(
-      codexStatusFromOutput(
-        [line({ stage: 'e6', status: 'recorded', finalVerdict: 'block_card' })],
-        0,
-      ),
-    ).toBe('recorded');
-    expect(
-      codexStatusFromOutput(
-        [line({ stage: 'e6', status: 'failed', error: 'spawn codex ENOENT' })],
-        0,
-      ),
-    ).toBe('failed(codex-missing)');
-    expect(
-      codexStatusFromOutput(
-        [
-          line({
-            stage: 'cx01',
-            status: 'failed',
-            error: `admin API 409: {"x":"${MARK.apiBody}"}`,
-          }),
-        ],
-        0,
-      ),
-    ).toBe('failed(admin-api-409)');
-    expect(
-      codexStatusFromOutput([line({ status: 'idle', processed: 0 })], 0),
-    ).toBe('skipped');
-    expect(codexStatusFromOutput(['not json'], 1)).toBe('failed(codex-exit)');
   });
 });
 
@@ -944,6 +929,181 @@ describe('factory:confirm(受け入れ条件 8)', () => {
   });
 });
 
+describe('factory:confirm: Claude だけの審査の依頼(G-121)', () => {
+  async function prepareSingle(
+    item: ReturnType<typeof confirmationItem>,
+    answer: { choice?: string; text?: string } | null = { choice: 'confirm' },
+  ) {
+    const work = tempDir('confirm-single-');
+    const inboxDir = join(work, 'inbox');
+    mkdirSync(inboxDir);
+    const inbox = new InboxClient({ dir: inboxDir });
+    const listed = item as never;
+    const plan = planSingleJudgementRequest(listed);
+    const id = await inbox.add({
+      kind: plan.kind,
+      options: plan.options.map((option) => option.choice),
+      ref: plan.ref,
+      body: renderSingleJudgementRequest(listed, plan),
+    });
+    if (answer) {
+      const answers = join(work, 'answers');
+      mkdirSync(answers);
+      let textFile: string | undefined;
+      if (answer.text) {
+        textFile = join(answers, `${id}.txt`);
+        writeFileSync(textFile, answer.text);
+      }
+      const { answerRequest } = (await import(defaultInboxScript())) as {
+        answerRequest: (
+          dir: string,
+          id: string,
+          answer: { choice?: string; textFile?: string },
+          now: Date,
+          answerDir: string,
+        ) => unknown;
+      };
+      answerRequest(
+        inboxDir,
+        id,
+        {
+          ...(answer.choice ? { choice: answer.choice } : {}),
+          ...(textFile ? { textFile } : {}),
+        },
+        new Date(),
+        answers,
+      );
+    }
+    return { id, inboxDir, ...fakeAdmin({ screening: [item] }) };
+  }
+
+  async function confirmSingle(id: string, inboxDir: string, fetch: never) {
+    const out = captured();
+    const code = await runFactoryConfirm(['--request', id], {
+      ...out.io,
+      env: {
+        ADMIN_PIPELINE_TOKEN: 'test-token',
+        DAIFUGO_ADMIN_URL: 'http://127.0.0.1:9',
+        REVIEW_INBOX_DIR: inboxDir,
+      },
+      fetch,
+    });
+    return { code, stdout: out.stdout, stderr: out.stderr };
+  }
+
+  it('却下の判定を、その判定の番号で 1 回だけ確定し、二度目は何もしない', async () => {
+    const { id, inboxDir, state, fetch } = await prepareSingle(
+      confirmationItem(P1, { judgement: storedJudgement(105, P1) }),
+    );
+    expect(await confirmSingle(id, inboxDir, fetch as never)).toEqual({
+      code: 0,
+      stdout: `CONFIRMED ${id} confirm_rejection\n`,
+      stderr: '',
+    });
+    expect(state.confirms).toEqual([
+      {
+        path: `/admin/proposals/${P1}/judge`,
+        body: {
+          action: 'confirm_rejection',
+          payload: { judgementId: 105, actor: confirmationActor(id) },
+        },
+      },
+    ]);
+    expect((await confirmSingle(id, inboxDir, fetch as never)).stdout).toBe(
+      'NOOP not-pending\n',
+    );
+    expect(state.confirms).toHaveLength(1);
+  });
+
+  it('通す判定は、Claude の SPEC で approve_spec。E6 の遮断は confirm_e6_rejection', async () => {
+    const approve = await prepareSingle(
+      confirmationItem(P1, {
+        judgement: storedJudgement(106, P1, { verdict: 'approve' }),
+      }),
+    );
+    expect(
+      (
+        await confirmSingle(
+          approve.id,
+          approve.inboxDir,
+          approve.fetch as never,
+        )
+      ).stdout,
+    ).toBe(`CONFIRMED ${approve.id} approve_spec\n`);
+    expect(approve.state.confirms[0]).toMatchObject({
+      path: `/admin/proposals/${P1}/approve-spec`,
+    });
+    const blocked = await prepareSingle(
+      confirmationItem(P2, { checkId: 44, finalVerdict: 'block_soft' }),
+    );
+    expect(
+      (
+        await confirmSingle(
+          blocked.id,
+          blocked.inboxDir,
+          blocked.fetch as never,
+        )
+      ).stdout,
+    ).toBe(`CONFIRMED ${blocked.id} confirm_e6_rejection\n`);
+  });
+
+  it('記録がもう確定を待っていない(審査がやり直された)、文章だけ、proceed のときは何もしない', async () => {
+    const redone = await prepareSingle(
+      confirmationItem(P1, { judgement: storedJudgement(105, P1) }),
+    );
+    // 審査がやり直され、確定を待つのは新しい判定 (107) になった。
+    redone.state.screening = [
+      confirmationItem(P1, { judgement: storedJudgement(107, P1) }),
+    ];
+    expect(
+      (await confirmSingle(redone.id, redone.inboxDir, redone.fetch as never))
+        .stdout,
+    ).toBe('NOOP not-pending\n');
+    const text = await prepareSingle(
+      confirmationItem(P1, { judgement: storedJudgement(105, P1) }),
+      { text: '少し考えたい' },
+    );
+    expect(
+      (await confirmSingle(text.id, text.inboxDir, text.fetch as never)).stdout,
+    ).toBe('NOOP text-only-answer\n');
+    const extension = await prepareSingle(
+      confirmationItem(P1, {
+        judgement: storedJudgement(108, P1, {
+          verdict: 'needs_review',
+          extension: true,
+        }),
+      }),
+      { choice: 'proceed' },
+    );
+    expect(
+      (
+        await confirmSingle(
+          extension.id,
+          extension.inboxDir,
+          extension.fetch as never,
+        )
+      ).stdout,
+    ).toBe('NOOP proceed-is-handled-by-design\n');
+    for (const admin of [redone, text, extension]) {
+      expect(admin.state.confirms).toEqual([]);
+    }
+  });
+
+  it('答えたのに確定されていない依頼は、factory:judge が UNCONFIRMED で知らせる', async () => {
+    const item = confirmationItem(P1, { judgement: storedJudgement(105, P1) });
+    const { id, inboxDir, fetch } = await prepareSingle(item);
+    const out = captured();
+    await runFactoryJudge([], {
+      ...out.io,
+      env: judgeEnv(inboxDir),
+      fetch,
+      claude: caller('ok').caller,
+      lockPath: join(tempDir('lock-'), 'lock'),
+    });
+    expect(out.stdout).toBe(`UNCONFIRMED ${id}\n`);
+  });
+});
+
 // ---------------------------------------------------------------------------
 // 完了レビューへの対応
 
@@ -1178,28 +1338,23 @@ describe('M-7: 提案者に届く文面が見えない文字を含むなら、�
     );
   });
 
-  it('factory:judge 経由でも、Claude の理由に見えない文字があれば as-claude を出さない', async () => {
+  it('factory:judge 経由でも、Claude の理由に見えない文字があれば confirm を出さない', async () => {
     const inboxDir = tempDir('inbox-');
-    const { state, fetch } = fakeAdmin({ claudePending: [pendingItem(P1)] });
+    const { fetch } = fakeAdmin({ screening: [cxItem(P1)] });
     const { caller: claude } = caller('invisible-reason');
-    state.onSideRecord = (proposalId) => {
-      const detail = reconciliationDetail(1, proposalId);
-      const recorded = state.sideRecords.at(-1)!.body as {
-        cx01: { reasonForUser: string };
-      };
-      detail.claude.judgement!.cx01!.reasonForUser =
-        recorded.cx01.reasonForUser;
-      state.details.push(detail);
-    };
-    await runFactoryJudge(['--skip-codex'], {
+    await runFactoryJudge([], {
       ...captured().io,
       env: judgeEnv(inboxDir),
       fetch,
       claude,
       lockPath: join(tempDir('lock-'), 'lock'),
     });
-    const [request] = await new InboxClient({ dir: inboxDir }).list();
-    expect(request?.options).toEqual(['as-codex']);
+    const inbox = new InboxClient({ dir: inboxDir });
+    const [request] = await inbox.list();
+    expect(request?.options ?? []).toEqual([]);
+    expect(requestFile(inboxDir, request!.id)).toContain(
+      '出していない選択肢: `confirm`(提案者に届く文面に見えない文字があり',
+    );
   });
 });
 
@@ -1287,11 +1442,11 @@ describe('M-8: 照合の一覧の失敗でも、記録した結果の行を出�
   it('結果の行を出してから ERROR を出す', async () => {
     const inboxDir = tempDir('inbox-');
     const { state, fetch } = fakeAdmin({
-      claudePending: [pendingItem(P1)],
+      screening: [cxItem(P1)],
       failPaths: ['/admin/pipeline/reconciliations'],
     });
     const out = captured();
-    const code = await runFactoryJudge(['--skip-codex'], {
+    const code = await runFactoryJudge([], {
       ...out.io,
       env: judgeEnv(inboxDir),
       fetch,
@@ -1299,9 +1454,9 @@ describe('M-8: 照合の一覧の失敗でも、記録した結果の行を出�
       lockPath: join(tempDir('lock-'), 'lock'),
     });
     expect(code).toBe(1);
-    expect(state.sideRecords).toHaveLength(1);
+    expect(state.aiRecords).toHaveLength(1);
     expect(out.stdout).toBe(
-      `JUDGED codex=0 claude=1 failed=0\nREQUESTED 0\n${P1}\tcodex:-\tclaude:recorded\trequest:-\n`,
+      `JUDGED claude=1 failed=0\nREQUESTED 0\n${P1}\tclaude:recorded\trequest:-\n`,
     );
     expect(out.stderr).toBe('ERROR admin-api-500\n');
     expectNoMarks(out.stdout + out.stderr);

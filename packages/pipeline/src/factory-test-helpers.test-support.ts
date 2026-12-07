@@ -193,11 +193,143 @@ process.stdin.on('end', () => {
   return { bin, recordFile };
 }
 
+/** 審査を待つ・確定を待つ項目 (サーバーの /admin/pipeline/screening の行)。 */
+export type FakeScreeningItem = {
+  stage: string;
+  proposal: { id: string };
+} & Record<string, unknown>;
+
+/** E6 (注入検査) を待つ項目。 */
+export function e6Item(proposalId: string): FakeScreeningItem {
+  const item = pendingItem(proposalId);
+  return { stage: 'e6', proposal: item.proposal, signals: item.signals };
+}
+
+function storedCheck(
+  id: number,
+  proposalId: string,
+  finalVerdict: string,
+  llmVerdict = finalVerdict === 'pass' ? 'clean' : 'injection',
+) {
+  return {
+    id,
+    proposalId,
+    userId: 'u',
+    inputText: MARK.body,
+    finalVerdict,
+    llmVerdict,
+    reviewFlag: false,
+    createdAt: 1,
+  };
+}
+
+/** CX-01 (ルールの判定) を待つ項目。 */
+export function cxItem(proposalId: string, checkId = 1): FakeScreeningItem {
+  const item = pendingItem(proposalId);
+  return {
+    stage: 'cx01',
+    proposal: item.proposal,
+    signals: item.signals,
+    check: storedCheck(checkId, proposalId, 'pass'),
+    existingRules: item.existingRules,
+  };
+}
+
+/** 本体の記録に入った CX-01 の判定 (サーバーの StoredJudgement の形)。 */
+export function storedJudgement(
+  id: number,
+  proposalId: string,
+  overrides: {
+    verdict?: 'approve' | 'reject' | 'needs_review';
+    extension?: boolean;
+    reasonForUser?: string;
+  } = {},
+): Record<string, unknown> {
+  const verdict = overrides.verdict ?? 'reject';
+  return {
+    id,
+    proposalId,
+    verdict,
+    rejectCategory: verdict === 'reject' ? 'game_breaking' : null,
+    rejectSubtype: verdict === 'reject' ? 'B1' : null,
+    reasonForUser:
+      verdict === 'reject'
+        ? (overrides.reasonForUser ?? `${MARK.reasonClaude} 利用者向け`)
+        : null,
+    reasonInternal: `${MARK.reasonClaude} 内部`,
+    spec:
+      verdict === 'approve'
+        ? {
+            specVersion: 1,
+            name: `${MARK.reasonClaude} SPEC名`,
+            summary: `${MARK.reasonClaude} 要約`,
+            hooks: ['afterPlay'],
+            effects: ['clearField'],
+            engineFeatures: [],
+            testPoints: ['発動する'],
+            notes: '',
+            source: { kind: 'original', title: MARK.name, body: MARK.body },
+          }
+        : null,
+    scaffoldMeta:
+      verdict === 'approve'
+        ? { slug: 'mark', contractVersion: 1, messages: {} }
+        : null,
+    extensionNeeded: overrides.extension
+      ? {
+          capabilities: ['input:free_text'],
+          sketch: `${MARK.reasonClaude} 見立て`,
+        }
+      : null,
+    confidence: 0.7,
+    decidedBy: 'ai',
+    model: 'claude-opus-5-5',
+    promptVersion: 'cx01-v21',
+    latencyMs: 1,
+    sourceCheckId: 1,
+    sourceJudgementId: null,
+    runId: 'r',
+    actor: null,
+    createdAt: 1,
+  };
+}
+
+/** 確定を待つ項目 (CX-01 の判定、または E6 の遮断)。 */
+export function confirmationItem(
+  proposalId: string,
+  record:
+    | { judgement: Record<string, unknown> }
+    | { checkId: number; finalVerdict: 'block_soft' | 'block_card' },
+): FakeScreeningItem {
+  const proposal = { id: proposalId, name: MARK.name, body: MARK.body };
+  return 'judgement' in record
+    ? {
+        stage: 'confirmation',
+        source: 'cx01',
+        proposal,
+        judgement: record.judgement,
+      }
+    : {
+        stage: 'confirmation',
+        source: 'e6',
+        proposal,
+        check: storedCheck(record.checkId, proposalId, record.finalVerdict),
+      };
+}
+
 export interface FakeAdminState {
-  screening: Array<{ stage: string; proposal: { id: string } }>;
+  screening: FakeScreeningItem[];
   claudePending: PendingSideJudgement[];
   details: ReconciliationDetail[];
   sideRecords: Array<{ proposalId: string; body: Record<string, unknown> }>;
+  /** E6 の L3 の記録 (POST /check)。 */
+  checkRecords: Array<{ proposalId: string; body: Record<string, unknown> }>;
+  /** CX-01 の AI の判定の記録 (POST /judge、record_ai)。 */
+  aiRecords: Array<{ proposalId: string; body: Record<string, unknown> }>;
+  /** /check の記録で、サーバーが計算する最終判定。 */
+  checkVerdict: 'pass' | 'block_soft' | 'block_card';
+  /** 記録に付ける番号 (検査・判定で共通)。 */
+  nextId: number;
   confirms: Array<{ path: string; body: Record<string, unknown> }>;
   /** 確定の操作への応答の status。 */
   confirmStatus: string;
@@ -216,6 +348,10 @@ export function fakeAdmin(initial: Partial<FakeAdminState> = {}): {
     claudePending: [],
     details: [],
     sideRecords: [],
+    checkRecords: [],
+    aiRecords: [],
+    checkVerdict: 'pass',
+    nextId: 101,
     confirms: [],
     confirmStatus: 'confirmed',
     failPaths: [],
@@ -271,9 +407,70 @@ export function fakeAdmin(initial: Partial<FakeAdminState> = {}): {
       state.onSideRecord?.(proposalId);
       return json(200, { status: 'recorded' });
     }
+    const check = /^\/admin\/proposals\/([^/]+)\/check$/u.exec(url.pathname);
+    if (check) {
+      // サーバーと同じく、E6 を記録した提案は、通過なら CX-01 待ちに、遮断なら
+      // 確定待ちに移る。
+      const proposalId = decodeURIComponent(check[1]!);
+      const body = JSON.parse(init?.body ?? '{}') as Record<string, unknown>;
+      const index = state.screening.findIndex(
+        (item) => item.stage === 'e6' && item.proposal.id === proposalId,
+      );
+      if (index < 0) return json(404, { status: 'not_found' });
+      const [e6] = state.screening.splice(index, 1);
+      state.checkRecords.push({ proposalId, body });
+      const checkId = state.nextId++;
+      const stored = storedCheck(
+        checkId,
+        proposalId,
+        state.checkVerdict,
+        String(body.verdict),
+      );
+      if (state.checkVerdict === 'pass') {
+        state.screening.push({
+          ...cxItem(proposalId, checkId),
+          proposal: e6!.proposal,
+          check: stored,
+        });
+      } else {
+        state.screening.push({
+          ...confirmationItem(proposalId, {
+            checkId,
+            finalVerdict: state.checkVerdict,
+          }),
+          check: stored,
+        });
+      }
+      return json(200, {
+        status: 'recorded',
+        checkId,
+        result: { finalVerdict: state.checkVerdict },
+      });
+    }
     const confirm = /^\/admin\/proposals\/([^/]+)\/(judge|approve-spec)$/u.exec(
       url.pathname,
     );
+    const confirmBody = JSON.parse(init?.body ?? '{}') as Record<
+      string,
+      unknown
+    >;
+    if (confirm && confirmBody.action === 'record_ai') {
+      const proposalId = decodeURIComponent(confirm[1]!);
+      const payload = confirmBody.payload as Record<string, unknown>;
+      const index = state.screening.findIndex(
+        (item) => item.stage === 'cx01' && item.proposal.id === proposalId,
+      );
+      if (index < 0) return json(404, { status: 'not_found' });
+      state.screening.splice(index, 1);
+      state.aiRecords.push({ proposalId, body: payload });
+      const judgement = {
+        ...storedJudgement(state.nextId++, proposalId),
+        ...payload,
+        decidedBy: 'ai',
+      };
+      state.screening.push(confirmationItem(proposalId, { judgement }));
+      return json(200, { status: 'recorded', judgement });
+    }
     if (confirm) {
       const proposalId = decodeURIComponent(confirm[1]!);
       state.confirms.push({
@@ -281,6 +478,10 @@ export function fakeAdmin(initial: Partial<FakeAdminState> = {}): {
         body: JSON.parse(init?.body ?? '{}') as Record<string, unknown>,
       });
       if (state.confirmStatus === 'confirmed') {
+        // 確定した提案は、審査待ちでなくなる。
+        state.screening = state.screening.filter(
+          (item) => item.proposal.id !== proposalId,
+        );
         for (const detail of state.details) {
           if (
             detail.reconciliation.proposalId === proposalId &&

@@ -281,7 +281,7 @@ function reconciliationLines(
 ): string[] {
   if (!detail) {
     return [
-      '2 つの AI の審査の記録はない(Claude の側の審査を始める前の提案、または照合の一覧の範囲の外)。',
+      '2 つの AI の審査の記録はない(Claude の側の審査を始める前の提案、2026-12-07 から Claude だけで審査した提案、または照合の一覧の範囲の外)。',
     ];
   }
   const { reconciliation } = detail;

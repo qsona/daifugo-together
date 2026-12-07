@@ -9,12 +9,17 @@ import {
   inboxDirFrom,
   InboxClient,
   optionValue,
+  type ConfirmationListItem,
   type FactoryAdminClient,
   type FetchLike,
 } from './factory-io.js';
 import {
+  matchesReference,
   planJudgementRequest,
+  planSingleJudgementRequest,
   reconciliationIdFrom,
+  singleReferenceFrom,
+  type JudgementRequestPlan,
 } from './factory-request.js';
 
 /**
@@ -30,6 +35,10 @@ import {
  * 確定の操作は、依頼が指す照合の id (Codex の検査・判定) で送るので、サーバーの
  * 「最新の判定でなければ断る」検査がそのまま効く。二度目の実行は、提案がもう
  * 審査待ちでないので NOOP になる。
+ *
+ * Claude だけの審査 (G-121) の依頼は、照合ではなく確定を待つ記録を指す
+ * (`check:<検査の番号>`、`judgement:<判定の番号>`)。その記録がまだ確定を待つ一覧に
+ * あるときだけ、同じ計算で選択肢を決めて確定する。
  */
 
 export const JUDGEMENT_REQUEST_KINDS = [
@@ -79,25 +88,41 @@ export async function runFactoryConfirm(
       return noop('not-a-judgement-request');
     }
     const reconciliationId = reconciliationIdFrom(request.ref);
-    if (reconciliationId === null) return noop('no-reference');
+    const single = singleReferenceFrom(request.ref);
+    if (reconciliationId === null && single === null) {
+      return noop('no-reference');
+    }
     if (request.status !== 'answered') return noop('not-answered');
     const choice = request.answerChoice;
     if (choice === null || choice === undefined)
       return noop('text-only-answer');
     if (choice === 'proceed') return noop('proceed-is-handled-by-design');
-    const detail = await admin.reconciliation(reconciliationId);
-    // id で引けない古い版のサーバーは、別の照合を返しうる。番号が違えば何もしない。
-    if (!detail || detail.reconciliation.id !== reconciliationId) {
-      return noop('reconciliation-missing');
+    let plan: JudgementRequestPlan;
+    if (single !== null) {
+      const item = (await admin.screening()).find(
+        (candidate): candidate is ConfirmationListItem =>
+          candidate.stage === 'confirmation' &&
+          matchesReference(candidate, single),
+      );
+      // 提案がもう審査待ちでない、確定済み、審査がやり直された。
+      if (!item) return noop('not-pending');
+      plan = planSingleJudgementRequest(item);
+      if (plan.kind !== request.kind) return noop('stale-judgement');
+    } else {
+      const detail = await admin.reconciliation(reconciliationId!);
+      // id で引けない古い版のサーバーは、別の照合を返しうる。番号が違えば何もしない。
+      if (!detail || detail.reconciliation.id !== reconciliationId) {
+        return noop('reconciliation-missing');
+      }
+      if (typeof detail.current !== 'boolean') {
+        io.stderr('ERROR server-without-current\n');
+        return 1;
+      }
+      if (detail.proposal?.status !== 'screening') return noop('not-screening');
+      if (detail.current !== true) return noop('stale-reconciliation');
+      plan = planJudgementRequest(detail);
+      if (plan.kind !== request.kind) return noop('stale-reconciliation');
     }
-    if (typeof detail.current !== 'boolean') {
-      io.stderr('ERROR server-without-current\n');
-      return 1;
-    }
-    if (detail.proposal?.status !== 'screening') return noop('not-screening');
-    if (detail.current !== true) return noop('stale-reconciliation');
-    const plan = planJudgementRequest(detail);
-    if (plan.kind !== request.kind) return noop('stale-reconciliation');
     const option = plan.options.find(
       (candidate) => candidate.choice === choice,
     );

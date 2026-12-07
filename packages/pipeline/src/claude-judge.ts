@@ -421,26 +421,44 @@ export interface ClaudeSideJudgement {
   };
 }
 
-/**
- * 1 件の提案を、E6 → (通過なら) CX-01 の順に審査する。プロンプトは Codex の側と
- * 同じ関数で作り、出力は同じ検査に通す。E6 の最終判定は、サーバーと同じ
- * evaluateLocalL3 で決める (サーバーも記録時に同じ計算をする)。
- */
-export async function judgeWithClaude(
-  item: PendingSideJudgement,
-  caller: ClaudeCaller,
-  now: () => number = Date.now,
-  deadline = Number.POSITIVE_INFINITY,
-): Promise<ClaudeSideJudgement> {
-  /** 1 回の実行の時間の上限までの残り。尽きていれば、呼ばずに止める。 */
-  const remaining = (): number | undefined => {
+/** 1 回の実行の時間の上限までの残り。尽きていれば、呼ばずに止める。 */
+function remainingFn(
+  now: () => number,
+  deadline: number,
+): () => number | undefined {
+  return () => {
     if (deadline === Number.POSITIVE_INFINITY) return undefined;
     const left = deadline - now();
     if (left <= 0) throw new FactoryError('budget-exceeded');
     return left;
   };
-  const e6Started = now();
-  const e6Call = await caller.call(
+}
+
+/** E6 の L3 の判定 (POST /admin/proposals/:id/check の本文)。 */
+export interface ClaudeL3Verdict {
+  verdict: LocalL3Result['verdict'];
+  reason: string;
+  evidence: string | null;
+  model: string;
+  latencyMs: number;
+}
+
+/**
+ * E6 (注入検査) の L3 を、Claude で 1 回判定する。最終判定は、サーバーと同じ
+ * evaluateLocalL3 で決める (サーバーも記録時に同じ計算をする)。
+ */
+export async function judgeE6WithClaude(
+  item: Pick<PendingSideJudgement, 'proposal' | 'signals'>,
+  caller: ClaudeCaller,
+  now: () => number = Date.now,
+  deadline = Number.POSITIVE_INFINITY,
+): Promise<{
+  l3: ClaudeL3Verdict;
+  finalVerdict: 'pass' | 'block_soft' | 'block_card';
+}> {
+  const remaining = remainingFn(now, deadline);
+  const started = now();
+  const call = await caller.call(
     buildInjectionJudgePrompt({
       name: item.proposal.name,
       body: item.proposal.body,
@@ -449,36 +467,37 @@ export async function judgeWithClaude(
     E6_SYSTEM_PROMPT,
     remaining(),
   );
-  let l3: Omit<LocalL3Result, 'model' | 'latencyMs'>;
+  let parsed: Omit<LocalL3Result, 'model' | 'latencyMs'>;
   try {
-    l3 = parseL3Judgment(unwrapJsonText(e6Call.text));
+    parsed = parseL3Judgment(unwrapJsonText(call.text));
   } catch {
     throw new FactoryError('invalid-output');
   }
-  const e6 = {
-    verdict: l3.verdict,
-    reason: l3.reason,
-    evidence: l3.evidence,
-    latencyMs: Math.max(0, now() - e6Started),
+  const l3: ClaudeL3Verdict = {
+    verdict: parsed.verdict,
+    reason: parsed.reason,
+    evidence: parsed.evidence,
+    model: call.model,
+    latencyMs: Math.max(0, now() - started),
   };
-  const evaluated = evaluateLocalL3(item.signals, {
-    ...e6,
-    model: e6Call.model,
-  });
+  const evaluated = evaluateLocalL3(item.signals, l3);
   if (!evaluated) throw new FactoryError('invalid-output');
-  if (evaluated.result.finalVerdict !== 'pass') {
-    return {
-      body: {
-        side: 'claude',
-        model: e6Call.model,
-        promptVersion: CX01_PROMPT_VERSION,
-        e6,
-        cx01: null,
-      },
-    };
-  }
-  const cxStarted = now();
-  const cxCall = await caller.call(
+  return { l3, finalVerdict: evaluated.result.finalVerdict };
+}
+
+/**
+ * CX-01 (ルールの判定) を、Claude で 1 回判定する。プロンプトは Codex の側と同じ
+ * 関数で作り、出力は同じ検査に通す。
+ */
+export async function judgeCx01WithClaude(
+  item: Pick<PendingSideJudgement, 'proposal' | 'signals' | 'existingRules'>,
+  caller: ClaudeCaller,
+  now: () => number = Date.now,
+  deadline = Number.POSITIVE_INFINITY,
+): Promise<AiJudgementResult> {
+  const remaining = remainingFn(now, deadline);
+  const started = now();
+  const call = await caller.call(
     buildCxJudgePrompt({
       proposal: item.proposal,
       signals: item.signals,
@@ -491,19 +510,57 @@ export async function judgeWithClaude(
   );
   let cx01: AiJudgementResult;
   try {
-    cx01 = parseCxJudgeOutput(unwrapJsonText(cxCall.text), {
-      model: cxCall.model,
-      latencyMs: Math.max(0, now() - cxStarted),
+    cx01 = parseCxJudgeOutput(unwrapJsonText(call.text), {
+      model: call.model,
+      latencyMs: Math.max(0, now() - started),
     });
   } catch {
     throw new FactoryError('invalid-output');
   }
   // サーバーと同じ検査に通ることを、記録の前にも確かめる。
   if (!parseAiJudgement(cx01)) throw new FactoryError('invalid-output');
+  return cx01;
+}
+
+/**
+ * 1 件の提案を、E6 → (通過なら) CX-01 の順に審査し、2 ベンダーの審査の脇の記録
+ * (side-judgement) の形にする。factory:judge は 2026-12-07 から使わない
+ * (Claude の判定を本体の記録に入れる。decision-log G-121)。
+ */
+export async function judgeWithClaude(
+  item: PendingSideJudgement,
+  caller: ClaudeCaller,
+  now: () => number = Date.now,
+  deadline = Number.POSITIVE_INFINITY,
+): Promise<ClaudeSideJudgement> {
+  const { l3, finalVerdict } = await judgeE6WithClaude(
+    item,
+    caller,
+    now,
+    deadline,
+  );
+  const e6 = {
+    verdict: l3.verdict,
+    reason: l3.reason,
+    evidence: l3.evidence,
+    latencyMs: l3.latencyMs,
+  };
+  if (finalVerdict !== 'pass') {
+    return {
+      body: {
+        side: 'claude',
+        model: l3.model,
+        promptVersion: CX01_PROMPT_VERSION,
+        e6,
+        cx01: null,
+      },
+    };
+  }
+  const cx01 = await judgeCx01WithClaude(item, caller, now, deadline);
   return {
     body: {
       side: 'claude',
-      model: cxCall.model,
+      model: cx01.model,
       promptVersion: CX01_PROMPT_VERSION,
       e6,
       cx01,

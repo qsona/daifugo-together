@@ -604,6 +604,12 @@ describe('審査の依頼(ref と judgement-confirm、2026-12-02 追記)', () =>
     expect(addJudgement(inbox, work, 'reconciliation:9', 'f.md')).toMatch(
       /^R-/,
     );
+    // Claude だけの審査の依頼 (確定を待つ検査・判定の番号)。
+    const judged = addJudgement(inbox, work, 'judgement:105', 'g.md');
+    expect(() => addJudgement(inbox, work, 'judgement:105', 'h.md')).toThrow(
+      new RegExp(`judgement:105 already has a request: ${judged}`),
+    );
+    expect(addJudgement(inbox, work, 'check:44', 'i.md')).toMatch(/^R-/);
   });
 
   it('ref は決まった形の 1 語だけを受け付け、2 回は渡せない', () => {
@@ -618,6 +624,9 @@ describe('審査の依頼(ref と judgement-confirm、2026-12-02 追記)', () =>
       'github:issue-comment:1',
       'reconciliation:1 extra',
       'reconciliation:12345678901234567',
+      'judgement:0',
+      'check:1a',
+      'judgements:1',
     ]) {
       expect(() => addJudgement(inbox, work, bad)).toThrow(/--ref/);
     }

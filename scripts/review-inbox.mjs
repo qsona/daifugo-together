@@ -105,7 +105,9 @@ const COUNT = /^[1-9]\d{0,5}$/;
 const COMMENT_KEY = /^github:(issue-comment|review-comment|review):([1-9]\d*)$/;
 /**
  * 依頼と、依頼を出した側の記録を結ぶ印。
- * - `reconciliation:<照合の番号>`: 審査の依頼 (factory:judge)
+ * - `reconciliation:<照合の番号>`: 2 ベンダーの審査の照合の依頼 (factory:judge、2026-12-07 まで)
+ * - `check:<検査の番号>`、`judgement:<判定の番号>`: Claude だけの審査の、確定を待つ
+ *   記録の依頼 (factory:judge、2026-12-07 から)
  * - `pr:<PR の番号>@<先頭コミット>`: ルールの PR の承認パケット (factory:packets)
  * - `<出来事>:<コミット>`、`<出来事>:<番号>@<コミット>`: 承認後の連鎖が止まったときの
  *   知らせ (factory:advance)。出来事は決まった語だけ。
@@ -117,6 +119,7 @@ const COMMENT_KEY = /^github:(issue-comment|review-comment|review):([1-9]\d*)$/;
 const REF_KEY = new RegExp(
   [
     '^reconciliation:[1-9]\\d{0,15}$',
+    '^(?:check|judgement):[1-9]\\d{0,15}$',
     '^pr:[1-9]\\d{0,9}@[0-9a-f]{40}$',
     '^(?:main-ci-failed|release-ci-failed|deploy-failed|version-record-missing):[0-9a-f]{40}$',
     '^(?:pr-closed|merge-record-failed|deploy-blocked|release-check-failed|release-not-live):[1-9]\\d{0,9}@[0-9a-f]{40}$',
