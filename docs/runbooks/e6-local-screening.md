@@ -2,7 +2,7 @@
 
 E6 の L3 判定は従量課金 API を使わず、開発者 PC の Codex app-server と ChatGPT subscription で実行する。サーバーは投稿時に L0〜L2 のシグナルまで保存し、L3 の完了を待たない。
 
-> 2026-12-07 から、定期タスクの審査(`factory:judge`)は Claude だけで行い、この Codex の `judge` は呼ばない(G-121)。この文書の `judge` は、開発者が手動で使う場合の手順として残す。定期タスクの審査は [`factory/judge-station.md`](../factory/judge-station.md) を見る。
+> 2026-12-31 から、定期タスクの審査(`factory:judge`)は Claude だけで行い、この Codex の `judge` は呼ばない(G-121)。この文書の `judge` は、開発者が手動で使う場合の手順として残す。定期タスクの審査は [`factory/judge-station.md`](../factory/judge-station.md) を見る。
 
 ## 準備
 

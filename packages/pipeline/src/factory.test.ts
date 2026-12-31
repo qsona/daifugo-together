@@ -426,7 +426,7 @@ describe('factory:judge(審査は Claude だけ。G-121)', () => {
     );
   });
 
-  it('2 ベンダーの照合がある提案(2026-12-07 より前)には、新しい依頼を足さない', async () => {
+  it('2 ベンダーの照合がある提案(2026-12-31 より前)には、新しい依頼を足さない', async () => {
     const inboxDir = tempDir('inbox-');
     const detail = reconciliationDetail(9, P1, { outcome: 'match_reject' });
     const { fetch } = fakeAdmin({
@@ -926,6 +926,40 @@ describe('factory:confirm(受け入れ条件 8)', () => {
       expect(code).toBe(1);
       expect(out.stderr).toMatch(/^ERROR usage-[a-z-]+\n$/u);
     }
+  });
+});
+
+describe('依頼に出す、審査した AI の名前', () => {
+  const render = (item: ReturnType<typeof confirmationItem>) =>
+    renderSingleJudgementRequest(
+      item as never,
+      planSingleJudgementRequest(item as never),
+    );
+
+  it('手動の Codex の judge が残した判定は、Claude ではなく Codex の判定と書く', () => {
+    const judgement = storedJudgement(105, P1, { verdict: 'approve' });
+    const claude = render(
+      confirmationItem(P1, {
+        judgement: { ...judgement, model: 'claude-opus-5-5' },
+      }),
+    );
+    expect(claude).toContain('# 審査の確認: 判定 #105(Claude: 通す)');
+    const codex = render(
+      confirmationItem(P1, {
+        judgement: { ...judgement, model: 'gpt-5.6-sol' },
+      }),
+    );
+    expect(codex).toContain('# 審査の確認: 判定 #105(Codex: 通す)');
+    expect(codex).toContain('SPEC は Codex が書いたもの');
+    expect(codex).not.toContain('Claude');
+  });
+
+  it('E6 の遮断は、この実行で審査していなければ、どの AI かを書かない', () => {
+    const body = render(
+      confirmationItem(P1, { checkId: 44, finalVerdict: 'block_card' }),
+    );
+    expect(body).toContain('(AI: E6(注入検査)で遮断、カードあり)');
+    expect(body).not.toContain('Claude');
   });
 });
 

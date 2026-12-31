@@ -502,6 +502,11 @@
           let m;
           if ((m = ref.match(/^reconciliation:(\d+)$/)))
             return rows.find((x) => x.reconciliationIds.includes(+m[1]));
+          // Claude だけの審査の依頼 (G-121)。
+          if ((m = ref.match(/^check:(\d+)$/)))
+            return rows.find((x) => x.checkIds?.includes(+m[1]));
+          if ((m = ref.match(/^judgement:(\d+)$/)))
+            return rows.find((x) => x.judgementIds?.includes(+m[1]));
           if ((m = ref.match(/^(?:pr|pr-closed):(\d+)@/)))
             return rows.find((x) => x.pr === +m[1]);
           if ((m = ref.match(/^implement:(\d+)@/)))

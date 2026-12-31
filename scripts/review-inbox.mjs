@@ -105,9 +105,9 @@ const COUNT = /^[1-9]\d{0,5}$/;
 const COMMENT_KEY = /^github:(issue-comment|review-comment|review):([1-9]\d*)$/;
 /**
  * 依頼と、依頼を出した側の記録を結ぶ印。
- * - `reconciliation:<照合の番号>`: 2 ベンダーの審査の照合の依頼 (factory:judge、2026-12-07 まで)
+ * - `reconciliation:<照合の番号>`: 2 ベンダーの審査の照合の依頼 (factory:judge、2026-12-31 まで)
  * - `check:<検査の番号>`、`judgement:<判定の番号>`: Claude だけの審査の、確定を待つ
- *   記録の依頼 (factory:judge、2026-12-07 から)
+ *   記録の依頼 (factory:judge、2026-12-31 から)
  * - `pr:<PR の番号>@<先頭コミット>`: ルールの PR の承認パケット (factory:packets)
  * - `<出来事>:<コミット>`、`<出来事>:<番号>@<コミット>`: 承認後の連鎖が止まったときの
  *   知らせ (factory:advance)。出来事は決まった語だけ。

@@ -17,10 +17,10 @@ Claude アプリの定期タスクのセッションが読む。このセッシ�
 
 ## このコマンドがすること
 
-[PRD](../specs/2026-12-02-factory-judge-station.md)。`factory:judge` の 1 回分である。**2026-12-07 から、審査は Claude だけで行う**(Codex の審査をやめた。[decision-log.md](../decision-log.md) G-121)。
+[PRD](../specs/2026-12-02-factory-judge-station.md)。`factory:judge` の 1 回分である。**2026-12-31 から、審査は Claude だけで行う**(Codex の審査をやめた。[decision-log.md](../decision-log.md) G-121)。
 
 1. 審査を待つ提案を、古い順に 3 件まで取る(`/admin/pipeline/screening` の E6 と CX-01 の段階)。
-2. `claude -p` を道具なしで呼んで、E6(注入検査)の L3 を判定し、`POST /admin/proposals/:id/check` に記録する。通過した提案は、続けて CX-01(ルールの判定)を判定し、`POST /admin/proposals/:id/judge`(`record_ai`)に記録する。どちらも、それまで Codex の審査(既存の `judge`)が使っていた本体の記録の入口である。確定の操作は送らない。
+2. `claude -p` を tool なしで呼んで、E6(注入検査)の L3 を判定し、`POST /admin/proposals/:id/check` に記録する。通過した提案は、続けて CX-01(ルールの判定)を判定し、`POST /admin/proposals/:id/judge`(`record_ai`)に記録する。どちらも、それまで Codex の審査(既存の `judge`)が使っていた本体の記録の入口である。確定の操作は送らない。
 3. 確定を待つ記録(`/admin/pipeline/screening` の `confirmation`。E6 の遮断か、CX-01 の判定)のうち、まだ依頼にしていないものを、確認の窓口に依頼として足す(`--ref check:<検査の番号>` か `--ref judgement:<判定の番号>`)。
 4. 提案の状態は変えない。確定は、開発者が窓口で答えたあとに、窓口のセッションが `factory:confirm` で行う([runbook-details.md](../review-inbox/runbook-details.md) §3)。
 
@@ -36,7 +36,7 @@ Claude アプリの定期タスクのセッションが読む。このセッシ�
 
 判定に異論があるときは、文章で答える(記録だけして確定しない。設計側のセッションが読んで扱う)。
 
-2026-12-07 より前の、2 ベンダーの審査(Codex と Claude)の照合がある提案は、その照合の依頼(`reconciliation:<番号>`、選択肢 `as-codex` / `as-claude` / `proceed`)で扱う。その提案には新しい依頼を足さない。照合の依頼がまだなければ、これまでどおり出す。
+2026-12-31 より前の、2 ベンダーの審査(Codex と Claude)の照合がある提案は、その照合の依頼(`reconciliation:<番号>`、選択肢 `as-codex` / `as-claude` / `proceed`)で扱う。その提案には新しい依頼を足さない。照合の依頼がまだなければ、これまでどおり出す。
 
 出力は、次の形だけである。提案の本文・名前、モデルが書いた文章、管理 API の応答の本文は出さない。
 
@@ -83,10 +83,10 @@ REQUESTED 2
 ## 許可
 
 - 定期タスクの「常に許可」にするのは、上のコマンド 1 つだけである(設定ファイルには足さない。G-75)。
-- 前方一致で許すと、後ろに引数を足されうる。コマンドは、`--inbox-dir`・`--limit`(3 桁まで)のほかの引数と、同じ引数の重ね書きを拒む(2026-12-07 に `--skip-codex`・`--skip-claude` をなくした)。管理 API の宛先(`--base-url`)は受け付けない(宛先は `.env.local` の `DAIFUGO_ADMIN_URL` だけ)。
+- 前方一致で許すと、後ろに引数を足されうる。コマンドは、`--inbox-dir`・`--limit`(3 桁まで)のほかの引数と、同じ引数の重ね書きを拒む(2026-12-31 に `--skip-codex`・`--skip-claude` をなくした)。管理 API の宛先(`--base-url`)は受け付けない(宛先は `.env.local` の `DAIFUGO_ADMIN_URL` だけ)。
 - `factory:confirm` は「常に許可」にしない(G-80)。
 
-## 道具を持たない審査
+## tool を持たない審査
 
 `claude -p` を、次の引数で呼ぶ。プロンプト(提案の本文を含む)は標準入力だけで渡す。
 
@@ -104,10 +104,10 @@ claude -p --model <CLAUDE_JUDGE_MODEL、既定 opus> --system-prompt <固定の�
 
 ## 準備(開発者)
 
-- この Mac の `claude` が、子プロセスの環境変数(上の 6 つ)だけで認証できること。2026-12-02 の確認では、Claude アプリの中のセッションから呼んだ `claude` は、環境変数を引き継いでも 6 つだけにしても、`claude auth status` が `"loggedIn": false`、`claude -p` の結果が `Failed to authenticate: OAuth session expired and could not be refreshed` だった。原因は確かめていない(保存されたログインの期限切れに見えるが、未確認)。動かす前に、ターミナルで `claude auth status` と、テスト用の文章での `claude -p` が通ることを確かめる。開発者がターミナルで `claude auth login` を実行したあと(2026-12-02)は、同じセッションから呼んで、渡す環境変数だけで認証が通り、審査の出力が検査を通った。ふたたび `claude-auth` が出たら、ターミナルで `claude auth login` をやり直す。
+- この Mac の `claude` が、子プロセスの環境変数(上の 6 つ)だけで認証できること。2026-12-02 の確認では、Claude アプリの中のセッションから呼んだ `claude` は、環境変数を引き継いでも 6 つだけにしても、`claude auth status` が `"loggedIn": false`、`claude -p` の結果が `Failed to authenticate: OAuth session expired and could not be refreshed` だった。原因は確かめていない(保存されたログインの期限切れに見えるが、未確認)。動かす前に、ターミナルで `claude auth status` と、テスト用の文章での `claude -p` が通ることを確かめる。開発者がターミナルで `claude auth login` を実行したあと(2026-12-02)は、同じセッションから呼んで、渡す環境変数だけで認証が通り、審査の出力が検査を通った。ふたたび `claude-auth` が出たら、ターミナルで `claude auth login` をやり直す。審査は Claude だけなので、ログインが切れているあいだは、どの提案の審査も進まない(提案は審査待ちのまま残り、ログインしたあとの実行が続ける)。2026-12-31 の確認では、ログインはふたたび切れていた。
 - リポジトリの根の `.env.local` に `ADMIN_PIPELINE_TOKEN` と `DAIFUGO_ADMIN_URL`([e6-local-screening.md](../runbooks/e6-local-screening.md))。
 - 定期タスクの登録は、設計側のセッションが行う。
 
 ## 手動の Codex の審査(定期タスクからは呼ばない)
 
-手動の `pnpm --filter @daifugo/pipeline judge`([e6-local-screening.md](../runbooks/e6-local-screening.md)。Codex app-server で判定する)は、道具として残っている。定期タスクからは呼ばない。手で実行すると、この工程と同じ本体の記録に書く。同じ提案・同じプロンプトの版の判定は、先に記録したほうだけが残る(サーバーは、同じ版での 2 回目の CX-01 を記録しない)。
+手動の `pnpm --filter @daifugo/pipeline judge`([e6-local-screening.md](../runbooks/e6-local-screening.md)。Codex app-server で判定する)は残っている。定期タスクからは呼ばない。手で実行すると、この工程と同じ本体の記録に書く。同じ提案・同じプロンプトの版の判定は、先に記録したほうだけが残る(サーバーは、同じ版での 2 回目の CX-01 を記録しない)。

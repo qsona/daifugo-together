@@ -524,7 +524,7 @@ export async function judgeCx01WithClaude(
 
 /**
  * 1 件の提案を、E6 → (通過なら) CX-01 の順に審査し、2 ベンダーの審査の脇の記録
- * (side-judgement) の形にする。factory:judge は 2026-12-07 から使わない
+ * (side-judgement) の形にする。factory:judge は 2026-12-31 から使わない
  * (Claude の判定を本体の記録に入れる。decision-log G-121)。
  */
 export async function judgeWithClaude(

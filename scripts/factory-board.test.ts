@@ -26,6 +26,10 @@ beforeAll(() => {
       updated_at INTEGER);
     CREATE TABLE judgement_reconciliations (id INTEGER PRIMARY KEY,
       proposal_id TEXT, outcome TEXT);
+    CREATE TABLE proposal_checks (id INTEGER PRIMARY KEY, proposal_id TEXT);
+    CREATE TABLE judgements (id INTEGER PRIMARY KEY, proposal_id TEXT);
+    INSERT INTO proposal_checks VALUES (1, 'p1'), (2, 'p2'), (3, 'p3');
+    INSERT INTO judgements VALUES (5, 'p1'), (8, 'p2'), (6, 'p2');
     INSERT INTO proposals VALUES
       ('p1', 1, '救急車', 'implementing', 10, 11),
       ('p2', 2, 'スペード返し', 'screening', 20, 21),
@@ -71,10 +75,14 @@ describe('BOARD_SQL', () => {
     expect(board[1]).toMatchObject({
       jobId: null,
       reconciliationIds: [1, 7],
+      checkIds: [2],
+      judgementIds: [6, 8],
       latestOutcome: 'match_reject',
     });
     expect(board[2]).toMatchObject({
       reconciliationIds: [],
+      checkIds: [],
+      judgementIds: [],
       latestOutcome: null,
     });
   });

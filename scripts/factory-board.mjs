@@ -37,6 +37,10 @@ export const BOARD_SQL = `SELECT
   j.updated_at AS jobUpdatedAt,
   (SELECT group_concat(r.id) FROM judgement_reconciliations r
      WHERE r.proposal_id = p.id) AS reconciliationIds,
+  (SELECT group_concat(c.id) FROM proposal_checks c
+     WHERE c.proposal_id = p.id) AS checkIds,
+  (SELECT group_concat(a.id) FROM judgements a
+     WHERE a.proposal_id = p.id) AS judgementIds,
   (SELECT r.outcome FROM judgement_reconciliations r
      WHERE r.proposal_id = p.id ORDER BY r.id DESC LIMIT 1) AS latestOutcome
 FROM proposals p
@@ -49,14 +53,20 @@ function flyBinary() {
   return existsSync('/opt/homebrew/bin/fly') ? '/opt/homebrew/bin/fly' : 'fly';
 }
 
+function idList(value) {
+  return String(value ?? '')
+    .split(',')
+    .filter(Boolean)
+    .map(Number)
+    .sort((a, b) => a - b);
+}
+
 export function normalizeRows(rows) {
   return rows.map((row) => ({
     ...row,
-    reconciliationIds: String(row.reconciliationIds ?? '')
-      .split(',')
-      .filter(Boolean)
-      .map(Number)
-      .sort((a, b) => a - b),
+    reconciliationIds: idList(row.reconciliationIds),
+    checkIds: idList(row.checkIds),
+    judgementIds: idList(row.judgementIds),
   }));
 }
 

@@ -51,7 +51,7 @@ import {
 /**
  * factory:judge — 定期タスクが実行する、審査の工程の 1 回分。
  *
- * 審査は Claude だけで行う (2026-12-07 から。decision-log G-121)。
+ * 審査は Claude だけで行う (2026-12-31 から。decision-log G-121)。
  *
  * 1. 審査を待つ提案 (E6 の注入検査を待つもの、CX-01 の判定を待つもの) を、古い順に
  *    上限まで取る。
@@ -59,7 +59,7 @@ import {
  *    判定して `/judge` (`record_ai`) に記録する。Codex が使っていた本体の記録と同じ
  *    入口で、確定の操作は送らない。
  * 3. 確定を待つ記録 (E6 の遮断、CX-01 の判定) のうち、まだ依頼にしていないものを、
- *    確認の窓口に足す。2026-12-07 より前の 2 ベンダーの照合で依頼を出した提案は、
+ *    確認の窓口に足す。2026-12-31 より前の 2 ベンダーの照合で依頼を出した提案は、
  *    その照合の依頼で扱う。
  *
  * 標準出力と標準エラーに出すのは、番号・件数・決まった語の判定値・エラーの種類
@@ -393,7 +393,7 @@ async function requestStep(context: {
   if (scanned.some((detail) => typeof detail.current !== 'boolean')) {
     throw new FactoryError('server-without-current');
   }
-  // 2026-12-07 より前の 2 ベンダーの審査の照合。その提案は、照合の依頼で扱う。
+  // 2026-12-31 より前の 2 ベンダーの審査の照合。その提案は、照合の依頼で扱う。
   const reconciliations = scanned
     .filter(
       (detail) =>

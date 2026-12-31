@@ -3,7 +3,7 @@
 - 日付: 2026-12-02 / 状態: 完了(完了レビュー PASS / APPROVED、2026-12-02。再レビューを 1 回経た。実際の `claude -p` での確認は 2026-12-02 に済んだ(§8 の「ログイン後の確認」)。定期タスクの登録は、本番への出荷のあとで設計側のセッションが行う)
 - 関連: [decision-log.md](../decision-log.md) G-35〜G-44・G-63・G-65・G-75・G-77・G-78、[software-factory-elements.md](../software-factory-elements.md) 要素 2、[2026-12-01-factory-dual-judgment.md](2026-12-01-factory-dual-judgment.md)、[2026-12-01-factory-review-inbox.md](2026-12-01-factory-review-inbox.md)
 - 依頼先: Claude Opus 5.5 の実装エージェント / レビュー: 完了レビューのみ
-- その後: 2026-12-07 に、開発者の決定で `factory:judge` は Claude だけで審査するよう変わった(Codex を呼ばない、`--skip-codex`・`--skip-claude` はなくした。G-121)。この PRD の Codex の記述は、当時の設計として残す。いまの動きは [factory/judge-station.md](../factory/judge-station.md)
+- その後: 2026-12-31 に、開発者の決定で `factory:judge` は Claude だけで審査するよう変わった(Codex を呼ばない、`--skip-codex`・`--skip-claude` はなくした。G-121)。この PRD の Codex の記述は、当時の設計として残す。いまの動きは [factory/judge-station.md](../factory/judge-station.md)
 
 ## 1. 背景と目的 [変更不可]
 
