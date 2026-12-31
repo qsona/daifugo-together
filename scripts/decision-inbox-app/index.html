@@ -6,7 +6,7 @@
     <title>大富豪判断</title>
     <meta
       name="claude:search"
-      content="みんなでつくろう 大富豪の開発で、開発者の判断を待っているものを一覧にする Mac のメニューバーアプリ。左にまだ公開していないルールと、そのほかの依頼が並び、右に選んだものの状態と依頼の本文が出る。答えるときは Claude のセッションを開く。別名は、判断待ち、確認の窓口、承認待ちの一覧。"
+      content="みんなでつくろう 大富豪の開発で、開発者の判断を待っているものを一覧にする Mac のメニューバーアプリ。「ルール」と「そのほか」の 2 つのタブに分かれ、左の一覧から選ぶと、右に中身と答えるボタンが出る。答えるときは Claude のセッションを開く。別名は、判断待ち、確認の窓口、承認待ちの一覧。"
     />
     <script type="application/json" id="claude-artifacts-manifest">
       { "permissions": ["full-access", "notifications", "menu-bar"] }
@@ -14,7 +14,7 @@
     <style>
       /* VOICE: 静かな事務の道具。待っているものと、答える場所だけ。
    IDEA: 役所の受付票の束。上から古い順に一枚ずつ処理する。
-   PICTURE: 左に票の束(件数と待ち時間)、右に開いた一枚(判断カード)。
+   PICTURE: 上に 2 つの棚(ルール / そのほか)、左に票の束、右に開いた一枚。
    COLOUR and TYPE: 白地に墨 #14161a、深い青緑 #0b5d63 を一色だけ。和文はヒラギノ、欧文は Inter。
    LAYOUT: 2 列。600px 未満では束の下にカード。 */
       :root {
@@ -54,22 +54,62 @@
         app-region: drag;
         display: flex;
         align-items: center;
-        gap: 12px;
-        padding: 14px 20px 12px 84px;
+        gap: 18px;
+        height: 52px;
+        padding: 0 16px 0 84px;
         border-bottom: 1px solid var(--rule);
       }
       header h1 {
-        font-size: 17px;
+        font-size: 14px;
         font-weight: 600;
         margin: 0;
+        white-space: nowrap;
       }
-      header .n {
-        font-size: 13px;
-        color: var(--sub);
-      }
-      header button {
+      header #reload {
         app-region: no-drag;
         margin-left: auto;
+        min-height: 32px;
+        padding: 3px 12px;
+        font-size: 13px;
+      }
+      [role='tablist'] {
+        app-region: no-drag;
+        display: flex;
+        align-self: stretch;
+      }
+      [role='tab'] {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        min-height: 0;
+        padding: 0 14px;
+        border: 0;
+        border-radius: 0;
+        background: none;
+        color: var(--sub);
+        white-space: nowrap;
+      }
+      [role='tab'][aria-selected='true'] {
+        color: var(--ink);
+        font-weight: 600;
+        box-shadow: inset 0 -2px var(--teal);
+      }
+      .badge {
+        min-width: 21px;
+        padding: 0 6px;
+        border-radius: 999px;
+        background: var(--warnbg);
+        color: var(--warn);
+        font-size: 12px;
+        font-weight: 600;
+        line-height: 20px;
+        text-align: center;
+        font-variant-numeric: tabular-nums;
+      }
+      .badge.zero {
+        background: none;
+        color: var(--sub);
+        font-weight: 400;
       }
       main {
         display: grid;
@@ -79,7 +119,7 @@
       #list {
         border-right: 1px solid var(--rule);
         overflow-y: auto;
-        max-height: calc(100vh - 52px);
+        height: calc(100vh - 52px);
       }
       #list h2 {
         font-size: 12px;
@@ -93,6 +133,7 @@
         text-align: left;
         border: 0;
         border-bottom: 1px solid var(--rule);
+        border-radius: 0;
         background: none;
         color: inherit;
         padding: 12px 20px;
@@ -107,38 +148,49 @@
         background: var(--tint);
         box-shadow: inset 3px 0 var(--teal);
       }
+      .item .top {
+        display: flex;
+        align-items: baseline;
+        gap: 10px;
+      }
       .item b {
-        display: block;
+        flex: 1;
         font-weight: 500;
         font-size: 14px;
         line-height: 1.45;
       }
-      .item span {
+      .item .age {
+        flex: none;
         font-size: 12px;
         color: var(--sub);
+        font-variant-numeric: tabular-nums;
       }
-      .item.orphan span {
-        color: var(--warn);
-      }
-      #list h3 {
-        font-size: 12px;
-        font-weight: 500;
-        color: var(--sub);
-        margin: 10px 20px 2px;
-      }
-      .tag {
-        display: inline-block;
-        font-size: 11.5px;
+      .item .q,
+      .item .s {
+        display: block;
+        font-size: 13px;
         line-height: 1.5;
-        padding: 0 7px;
-        margin-right: 6px;
-        border-radius: 999px;
-        background: var(--tint);
-        color: var(--teal);
+        color: var(--sub);
       }
-      .tag.ask {
-        background: var(--warnbg);
+      .item .q {
         color: var(--warn);
+      }
+      .item .quote {
+        display: -webkit-box;
+        -webkit-box-orient: vertical;
+        -webkit-line-clamp: 2;
+        overflow: hidden;
+        font-size: 13px;
+        line-height: 1.5;
+      }
+      #list .hint {
+        margin: 0 20px 8px;
+      }
+      #list .batch {
+        margin: 0 20px 10px;
+        min-height: 34px;
+        padding: 4px 12px;
+        font-size: 13px;
       }
       .board-note {
         padding: 12px 20px 20px;
@@ -158,13 +210,77 @@
       }
       .req {
         border-top: 1px solid var(--rule);
-        margin-top: 22px;
+        margin-top: 20px;
+      }
+      #card .req > h2 {
+        font-size: 17px;
+        margin: 16px 0 2px;
+      }
+      #card .body {
+        border-top: 1px dashed var(--rule);
+        margin-top: 14px;
         padding-top: 4px;
+      }
+      #card .body h1 {
+        font-size: 15px;
+        margin: 14px 0 6px;
+      }
+      #card blockquote.idea {
+        color: var(--ink);
+        font-size: 15px;
+        border-left-color: var(--teal);
+      }
+      .steps {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 4px 0;
+        margin: 14px 0;
+        padding: 0;
+        list-style: none;
+        font-size: 12.5px;
+        color: var(--sub);
+      }
+      #card .steps li {
+        font-size: 12.5px;
+      }
+      .steps li + li::before {
+        content: '';
+        display: inline-block;
+        width: 18px;
+        height: 1px;
+        margin: 0 7px;
+        vertical-align: middle;
+        background: var(--rule);
+      }
+      .steps li.done {
+        color: var(--ink);
+      }
+      .steps li[aria-current] span {
+        padding: 2px 9px;
+        border-radius: 999px;
+        background: var(--teal);
+        color: var(--bg);
+        font-weight: 600;
+      }
+      .past {
+        margin: 0;
+        padding: 0;
+        list-style: none;
+      }
+      #card .past li {
+        display: grid;
+        grid-template-columns: 5.5em 1fr;
+        gap: 10px;
+        font-size: 13.5px;
+        padding: 3px 0;
+      }
+      .past time {
+        color: var(--sub);
       }
       #card {
         padding: 22px 28px 40px;
         overflow-y: auto;
-        max-height: calc(100vh - 52px);
+        height: calc(100vh - 52px);
       }
       #card h1 {
         font-size: 20px;
@@ -235,7 +351,7 @@
       button.primary {
         background: var(--teal);
         border-color: var(--teal);
-        color: #fff;
+        color: var(--bg);
       }
       button:focus-visible,
       .item:focus-visible {
@@ -277,13 +393,16 @@
         }
         #list {
           border-right: 0;
-          max-height: none;
+          height: auto;
         }
         #card {
-          max-height: none;
+          height: auto;
         }
-        header {
-          padding-left: 20px;
+        header h1 {
+          display: none;
+        }
+        #list {
+          border-bottom: 1px solid var(--rule);
         }
       }
     </style>
@@ -302,14 +421,33 @@
     <div id="app" hidden>
       <header>
         <h1>大富豪判断</h1>
-        <span class="n" id="count"></span><button id="reload">読み直す</button>
+        <div role="tablist" aria-label="判断の種類">
+          <button role="tab" id="tab-rules" aria-controls="panel">
+            ルール<span class="badge"></span>
+          </button>
+          <button role="tab" id="tab-others" aria-controls="panel">
+            そのほか<span class="badge"></span>
+          </button>
+        </div>
+        <button id="reload">読み直す</button>
       </header>
-      <main>
-        <nav id="list" aria-label="ルールと判断待ちの一覧"></nav>
+      <main id="panel" role="tabpanel">
+        <nav id="list" aria-label="一覧"></nav>
         <section id="card" aria-live="polite"></section>
       </main>
     </div>
     <script type="module">
+      import {
+        answerOf,
+        buildModel,
+        firstTab,
+        isPending,
+        previousAnswer,
+        lessonOf,
+        parseRequest,
+        questionOf,
+        stoppedSince,
+      } from './model.js';
       {
         const INBOX = '/Users/qsona/dev-state/daifugo-together/inbox/';
         const REPO = '/Users/qsona/projects/daifugo-together';
@@ -323,29 +461,35 @@
         const ID_RE = /^R-\d{8}-[0-9a-f]{6}$/;
         const SESSION_RE = /^local_[A-Za-z0-9-]{1,64}$/;
         const PERMS = ['full-access', 'notifications', 'menu-bar'];
-        const KIND = {
-          'extension-review': '審査: 拡張が要る',
-          'judgement-confirm': '審査の確定',
-          'judgement-mismatch': '審査がずれた',
-          'rule-pr': 'ルールの PR',
-          'implement-stuck': '実装が止まった',
-          'human-task': '作業の依頼',
-          'lesson-check': '教訓の候補',
-          'ui-review': '画面のレビュー',
-          other: 'その他',
-        };
+        const STEPS = ['提案', '審査', '実装', 'PR の承認', '公開'];
+        const ADVICE = { skip: '教訓にしない', record: '記録する' };
         const $ = (s) => document.querySelector(s);
         let desktop = null,
-          items = [],
-          orphans = [],
+          requests = [],
+          specs = [],
           board = null,
           boardError = '',
           boardLoading = false,
-          model = { asks: [], loose: [], quiet: [] },
-          selected = null,
+          model = null,
+          tab = null,
           timer = null,
           boardTimer = null,
           notifyOk = false;
+        const selected = { rules: null, others: null };
+        const store = {
+          get: (k) => {
+            try {
+              return JSON.parse(localStorage.getItem(k) || 'null');
+            } catch {
+              return null;
+            }
+          },
+          set: (k, v) => {
+            try {
+              localStorage.setItem(k, JSON.stringify(v));
+            } catch {}
+          },
+        };
 
         const el = (tag, props = {}, ...kids) => {
           const e = document.createElement(tag);
@@ -369,52 +513,36 @@
           return `${d.getMonth() + 1}月${d.getDate()}日 ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
         };
 
-        function parseRequest(text) {
-          const m = text.match(/^---\n([\s\S]*?)\n---\n?([\s\S]*)$/);
-          if (!m) return null;
-          const f = {};
-          for (const line of m[1].split('\n')) {
-            const i = line.indexOf(':');
-            if (i > 0) f[line.slice(0, i).trim()] = line.slice(i + 1).trim();
-          }
-          const title = (m[2].match(/^# (.+)$/m) || [, f.id])[1];
-          return {
-            ...f,
-            title,
-            body: m[2],
-            options: (f.options || '')
-              .split(',')
-              .map((s) => s.trim())
-              .filter(Boolean),
-          };
-        }
+        const fmtDay = (iso) => {
+          const d = new Date(iso);
+          return isNaN(d) ? '-' : `${d.getMonth() + 1}月${d.getDate()}日`;
+        };
+        const fmtWait = (iso) => {
+          const h = (Date.now() - new Date(iso)) / 36e5;
+          if (!(h >= 0)) return '';
+          return h < 24
+            ? `${Math.max(1, Math.floor(h))} 時間`
+            : `${Math.floor(h / 24)} 日`;
+        };
 
-        async function loadInbox() {
+        async function loadRequests() {
           const out = [];
           for (const e of await desktop.fs.readdir(INBOX)) {
-            if (
-              !e.isFile ||
-              !e.name.endsWith('.md') ||
-              e.name.startsWith('.') ||
-              e.name === 'README.md'
-            )
-              continue;
+            if (!e.isFile || !/^R-.*\.md$/.test(e.name)) continue;
             const r = parseRequest(
               await desktop.fs.readFile(INBOX + e.name, 'utf8'),
             );
-            if (
-              r &&
-              ID_RE.test(r.id || '') &&
-              (r.status === 'new' || r.status === 'presented')
-            )
-              out.push(r);
+            if (r && ID_RE.test(r.id || '')) out.push(r);
           }
-          return out.sort((a, b) =>
-            (a.created || '').localeCompare(b.created || ''),
-          );
+          return out;
         }
 
-        async function loadOrphans(pendingText) {
+        // 「開発者の承認前」なのに、取り下げていないどの依頼にも出てこない設計書。
+        async function loadSpecs() {
+          const asked = requests
+            .filter((r) => r.status !== 'withdrawn')
+            .map((r) => r.body)
+            .join('\n');
           const out = [];
           let entries = [];
           try {
@@ -424,14 +552,16 @@
           }
           for (const e of entries) {
             if (!e.isFile || !e.name.endsWith('.md')) continue;
+            if (asked.includes(e.name)) continue;
             const head = (
               await desktop.fs.readFile(`${SPECS}/${e.name}`, 'utf8')
             ).slice(0, 1500);
             const status =
               (head.match(/^- 日付:.*?状態: ?(.+)$/m) || [])[1] || '';
             if (!/開発者の(承認|レビュー)(前|待ち)/.test(status)) continue;
-            if (pendingText.includes(e.name)) continue;
             out.push({
+              kind: 'spec',
+              id: 'spec:' + e.name,
               file: e.name,
               title: (head.match(/^# (.+)$/m) || [, e.name])[1],
               status,
@@ -454,102 +584,49 @@
           return data;
         }
 
-        // ルールがいまどこにいて、次に何が動かすかを、本番の状態から決める。
+        // ルールがいまどこにいて、次に誰が何をするか。[段階, 短い状態, 次に起きること]
         // 知らない組み合わせは、生の値をそのまま出す(黙って消さない)。
-        function statusOf(row) {
+        function statusOf({ row, history }) {
           if (row.status === 'screening') {
-            switch (row.latestOutcome) {
-              case null:
-              case undefined:
-                return ['審査中', '審査の定期タスク(毎時 15・45 分)が判定する'];
-              case 'match_approve':
-              case 'match_card':
-                return ['審査: 承認で一致', '開発者の確定を待つ'];
-              case 'match_reject':
-                return ['審査: 却下で一致', '開発者の確定を待つ'];
-              case 'match_extension':
-                return [
-                  '審査: エンジン拡張が要る',
-                  '拡張の設計と開発者の判断を待つ',
-                ];
-              case 'mismatch':
-                return ['審査: 判定が割れた', '開発者の判断を待つ'];
-            }
+            const [past] = history;
+            if (
+              past?.kind === 'extension-review' &&
+              past.answer_choice === 'proceed'
+            )
+              return [
+                1,
+                'エンジンの拡張の設計待ち',
+                `AI が拡張の設計を進める。${fmtDay(past.answered_at)}に「進める」と答え済み`,
+              ];
+            const label = {
+              match_approve: '審査の結果は「通す」',
+              match_card: '審査の結果は「遮断してカード」',
+              match_reject: '審査の結果は「却下」',
+              match_extension: '審査の結果は「エンジンの拡張が要る」',
+              mismatch: '2 つの AI の判定が割れた',
+            }[row.latestOutcome];
+            return label
+              ? [1, label, 'AI が確認の依頼を出す']
+              : [1, '審査中', 'AI が審査する'];
           }
           if (row.status === 'implementing') {
-            switch (row.phase) {
-              case 'queued':
-                return [
-                  '実装待ち(未着手)',
-                  '実装の定期タスクは未登録。$implement-rule を手で実行するまで進まない',
-                ];
-              case 'implementing':
-                return ['実装中', '実装の担当が rule.ts とテストを書いている'];
-              case 'pr_open':
-                return [
-                  `PR #${row.pr} を検査・承認中`,
-                  '検査のあと、承認の依頼が窓口に出る',
-                ];
-              case 'merged':
-                return [
-                  'マージ済み・出荷待ち',
-                  '連鎖の定期タスクが出荷と公開を進める',
-                ];
-            }
+            const known = {
+              queued: [
+                2,
+                '実装待ち',
+                '実装の session を手で始める。自動で始まる仕組みは、まだ動かしていない',
+              ],
+              implementing: [2, '実装中', 'AI がルールを実装している'],
+              pr_open: [
+                3,
+                'PR の検査と承認',
+                '検査が終わると、公開してよいかの依頼が出る',
+              ],
+              merged: [4, '公開待ち', 'AI が本番に出して公開する'],
+            }[row.phase];
+            if (known) return known;
           }
-          return [`${row.status} / ${row.phase ?? 'ジョブなし'}`, '未確認'];
-        }
-
-        // 窓口の依頼の ref から、どのルールの話かを決める。決まらなければ null。
-        function ruleOf(r, rows) {
-          const ref = r.ref || '';
-          let m;
-          if ((m = ref.match(/^reconciliation:(\d+)$/)))
-            return rows.find((x) => x.reconciliationIds.includes(+m[1]));
-          // Claude だけの審査の依頼 (G-121)。
-          if ((m = ref.match(/^check:(\d+)$/)))
-            return rows.find((x) => x.checkIds?.includes(+m[1]));
-          if ((m = ref.match(/^judgement:(\d+)$/)))
-            return rows.find((x) => x.judgementIds?.includes(+m[1]));
-          if ((m = ref.match(/^(?:pr|pr-closed):(\d+)@/)))
-            return rows.find((x) => x.pr === +m[1]);
-          if ((m = ref.match(/^implement:(\d+)@/)))
-            return rows.find((x) => x.jobId === +m[1]);
-          if ((m = ref.match(/^[a-z-]+:(\d+)@[0-9a-f]+$/)))
-            return rows.find((x) => x.jobId === +m[1]);
-          return null;
-        }
-
-        function buildModel() {
-          const rows = board?.rows || [];
-          const byRule = new Map();
-          const loose = [];
-          for (const r of items) {
-            const row = ruleOf(r, rows);
-            if (!row) {
-              loose.push(r);
-              continue;
-            }
-            if (!byRule.has(row.proposalId)) byRule.set(row.proposalId, []);
-            byRule.get(row.proposalId).push(r);
-          }
-          const asks = [];
-          const quiet = [];
-          for (const row of rows) {
-            const reqs = byRule.get(row.proposalId);
-            if (reqs) asks.push({ row, reqs });
-            else quiet.push({ row, reqs: [] });
-          }
-          asks.sort((a, b) =>
-            (a.reqs[0].created || '').localeCompare(b.reqs[0].created || ''),
-          );
-          const order = Object.keys(KIND);
-          loose.sort(
-            (a, b) =>
-              order.indexOf(a.kind) - order.indexOf(b.kind) ||
-              (a.created || '').localeCompare(b.created || ''),
-          );
-          model = { asks, loose, quiet };
+          return [1, `${row.status} / ${row.phase ?? '-'}`, '不明'];
         }
 
         function inline(parent, text) {
@@ -640,31 +717,30 @@
         // Claude アプリの Code タブを開くリンク(アプリが受け付ける claude:// の形。正式な案内はなく、
         // Claude アプリの更新で変わりうる)。依頼を出したセッションがわかればそこへ戻り、なければ
         // daifugo-together の新しいセッションを、頼む文を入れた状態で開く(送信はしない)。
-        function sessionLink(target) {
-          if (target.session)
-            return `claude://code/continue?session=${encodeURIComponent(target.session)}&source=url_external`;
-          return `claude://code/new?folder=${encodeURIComponent(REPO)}&q=${encodeURIComponent(target.prompt)}&source=url_external`;
-        }
-        function targetOf(key) {
-          const r = items.find((x) => x.id === key);
-          if (r)
+        const HOW =
+          'docs/review-inbox/runbook-details.md の手順で、依頼の本文をそのまま見せて、私の答えを受け、記録と続き(実行の許可の確認を含む)まで扱ってください。';
+        function targetOf(items) {
+          const [x] = items;
+          if (x.kind === 'spec')
             return {
-              session: SESSION_RE.test(r.session || '') ? r.session : null,
-              prompt: `確認の窓口の依頼 ${r.id} に答えたい。docs/review-inbox/runbook-details.md の手順で、依頼の本文をそのまま見せて、私の答えを受け、記録と続き(実行の許可の確認を含む)まで扱ってください。`,
+              prompt: `docs/specs/${x.file} は「${x.status}」のまま、確認の窓口に依頼が出ていない。開発者に聞くことを判断カードにして、このセッションの ID を --session に付けて確認の窓口に add し、そのまま私に見せてください。`,
             };
-          const o = orphans.find((x) => 'spec:' + x.file === key);
-          if (o)
+          if (items.length > 1)
             return {
-              session: null,
-              prompt: `docs/specs/${o.file} は「${o.status}」のまま、確認の窓口に依頼が出ていない。開発者に聞くことを判断カードにして、このセッションの ID を --session に付けて確認の窓口に add し、そのまま私に見せてください。`,
+              prompt: `確認の窓口の依頼 ${items.length} 件に、1 件ずつ続けて答えたい: ${items.map((r) => r.id).join('、')}。${HOW}`,
             };
-          return null;
+          return {
+            session: SESSION_RE.test(x.session || '') ? x.session : null,
+            prompt: `確認の窓口の依頼 ${x.id} に答えたい。${HOW}`,
+          };
         }
-        async function openSession(key) {
-          const t = targetOf(key);
-          if (!t) return;
+        async function openSession(items) {
+          const t = targetOf(items);
+          const link = t.session
+            ? `claude://code/continue?session=${encodeURIComponent(t.session)}&source=url_external`
+            : `claude://code/new?folder=${encodeURIComponent(REPO)}&q=${encodeURIComponent(t.prompt)}&source=url_external`;
           const res = await desktop.childProcess.exec(
-            `/usr/bin/open ${sh(sessionLink(t))}`,
+            `/usr/bin/open ${sh(link)}`,
             { timeout: 15000 },
           );
           if (res.code !== 0)
@@ -673,257 +749,393 @@
                 'Claude アプリを開けませんでした',
             );
         }
-        function openButton(key) {
-          const t = targetOf(key);
+        function openButton(items, label, className) {
+          const back = targetOf(items).session;
           const b = el('button', {
-            className: 'primary',
-            textContent: t.session
-              ? '依頼を出したセッションで答える'
-              : 'Claude のセッションを開いて答える',
-          });
-          const msg = el('p', {
-            className: 'note',
-            textContent: t.session
-              ? 'この依頼を出した Claude のセッションに戻ります。そこで答えを書いてください。'
-              : 'daifugo-together の新しいセッションが、頼む文を入れた状態で開きます。送信すると、Claude が依頼を見せて答えを受けます。',
+            className,
+            textContent:
+              label ??
+              (back
+                ? '依頼を出したセッションで答える'
+                : 'Claude のセッションを開いて答える'),
           });
           b.onclick = () =>
-            openSession(key).catch((e) =>
-              msg.replaceChildren(
-                el('span', {
-                  className: 'err',
-                  textContent: String(e.message || e),
-                }),
-              ),
+            openSession(items).catch((e) =>
+              b.after(el('p', { className: 'err', textContent: e.message })),
             );
-          return el('div', { className: 'open' }, b, msg);
+          return b;
         }
+        const answerRow = (items) =>
+          el('div', { className: 'open' }, openButton(items, null, 'primary'));
 
+        function link(href, text) {
+          return el('a', {
+            href,
+            textContent: text,
+            target: '_blank',
+            rel: 'noopener',
+          });
+        }
         function facts(pairs) {
           const dl = el('dl', { className: 'facts' });
-          for (const [k, v] of pairs) {
-            if (v === null || v === undefined || v === '') continue;
-            dl.append(el('dt', { textContent: k }), el('dd', {}, v));
-          }
+          for (const [k, v] of pairs)
+            if (v) dl.append(el('dt', { textContent: k }), el('dd', {}, v));
           return dl;
         }
-
-        function requestBlock(r, wrap) {
-          const parts = [
-            el('div', {
-              className: 'meta',
-              textContent: `${KIND[r.kind] || r.kind} · ${r.id} · ${fmtAge(r.created)}${r.presented_count ? ` · 見せた回数 ${r.presented_count}` : ''}`,
-            }),
-            openButton(r.id),
-            renderMarkdown(r.body),
-          ];
-          return wrap ? el('div', { className: 'req' }, ...parts) : parts;
+        function stepsBar(at) {
+          const ol = el('ol', { className: 'steps' });
+          STEPS.forEach((name, i) => {
+            const li = el(
+              'li',
+              { className: i < at ? 'done' : '' },
+              el('span', { textContent: name }),
+            );
+            if (i === at) li.setAttribute('aria-current', 'step');
+            ol.append(li);
+          });
+          return ol;
         }
-
-        function ruleEntry(key) {
-          const id = key.slice(5);
-          return [...model.asks, ...model.quiet].find(
-            (x) => x.row.proposalId === id,
+        function requestBlock(r) {
+          return el(
+            'section',
+            { className: 'req' },
+            el('h2', { textContent: questionOf(r) }),
+            answerRow([r]),
+            el('div', { className: 'body' }, renderMarkdown(r.body)),
+            el('p', {
+              className: 'meta',
+              textContent: `依頼 ${r.id} · ${fmtTime(r.created)} に出した`,
+            }),
           );
         }
 
-        function show(key) {
-          selected = key;
-          for (const b of document.querySelectorAll('.item'))
-            b.setAttribute('aria-current', String(b.dataset.key === key));
-          const card = $('#card');
-          const entry = key?.startsWith('rule:') ? ruleEntry(key) : null;
-          const r = items.find((x) => x.id === key);
-          const o = orphans.find((x) => 'spec:' + x.file === key);
-          if (entry) {
-            const { row, reqs } = entry;
-            const [label, next] = statusOf(row);
-            const pr = row.pr
-              ? el('a', {
-                  textContent: `#${row.pr}`,
-                  href: PR_URL + row.pr,
-                  target: '_blank',
-                  rel: 'noopener',
-                })
-              : null;
-            card.replaceChildren(
-              el('div', {
-                className: 'meta',
-                textContent: [
-                  `提案 #${row.number}`,
-                  row.ruleId,
-                  row.jobId ? `ジョブ ${row.jobId}` : null,
-                ]
-                  .filter(Boolean)
-                  .join(' · '),
-              }),
-              el('h1', { textContent: row.name }),
-              facts([
-                ['いまの状態', label],
-                [
-                  '次に動かすもの',
-                  reqs.length ? 'あなたの判断(下の依頼)' : next,
-                ],
-                [
-                  'この状態になった時期',
-                  row.jobId ? fmtAge(row.jobUpdatedAt) : null,
-                ],
-                ['PR', pr],
-                ['提案を受けた日', fmtAge(row.createdAt)],
-              ]),
+        function ruleCard(entry) {
+          const { row, reqs, superseded, history } = entry;
+          const parts = [
+            el('div', {
+              className: 'meta',
+              textContent: row
+                ? `提案 #${row.number} · ${fmtDay(row.createdAt)}に受付`
+                : '公開前のルールの一覧にない依頼',
+            }),
+            el('h1', { textContent: entry.name }),
+          ];
+          if (row?.body)
+            parts.push(
+              el(
+                'blockquote',
+                { className: 'idea' },
+                ...row.body
+                  .split('\n')
+                  .map((t) =>
+                    el('p', { style: 'margin:2px 0', textContent: t }),
+                  ),
+              ),
+            );
+          if (row) {
+            const [at, label, next] = statusOf(entry);
+            parts.push(stepsBar(at));
+            if (!reqs.length)
+              parts.push(
+                facts([
+                  ['いまの状態', label],
+                  ['次に起きること', next],
+                  ['PR', row.pr && link(PR_URL + row.pr, `#${row.pr}`)],
+                ]),
+              );
+          }
+          if (history.length)
+            parts.push(
+              el('h2', { textContent: 'これまでの判断' }),
+              el(
+                'ul',
+                { className: 'past' },
+                ...history.map((h) =>
+                  el(
+                    'li',
+                    {},
+                    el('time', { textContent: fmtDay(h.answered_at) }),
+                    el('span', {
+                      textContent: `${questionOf(h)} → ${answerOf(h)}`,
+                    }),
+                  ),
+                ),
+              ),
+            );
+          parts.push(...reqs.map(requestBlock));
+          for (const r of superseded)
+            parts.push(
+              el(
+                'details',
+                { className: 'req' },
+                el('summary', {
+                  className: 'note',
+                  textContent: `審査がやり直されて古くなった依頼: 「${questionOf(r)}」(${fmtDay(r.created)})。答えなくてよい`,
+                }),
+                requestBlock(r),
+              ),
+            );
+          if (board)
+            parts.push(
               el('p', {
                 className: 'note',
-                textContent: `本番の状態は ${board ? fmtTime(board.asOf) : '-'} の時点のもの。提案の名前は利用者が書いた文字列。`,
+                textContent: `本番の状態は ${fmtTime(board.asOf)} の時点。`,
               }),
-              ...reqs.map((x) => requestBlock(x, true)),
             );
-          } else if (r) {
-            card.replaceChildren(...requestBlock(r, false));
-          } else if (o) {
+          return parts;
+        }
+
+        function otherCard(x) {
+          if (x.kind === 'spec') {
             const open = el('button', { textContent: '設計書を開く' });
             open.onclick = () =>
               desktop.shell
-                .openPath(`${SPECS}/${o.file}`)
+                .openPath(`${SPECS}/${x.file}`)
                 .catch((e) =>
                   open.after(
                     el('p', { className: 'err', textContent: e.message }),
                   ),
                 );
-            card.replaceChildren(
+            return [
               el('div', {
                 className: 'meta',
-                textContent: '確認の窓口に依頼が出ていない判断待ち',
+                textContent: 'まだ聞かれていない設計書',
               }),
-              el('h1', { textContent: o.title }),
+              el('h1', { textContent: x.title }),
               el('p', {
-                textContent: `設計書 docs/specs/${o.file} の状態が「${o.status}」なのに、確認の窓口に依頼がありません。設計書の中の「開発者に聞くこと」を、まだ誰もあなたに聞いていない可能性があります。`,
+                textContent: `状態が「${x.status}」なのに、確認の依頼が出ていません。設計書の中の「開発者に聞くこと」を、まだ誰もあなたに聞いていない可能性があります。`,
               }),
+              answerRow([x]),
               el('p', {}, open),
-              openButton(key),
-            );
-          } else {
-            card.replaceChildren(
-              el('div', {
-                className: 'empty',
-                textContent: '左の一覧から選んでください。',
-              }),
-            );
+            ];
           }
+          if (x.kind !== 'lesson-check') return [requestBlock(x)];
+          const l = lessonOf(x);
+          return [
+            el('div', {
+              className: 'meta',
+              textContent: [
+                '教訓の候補',
+                l.pr && `PR #${l.pr}`,
+                fmtAge(x.created),
+              ]
+                .filter(Boolean)
+                .join(' · '),
+            }),
+            el('h1', {
+              textContent: l.rule ? `「${l.rule}」の PR のコメント` : x.title,
+            }),
+            ...(l.comment
+              ? [
+                  el(
+                    'blockquote',
+                    { className: 'idea' },
+                    el('p', { style: 'margin:2px 0', textContent: l.comment }),
+                  ),
+                ]
+              : []),
+            ...(l.advice ? [facts([['AI のおすすめ', ADVICE[l.advice]]])] : []),
+            answerRow([x]),
+            el('div', { className: 'body' }, renderMarkdown(x.body)),
+          ];
         }
 
-        function renderList() {
-          const nav = $('#list');
-          nav.replaceChildren();
-          const n = items.length + orphans.length;
-          $('#count').textContent = n ? `判断待ち ${n} 件` : '判断待ちなし';
-          const add = (key, title, tag, sub, cls = '') => {
-            const line = el('span');
-            if (tag)
-              line.append(
-                el('span', {
-                  className: 'tag' + (cls === 'ask' ? ' ask' : ''),
-                  textContent: tag,
-                }),
-              );
-            line.append(sub);
-            const b = el(
-              'button',
-              { className: 'item ' + cls },
-              el('b', { textContent: title }),
-              line,
-            );
-            b.dataset.key = key;
-            b.onclick = () => show(key);
-            nav.append(b);
-          };
-          const { asks, loose, quiet } = model;
+        const keysOf = (t) =>
+          t === 'rules'
+            ? [...model.rules.asks, ...model.rules.quiet].map((e) => e.key)
+            : model.others.groups.flatMap((g) => g.items.map((x) => x.id));
 
-          nav.append(
-            el('h2', { textContent: `判断が要るルール(${asks.length})` }),
-          );
-          if (!asks.length)
-            nav.append(
-              el('p', {
-                className: 'note board-note',
-                textContent: board
-                  ? 'いまはありません。'
-                  : '本番の状態を読めていないので、ルールごとに分けられません。下の一覧に全部出しています。',
-              }),
-            );
-          for (const { row, reqs } of asks)
-            add(
-              'rule:' + row.proposalId,
-              `#${row.number} ${row.name}`,
-              reqs.length > 1
-                ? `判断 ${reqs.length} 件`
-                : KIND[reqs[0].kind] || reqs[0].kind,
-              // 審査の段階は、依頼の種類のラベルが状態も表すので、状態を重ねて書かない
-              row.status === 'screening'
-                ? fmtAge(reqs[0].created)
-                : `${statusOf(row)[0]} · ${fmtAge(reqs[0].created)}`,
-              'ask',
-            );
-
-          const looseCount = loose.length + orphans.length;
-          if (looseCount) {
-            nav.append(
-              el('h2', {
-                textContent: `ルールに結びつかない判断(${looseCount})`,
-              }),
-            );
-            let kind = null;
-            for (const r of loose) {
-              if (r.kind !== kind) {
-                kind = r.kind;
-                nav.append(
-                  el('h3', {
-                    textContent: `${KIND[kind] || kind} · ${loose.filter((x) => x.kind === kind).length} 件`,
+        function show(key) {
+          selected[tab] = key;
+          for (const b of document.querySelectorAll('.item'))
+            b.setAttribute('aria-current', String(b.dataset.key === key));
+          const parts =
+            tab === 'rules'
+              ? [...model.rules.asks, ...model.rules.quiet]
+                  .filter((e) => e.key === key)
+                  .flatMap(ruleCard)
+              : model.others.groups
+                  .flatMap((g) => g.items)
+                  .filter((x) => x.id === key)
+                  .flatMap(otherCard);
+          $('#card').replaceChildren(
+            ...(parts.length
+              ? parts
+              : [
+                  el('p', {
+                    className: 'empty',
+                    textContent: '判断を待っているものはありません。',
                   }),
-                );
-              }
-              add(
-                r.id,
-                r.title,
-                '',
-                `${fmtAge(r.created)}${r.session ? ' · 依頼を出したセッションあり' : ''}`,
-              );
-            }
-            if (orphans.length) {
-              nav.append(
-                el('h3', {
-                  textContent: `窓口に依頼が出ていない設計書 · ${orphans.length} 件`,
-                }),
-              );
-              for (const o of orphans)
-                add('spec:' + o.file, o.title, '', o.status, 'orphan');
-            }
-          }
+                ]),
+          );
+        }
 
-          nav.append(
+        function item(key, name, age, ...lines) {
+          const b = el(
+            'button',
+            { className: 'item' },
+            el(
+              'span',
+              { className: 'top' },
+              el('b', { textContent: name }),
+              el('span', { className: 'age', textContent: age }),
+            ),
+            ...lines
+              .filter(([, text]) => text)
+              .map(([className, textContent]) =>
+                el('span', { className, textContent }),
+              ),
+          );
+          b.dataset.key = key;
+          b.onclick = () => {
+            show(key);
+            $('#card').scrollTop = 0;
+          };
+          return b;
+        }
+
+        function rulesList() {
+          const { asks, quiet } = model.rules;
+          const out = [
+            el('h2', { textContent: `あなたの判断が要る(${asks.length})` }),
+          ];
+          if (!asks.length)
+            out.push(
+              el('p', {
+                className: 'note hint',
+                textContent: 'いまはありません。',
+              }),
+            );
+          for (const e of asks)
+            out.push(
+              item(
+                e.key,
+                e.name,
+                `${fmtWait(e.reqs[0].created)}待ち`,
+                ...e.reqs.flatMap((r) => {
+                  const past = previousAnswer(r, e.history);
+                  return [
+                    ['q', questionOf(r)],
+                    [
+                      's',
+                      past &&
+                        `前に「${answerOf(past)}」と答えた(${fmtDay(past.answered_at)})`,
+                    ],
+                  ];
+                }),
+              ),
+            );
+          out.push(
             el('h2', {
-              textContent: `進行中のルール(いまは判断なし)(${quiet.length})`,
+              textContent: `進行中・いまは判断なし(${quiet.length})`,
             }),
           );
-          for (const { row } of quiet)
-            add(
-              'rule:' + row.proposalId,
-              `#${row.number} ${row.name}`,
-              statusOf(row)[0],
-              row.jobId ? fmtAge(row.jobUpdatedAt) : '',
+          const stopped = stoppedSince(requests, Date.now());
+          if (stopped && quiet.length)
+            out.push(
+              el('p', {
+                className: 'note hint',
+                textContent: `AI の定期タスクは止まっているようです(最後の知らせは ${fmtDay(stopped)})。再開するまで進みません。`,
+              }),
             );
-
-          const note = el('p', { className: 'note board-note' });
-          if (board) note.append(`本番の状態: ${fmtTime(board.asOf)} の時点。`);
-          if (boardLoading) note.append(' 本番の状態を読み直しています…');
-          nav.append(note);
+          for (const e of quiet)
+            out.push(item(e.key, e.name, '', ['s', statusOf(e)[1]]));
           if (boardError)
-            nav.append(
+            out.push(
               el('p', {
                 className: 'err',
-                style: 'margin:0 20px 20px',
+                style: 'margin:12px 20px',
                 textContent: `本番の状態を読めませんでした: ${boardError}`,
               }),
             );
+          out.push(
+            el('p', {
+              className: 'note board-note',
+              textContent: boardLoading
+                ? '本番の状態を読み直しています…'
+                : board
+                  ? `本番の状態: ${fmtTime(board.asOf)} の時点`
+                  : '',
+            }),
+          );
+          return out;
+        }
+
+        function othersList() {
+          const { groups } = model.others;
+          if (!groups.length)
+            return [
+              el('p', {
+                className: 'empty',
+                textContent: 'いまはありません。',
+              }),
+            ];
+          return groups.flatMap((g) => [
+            el('h2', { textContent: `${g.label}(${g.items.length})` }),
+            ...(g.hint
+              ? [el('p', { className: 'note hint', textContent: g.hint })]
+              : []),
+            ...(g.items.length > 1 && g.kind !== 'spec'
+              ? [
+                  openButton(
+                    g.items,
+                    `${g.items.length} 件を続けて答える`,
+                    'batch',
+                  ),
+                ]
+              : []),
+            ...g.items.map((x) => {
+              if (x.kind === 'spec')
+                return item(x.id, x.title, '', ['s', x.status]);
+              const age = `${fmtWait(x.created)}待ち`;
+              if (x.kind !== 'lesson-check')
+                return item(x.id, questionOf(x), age);
+              const l = lessonOf(x);
+              return item(
+                x.id,
+                l.rule ?? x.title,
+                age,
+                ['quote', l.comment && `「${l.comment}」`],
+                ['s', l.advice && `おすすめ: ${ADVICE[l.advice]}`],
+              );
+            }),
+          ]);
+        }
+
+        function render() {
+          for (const t of ['rules', 'others']) {
+            const b = $(`#tab-${t}`);
+            const n = model.counts[t];
+            b.setAttribute('aria-selected', String(t === tab));
+            b.tabIndex = t === tab ? 0 : -1;
+            const badge = b.querySelector('.badge');
+            badge.textContent = n;
+            badge.classList.toggle('zero', n === 0);
+          }
+          $('#panel').setAttribute('aria-labelledby', `tab-${tab}`);
+          const list = $('#list');
+          const top = list.scrollTop;
+          list.replaceChildren(
+            ...(tab === 'rules' ? rulesList() : othersList()),
+          );
+          list.scrollTop = top;
+          const keys = keysOf(tab);
+          show(keys.includes(selected[tab]) ? selected[tab] : keys[0]);
+        }
+
+        function setTab(t) {
+          if (t === tab) return;
+          tab = t;
+          store.set('tab', t);
+          render();
+          $('#list').scrollTop = 0;
+          $('#card').scrollTop = 0;
+        }
+
+        function redraw() {
+          model = buildModel({ requests, specs, rows: board?.rows ?? [] });
+          tab ??= firstTab(store.get('tab'), model.counts);
+          render();
         }
 
         function trayIcon() {
@@ -951,31 +1163,45 @@
         }
 
         async function updateTray() {
-          const n = items.length + orphans.length;
-          const menu = [];
-          const pick = (key) => () =>
-            openSession(key).catch((e) => {
-              desktop.window.show();
-              show(key);
+          const { counts } = model;
+          const n = counts.rules + counts.others;
+          const pick = (t, key, items) => () =>
+            openSession(items).catch((e) => {
               console.error(e);
+              desktop.window.show();
+              setTab(t);
+              show(key);
             });
-          for (const { row, reqs } of model.asks)
-            menu.push({
-              label:
-                `#${row.number} ${row.name}: ${KIND[reqs[0].kind] || reqs[0].kind}`.slice(
-                  0,
-                  60,
-                ),
-              click: pick(reqs[0].id),
-            });
-          for (const r of model.loose)
-            menu.push({ label: r.title.slice(0, 60), click: pick(r.id) });
-          for (const o of orphans)
-            menu.push({
-              label: ('[依頼なし] ' + o.title).slice(0, 60),
-              click: pick('spec:' + o.file),
-            });
-          if (menu.length) menu.push({ type: 'separator' });
+          const menu = [];
+          const head = (label) => menu.push({ label, enabled: false });
+          if (counts.rules) {
+            head(`ルール(${counts.rules})`);
+            for (const e of model.rules.asks)
+              menu.push({
+                label: `${e.name}: ${questionOf(e.reqs[0])}`.slice(0, 60),
+                click: pick('rules', e.key, [e.reqs[0]]),
+              });
+            menu.push({ type: 'separator' });
+          }
+          if (counts.others) {
+            head(`そのほか(${counts.others})`);
+            for (const g of model.others.groups)
+              if (g.kind === 'lesson-check' && g.items.length > 1)
+                menu.push({
+                  label: `教訓の候補 ${g.items.length} 件に続けて答える`,
+                  click: pick('others', g.items[0].id, g.items),
+                });
+              else
+                for (const x of g.items)
+                  menu.push({
+                    label: (x.kind === 'spec'
+                      ? `まだ聞かれていない: ${x.title}`
+                      : questionOf(x)
+                    ).slice(0, 60),
+                    click: pick('others', x.id, [x]),
+                  });
+            menu.push({ type: 'separator' });
+          }
           menu.push(
             { label: '一覧を開く', click: () => desktop.window.show() },
             { label: '読み直す', click: () => refreshAll() },
@@ -984,7 +1210,9 @@
             await desktop.tray.set({
               icon: trayIcon(),
               title: n ? String(n) : '',
-              toolTip: n ? `判断待ち ${n} 件` : '判断待ちはありません',
+              toolTip: n
+                ? `判断待ち: ルール ${counts.rules}、そのほか ${counts.others}`
+                : '判断待ちはありません',
               menu,
             });
           } catch (e) {
@@ -993,70 +1221,42 @@
           desktop.app.dock.setBadge(n ? String(n) : '').catch(() => {});
         }
 
+        // 見たことのない依頼が来たら知らせる。「seen」は、いまの版と同じ形(依頼の番号の配列)で残す。
         function notifyNew() {
-          let seen = null;
-          try {
-            seen = JSON.parse(localStorage.getItem('seen') || 'null');
-          } catch {}
-          const keys = [
-            ...items.map((r) => r.id),
-            ...orphans.map((o) => 'spec:' + o.file),
+          const seen = store.get('seen');
+          const waiting = [
+            ...model.rules.asks.flatMap((e) =>
+              e.reqs.map((r) => [r.id, `${e.name}: ${questionOf(r)}`]),
+            ),
+            ...model.others.groups.flatMap((g) =>
+              g.items.map((x) => [
+                x.id,
+                x.kind === 'spec' ? x.title : questionOf(x),
+              ]),
+            ),
           ];
-          if (seen && notifyOk) {
-            const fresh = [
-              ...items.filter((r) => !seen.includes(r.id)).map((r) => r.title),
-              ...orphans
-                .filter((o) => !seen.includes('spec:' + o.file))
-                .map((o) => '[依頼なし] ' + o.title),
-            ];
-            if (fresh.length)
-              desktop.notification
-                .show({
-                  body: `判断待ちが ${fresh.length} 件増えました: ${fresh.join(' / ')}`.slice(
-                    0,
-                    300,
-                  ),
-                })
-                .catch(console.error);
-          }
-          try {
-            localStorage.setItem('seen', JSON.stringify(keys));
-          } catch {}
-        }
-
-        function firstKey() {
-          const a = model.asks[0];
-          if (a) return 'rule:' + a.row.proposalId;
-          if (model.loose[0]) return model.loose[0].id;
-          if (orphans[0]) return 'spec:' + orphans[0].file;
-          const q = model.quiet[0];
-          return q ? 'rule:' + q.row.proposalId : null;
-        }
-
-        function exists(key) {
-          if (!key) return false;
-          if (key.startsWith('rule:')) return Boolean(ruleEntry(key));
-          if (key.startsWith('spec:'))
-            return orphans.some((o) => 'spec:' + o.file === key);
-          return items.some((x) => x.id === key);
-        }
-
-        function redraw() {
-          buildModel();
-          renderList();
-          // 依頼を選んでいて、その依頼がルールにまとまったら、ルールの表示に移る
-          const owner = model.asks.find((a) =>
-            a.reqs.some((r) => r.id === selected),
-          );
-          if (owner) selected = 'rule:' + owner.row.proposalId;
-          show(exists(selected) ? selected : firstKey());
+          const fresh = seen
+            ? waiting.filter(([id]) => !seen.includes(id))
+            : [];
+          if (fresh.length && notifyOk)
+            desktop.notification
+              .show({
+                body: `判断待ちが ${fresh.length} 件増えました。${fresh.map(([, t]) => t).join(' / ')}`.slice(
+                  0,
+                  300,
+                ),
+              })
+              .catch(console.error);
+          store.set('seen', [
+            ...requests.filter(isPending).map((r) => r.id),
+            ...specs.map((s) => s.id),
+          ]);
         }
 
         async function refresh() {
           try {
-            items = await loadInbox();
-            const pendingText = items.map((r) => r.body).join('\n');
-            orphans = await loadOrphans(pendingText);
+            requests = await loadRequests();
+            specs = await loadSpecs();
           } catch (e) {
             $('#card').replaceChildren(
               el('p', {
@@ -1074,13 +1274,11 @@
         async function refreshBoard() {
           if (boardLoading) return;
           boardLoading = true;
-          renderList();
+          if (model) render();
           try {
             board = await loadBoard();
             boardError = '';
-            try {
-              localStorage.setItem('board', JSON.stringify(board));
-            } catch {}
+            store.set('board', board);
           } catch (e) {
             boardError = String(e.message || e);
           } finally {
@@ -1095,14 +1293,49 @@
           refreshBoard();
         }
 
+        function bindTabs() {
+          const tabs = ['rules', 'others'];
+          for (const t of tabs) {
+            const b = $(`#tab-${t}`);
+            b.onclick = () => setTab(t);
+            b.onkeydown = (e) => {
+              if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+              const next = tabs[1 - tabs.indexOf(t)];
+              setTab(next);
+              $(`#tab-${next}`).focus();
+            };
+          }
+          // editMenu がないと、⌘C が効かなくなる。
+          desktop.Menu.setApplicationMenu([
+            { role: 'editMenu' },
+            {
+              label: '表示',
+              submenu: [
+                {
+                  label: 'ルール',
+                  accelerator: 'CmdOrCtrl+1',
+                  click: () => setTab('rules'),
+                },
+                {
+                  label: 'そのほか',
+                  accelerator: 'CmdOrCtrl+2',
+                  click: () => setTab('others'),
+                },
+                { type: 'separator' },
+                { label: '読み直す', click: () => refreshAll() },
+              ],
+            },
+            { role: 'windowMenu' },
+          ]).catch(console.error);
+        }
+
         async function start() {
           $('#gate').hidden = true;
           $('#app').hidden = false;
           notifyOk =
             (await desktop.permissions.state('notifications')) === 'granted';
-          try {
-            board = JSON.parse(localStorage.getItem('board') || 'null');
-          } catch {}
+          board = store.get('board');
+          bindTabs();
           $('#reload').onclick = () => refreshAll();
           await refresh();
           refreshBoard();

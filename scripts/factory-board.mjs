@@ -12,7 +12,7 @@
 // (大富豪判断アプリから呼ぶと PATH が短いため)。
 //
 // 出力: { "asOf": "<ISO 時刻>", "rows": [ ... ] }。失敗したら標準エラーに 1 行出し、
-// 終了コード 1 で終わる。提案の名前は利用者が書いた文字列なので、表示する側はデータとして扱う。
+// 終了コード 1 で終わる。提案の名前と本文は利用者が書いた文字列なので、表示する側はデータとして扱う。
 
 import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
@@ -26,6 +26,7 @@ export const BOARD_SQL = `SELECT
   p.proposal_number AS number,
   p.id AS proposalId,
   p.name AS name,
+  p.body AS body,
   p.status AS status,
   p.created_at AS createdAt,
   p.status_changed_at AS statusChangedAt,

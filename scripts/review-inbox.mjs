@@ -9,7 +9,7 @@
 //   node scripts/review-inbox.mjs answer <id> [--choice <option>] [--text-file <path>]
 //   node scripts/review-inbox.mjs add --kind <kind> --requested-by <name> --file <body.md>
 //                                     [--options a,b] [--image <abs path>]... [--source-comment <key>]
-//                                     [--ref <key> [--once]] [--session <local_id>]
+//                                     [--ref <key> [--once]] [--session <local_id>] [--proposal <number>]
 //   node scripts/review-inbox.mjs withdraw <id>
 //
 // 置き場所は `--dir <絶対パス>` か環境変数 REVIEW_INBOX_DIR で渡す。既定値はない。
@@ -66,6 +66,7 @@ export const REQUEST_FIELDS = Object.freeze([
   'images',
   'source_comment',
   'ref',
+  'proposal',
   'session',
   'presented_at',
   'presented_count',
@@ -99,6 +100,8 @@ const REQUEST_FILE = /^R-\d{8}-[0-9a-f]{6}\.md$/;
 const SLUG = /^[a-z0-9][a-z0-9-]{0,39}$/;
 /** 依頼を出した Claude アプリのセッション。大富豪判断アプリが、答える場所としてそこを開く。 */
 const SESSION_ID = /^local_[A-Za-z0-9-]{1,64}$/;
+/** 依頼がどのルールの話かを示す、提案の番号。大富豪判断アプリが、依頼をルールにまとめるのに使う。 */
+const PROPOSAL = /^[1-9]\d{0,8}$/;
 const OPTION = /^[a-z0-9][a-z0-9-]{0,29}$/;
 const TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 const COUNT = /^[1-9]\d{0,5}$/;
@@ -255,6 +258,7 @@ export function parseRequest(text, fileName, now = new Date()) {
     return bad('source_comment');
   }
   if (f.ref && !REF_KEY.test(f.ref)) return bad('ref');
+  if (f.proposal && !PROPOSAL.test(f.proposal)) return bad('proposal');
   if (f.session && !SESSION_ID.test(f.session)) return bad('session');
   for (const key of ['presented_at', 'answered_at', 'withdrawn_at']) {
     if (f[key] && !isValidTimestamp(f[key], now)) return bad(key);
@@ -314,6 +318,7 @@ export function parseRequest(text, fileName, now = new Date()) {
       images,
       sourceComment: f.source_comment ?? null,
       ref: f.ref ?? null,
+      proposal: f.proposal ? Number(f.proposal) : null,
       session: f.session ?? null,
       presentedAt: f.presented_at ?? null,
       presentedCount: f.presented_count ? Number(f.presented_count) : 0,
@@ -357,6 +362,7 @@ function fieldsOf(request) {
     images: request.images.join(','),
     source_comment: request.sourceComment,
     ref: request.ref,
+    proposal: request.proposal,
     session: request.session,
     presented_at: request.presentedAt,
     presented_count: request.presentedCount || null,
@@ -704,6 +710,7 @@ export function formatRequestText(request, dir) {
     lines.push(`- 元のコメント: ${request.sourceComment}`);
   }
   if (request.ref) lines.push(`- 依頼を出した側の記録: ${request.ref}`);
+  if (request.proposal) lines.push(`- 提案の番号: ${request.proposal}`);
   if (request.presentedAt) {
     lines.push(
       `- 最後に見せた時刻: ${request.presentedAt}(${request.presentedCount} 回)`,
@@ -887,6 +894,7 @@ export function addRequest(
     sourceComment,
     ref,
     once = false,
+    proposal,
     session,
   },
   now,
@@ -929,6 +937,9 @@ export function addRequest(
     throw new InboxError(
       '--ref must look like reconciliation:<id>, pr:<number>@<sha>, <event>:<sha>, implement:<job>@<attempt>:<event>, or implement-run:<date>:failing',
     );
+  }
+  if (proposal !== undefined && !PROPOSAL.test(proposal)) {
+    throw new InboxError('--proposal must be a proposal number');
   }
   if (session !== undefined && !SESSION_ID.test(session)) {
     throw new InboxError('--session must look like local_<id>');
@@ -989,6 +1000,7 @@ export function addRequest(
     images,
     sourceComment: sourceComment ?? null,
     ref: ref ?? null,
+    proposal: proposal === undefined ? null : Number(proposal),
     session: session ?? null,
     presentedAt: null,
     presentedCount: 0,
@@ -1060,7 +1072,7 @@ const USAGE = `usage: node scripts/review-inbox.mjs <command> [--dir <absolute p
   list [--status new,presented,answered,withdrawn] [--json]
   mark-presented <id> [<id> ...]
   answer <id> [--choice <option>] [--text-file ${ANSWER_DIR}/<file>]
-  add --kind <kind> --requested-by <name> --file <body.md> [--options a,b] [--image <abs path>]... [--source-comment <key>] [--ref <key> [--once]] [--session <local_id>]
+  add --kind <kind> --requested-by <name> --file <body.md> [--options a,b] [--image <abs path>]... [--source-comment <key>] [--ref <key> [--once]] [--session <local_id>] [--proposal <number>]
   withdraw <id>`;
 
 const VALUE_OPTIONS = [
@@ -1076,6 +1088,7 @@ const VALUE_OPTIONS = [
   '--source-comment',
   '--ref',
   '--session',
+  '--proposal',
 ];
 
 function toJson(request) {
@@ -1211,6 +1224,7 @@ export function main(argv = process.argv.slice(2), io = {}) {
           sourceComment: optionValue(args, '--source-comment'),
           ref: optionValue(args, '--ref'),
           once: args.includes('--once'),
+          proposal: optionValue(args, '--proposal'),
           session: optionValue(args, '--session'),
         },
         now,

@@ -805,6 +805,60 @@ describe('依頼を出したセッション(--session、2026-12-04 追記)', () 
   });
 });
 
+describe('どのルールの話か(--proposal、2026-12-31 追記)', () => {
+  const add = (inbox: string, work: string, extra: string[], name: string) =>
+    run(inbox, [
+      'add',
+      '--kind',
+      'other',
+      '--requested-by',
+      'design-session',
+      ...extra,
+      '--file',
+      writeBody(work, '# 確認: 設計の問い\n', name),
+    ]).trim();
+
+  it('提案の番号だけを受け付け、記録して、答えたあとも残す', () => {
+    const work = tempDir();
+    const inbox = join(work, 'inbox');
+    const id = add(
+      inbox,
+      work,
+      ['--proposal', '44', '--options', 'go'],
+      'a.md',
+    );
+    expect(readFileSync(join(inbox, `${id}.md`), 'utf8')).toContain(
+      'proposal: 44\n',
+    );
+    expect(run(inbox, ['show', id])).toContain('- 提案の番号: 44');
+    run(inbox, ['answer', id, '--choice', 'go']);
+    const [request] = readInbox(inbox).requests;
+    expect(request?.proposal).toBe(44);
+    // 付けなければ、欄を書かない。
+    const plain = add(inbox, work, [], 'b.md');
+    expect(readFileSync(join(inbox, `${plain}.md`), 'utf8')).not.toContain(
+      'proposal:',
+    );
+    for (const bad of ['0', '044', '#44', '4a', '-1']) {
+      expect(() => add(inbox, work, ['--proposal', bad], 'bad.md')).toThrow(
+        /--proposal/,
+      );
+    }
+  });
+
+  it('手で書き換えた形の崩れた番号は、形の誤りにする', () => {
+    const work = tempDir();
+    const inbox = join(work, 'inbox');
+    const id = add(inbox, work, ['--proposal', '44'], 'a.md');
+    const file = join(inbox, `${id}.md`);
+    writeFileSync(
+      file,
+      readFileSync(file, 'utf8').replace('proposal: 44', 'proposal: x'),
+    );
+    expect(readInbox(inbox).requests).toHaveLength(0);
+  });
+});
+
 describe('定期タスクの手順書', () => {
   const read = (path: string) =>
     readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
