@@ -1508,7 +1508,9 @@
           desktop.window
             .setOptions({
               titleBarStyle: 'hiddenInset',
-              dragHeight: 52,
+              // 0 のときだけ、header の app-region(タブとボタンは no-drag)が使われる。
+              // ほかの値だと、その高さの帯がページの上に重なり、下のタブを押せない。
+              dragHeight: 0,
               width: 980,
               height: 680,
               minWidth: 420,
