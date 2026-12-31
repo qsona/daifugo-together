@@ -11,11 +11,13 @@
 // `fly` は FLY_BIN、なければ /opt/homebrew/bin/fly、なければ PATH から探す
 // (大富豪判断アプリから呼ぶと PATH が短いため)。
 //
-// 出力: { "asOf": "<ISO 時刻>", "rows": [ ... ] }。失敗したら標準エラーに 1 行出し、
+// 出力: { "asOf": "<ISO 時刻>", "rows": [ ... ], "rules": [ ... ] }。rules は、この checkout の
+// packages/rules にあるルールの名前と説明(「既存のルールと重複」の相手を見せるため)。失敗したら標準エラーに 1 行出し、
 // 終了コード 1 で終わる。提案の名前と本文は利用者が書いた文字列なので、表示する側はデータとして扱う。
 
 import { spawnSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { buildRemoteScript, loadAllowedTables } from './prod-db-read.mjs';
@@ -71,6 +73,23 @@ export function normalizeRows(rows) {
   }));
 }
 
+/** この checkout にあるルールの、利用者に見える名前と説明。 */
+export function loadRules(
+  directory = fileURLToPath(new URL('../packages/rules', import.meta.url)),
+) {
+  return readdirSync(directory)
+    .filter((name) => /^r\d{4}-/.test(name))
+    .sort()
+    .map((name) => join(directory, name, 'meta.json'))
+    .filter((path) => existsSync(path))
+    .map((path) => {
+      const { ruleId, name, description } = JSON.parse(
+        readFileSync(path, 'utf8'),
+      );
+      return { ruleId, name, description };
+    });
+}
+
 function main() {
   const script = buildRemoteScript({
     sql: BOARD_SQL,
@@ -102,6 +121,7 @@ function main() {
     JSON.stringify({
       asOf: new Date().toISOString(),
       rows: normalizeRows(parsed.rows ?? []),
+      rules: loadRules(),
     }) + '\n',
   );
 }

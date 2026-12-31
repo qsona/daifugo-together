@@ -466,6 +466,10 @@ function e6Lines(e6: E6Detail | null): string[] {
   return lines;
 }
 
+/**
+ * 見出しと行の書き出しは、大富豪判断アプリの `digestOf` (scripts/decision-inbox-app/model.js)
+ * も読む。変えたら、そちらも直す (形は scripts/decision-inbox-app/digest.test.ts で確かめている)。
+ */
 function judgementLines(input: {
   verdict: string;
   rejectCategory: string | null;

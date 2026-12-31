@@ -141,6 +141,170 @@ export function isSuperseded(r, siblings) {
   );
 }
 
+/** 依頼の本文を `## 見出し` で分ける。引用の行は `> ` で始まるので、見出しと間違えない。 */
+function sectionsOf(body) {
+  return body
+    .split(/^## /m)
+    .slice(1)
+    .map((part) => {
+      const at = part.indexOf('\n');
+      return at < 0
+        ? { heading: part, text: '' }
+        : { heading: part.slice(0, at), text: part.slice(at + 1) };
+    });
+}
+
+/** label で始まる行の、すぐ下にある引用。なければ null。 */
+function quoteBelow(text, label) {
+  const lines = text.split('\n');
+  let i = lines.findIndex((line) => line.startsWith(label));
+  if (i < 0) return null;
+  do i += 1;
+  while (lines[i] === '');
+  const quoted = [];
+  for (; lines[i]?.startsWith('>'); i += 1)
+    quoted.push(lines[i].replace(/^> ?/, ''));
+  return quoted.join('\n').trim() || null;
+}
+
+const VERDICTS = { approve: '通す', reject: '却下', needs_review: '要確認' };
+const REJECT_CATEGORIES = {
+  contract: 'ゲームの外の情報に頼る',
+  game_breaking: 'ゲームが成り立たなくなる',
+  inappropriate: '不適切な内容',
+  duplicate: '既存のルールと重複',
+  unintelligible: '意味を読み取れない',
+  other: 'そのほか',
+};
+
+/** 審査した AI 1 つの判定と理由。注入検査で止めたときは、その理由と証拠。 */
+function judgeOf({ heading, text }) {
+  const name = heading.match(/^(Codex|Claude|AI) の判定/)?.[1];
+  if (!name) return null;
+  const blocked = /^- E6 の最終判定: block/m.test(text);
+  const verdict = text.match(
+    /^- CX-01 の判定: (\w+)(?:\(区分 (\w+)[^)]*\))?(?: \/ 確信度 (\d+%))?/m,
+  );
+  if (!blocked && !verdict) return { name, verdict: null, reasons: [] };
+  const reasons = blocked
+    ? [
+        ['理由', quoteBelow(text, '- L3 の理由')],
+        ['根拠にした提案の文', quoteBelow(text, '- L3 の証拠')],
+      ]
+    : [
+        ['くわしい理由', quoteBelow(text, '- 内部向けの理由')],
+        ['提案者向けの理由', quoteBelow(text, '- 利用者向けの理由')],
+      ];
+  return {
+    name,
+    rejects: blocked || verdict[1] === 'reject',
+    duplicate: !blocked && verdict[2] === 'duplicate',
+    verdict: blocked
+      ? '却下(AI への不正な指示の疑い)'
+      : [
+          VERDICTS[verdict[1]] ?? verdict[1],
+          verdict[2] && `(${REJECT_CATEGORIES[verdict[2]] ?? verdict[2]})`,
+          verdict[3] && `、確信度 ${verdict[3]}`,
+        ]
+          .filter(Boolean)
+          .join(''),
+    reasons: reasons
+      .filter(([, value]) => value)
+      .map(([label, value]) => ({ label, text: value })),
+  };
+}
+
+/** PR の検査。読み取れなければ null。bad は、成功していない検査の行。 */
+function checksOf(text) {
+  const items = [...(text ?? '').matchAll(/^- (.+): (.+)$/gm)].map((m) => ({
+    name: m[1].replace(/\(.*$/, ''),
+    state: m[2].replaceAll('*', ''),
+  }));
+  if (!items.length) return null;
+  const good = ({ name, state }) =>
+    name === 'ほかの検査'
+      ? /失敗 0 件 \/ 実行中 0 件/.test(state)
+      : state === '成功';
+  return {
+    names: items.map((x) => x.name),
+    bad: items.filter((x) => !good(x)),
+  };
+}
+
+/**
+ * AI のレビューの指摘。読み取れなければ null。
+ * 指摘が載っていないとき(実行していない、失敗した、0 件)は、依頼に書かれた事情を note に入れる。
+ * 件数は、載せた指摘を数えずに、依頼に書かれた数を使う(上限で切られることがあるため)。
+ */
+function reviewOf(text) {
+  const first = (text ?? '').split('\n').find((line) => line.trim());
+  if (!first) return null;
+  const counts = first.match(/指摘 \d+ 件\(重 (\d+) \/ 中 (\d+) \/ 軽 (\d+)\)/);
+  if (!counts)
+    return /レビュー|指摘/.test(first)
+      ? { note: first.replace(/\*\*|`/g, '') }
+      : null;
+  const [high, medium, low] = counts.slice(1).map(Number);
+  const findings = text
+    .split(/^(?=\d+\. 重さ )/m)
+    .map((part) => ({
+      aspect: part.match(/^\d+\. 重さ 重 \/ (.+?)\(モデルが書いた文章/)?.[1],
+      text: quoteBelow(part, part.split('\n')[0]),
+    }))
+    .filter((x) => x.aspect && x.text);
+  return { high, medium, low, findings };
+}
+
+/**
+ * 依頼の本文から抜き出して、問いのすぐ下に出す判断の材料。文は要約せず、そのまま使う。
+ * 対象は、却下の確認(AI の判定と理由)と、PR の公開(検査と、重い指摘)。ほかは null。
+ * 本文の形は packages/pipeline/src の factory-request.ts と factory-packet.ts。
+ */
+export function digestOf(r) {
+  const sections = sectionsOf(r.body.split(/^## 開発者の答え$/m)[0]);
+  if (r.kind === 'rule-pr') {
+    const textOf = (name) => sections.find((s) => s.heading === name)?.text;
+    return {
+      type: 'pr',
+      checks: checksOf(textOf('PR の検査')),
+      review: reviewOf(textOf('AI によるレビューの指摘')),
+    };
+  }
+  if (!['judgement-confirm', 'judgement-mismatch'].includes(r.kind))
+    return null;
+  const judges = sections.map(judgeOf).filter(Boolean);
+  return judges.some((j) => j.rejects) || /却下|遮断/.test(r.title)
+    ? { type: 'rejection', judges }
+    : null;
+}
+
+/**
+ * 「重複」とした AI の理由に、名前がそのまま出てくるルール。
+ * rules は main にあるルール、rows は公開前の提案。自分の提案は除く。
+ * どのルールとの重複かは依頼の項目にないので、名前が完全に同じものだけを出し、推測しない。
+ */
+export function duplicatedRules(judges, { rules = [], rows = [], own = null }) {
+  const text = judges
+    .filter((j) => j.duplicate)
+    .flatMap((j) => j.reasons.map((x) => x.text))
+    .join('\n');
+  const names = new Set(
+    [...text.matchAll(/「([^「」]+)」|『([^『』]+)』/g)].map(
+      (m) => m[1] ?? m[2],
+    ),
+  );
+  return [
+    ...rules.map((x) => ({
+      name: x.name,
+      text: x.description,
+      released: true,
+    })),
+    ...rows
+      .filter((x) => x.proposalId !== own)
+      .map((x) => ({ name: x.name, text: x.body, released: false })),
+  ].filter((x) => names.has(x.name));
+}
+
 /** 同じルールの同じ質問に、前に答えた依頼。いちばん新しいもの。なければ null。 */
 export function previousAnswer(r, history) {
   return (

@@ -153,6 +153,10 @@ function number(value: number, digits = 2): string {
   return Number.isFinite(value) ? value.toFixed(digits) : '不明';
 }
 
+/**
+ * 見出しと行の書き出しは、大富豪判断アプリの `digestOf` (scripts/decision-inbox-app/model.js)
+ * も読む。変えたら、そちらも直す (形は scripts/decision-inbox-app/digest.test.ts で確かめている)。
+ */
 function checksLines(checks: ChecksSummary): string[] {
   const lines = REQUIRED_RULE_CHECKS.map(
     (name) =>
@@ -229,6 +233,10 @@ function classificationLines(
   return lines;
 }
 
+/**
+ * 行の書き出しは、大富豪判断アプリの `digestOf` (scripts/decision-inbox-app/model.js)
+ * も読む。変えたら、そちらも直す (形は scripts/decision-inbox-app/digest.test.ts で確かめている)。
+ */
 function reviewLines(
   review: PacketInput['review'],
   limits: PacketLimits,

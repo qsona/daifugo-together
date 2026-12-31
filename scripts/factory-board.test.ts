@@ -3,7 +3,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { BOARD_SQL, normalizeRows } from './factory-board.mjs';
+import { BOARD_SQL, loadRules, normalizeRows } from './factory-board.mjs';
 import { runReadOnlyQuery } from './prod-db-read-core.mjs';
 import { loadAllowedTables } from './prod-db-read.mjs';
 
@@ -87,5 +87,17 @@ describe('BOARD_SQL', () => {
       judgementIds: [],
       latestOutcome: null,
     });
+  });
+});
+
+describe('loadRules', () => {
+  it('main にあるルールの、名前と説明を返す', () => {
+    const rules = loadRules();
+    expect(rules.length).toBeGreaterThan(20);
+    expect(rules[0]).toMatchObject({
+      ruleId: 'r0001-eight-cut',
+      name: '8切り',
+    });
+    expect(rules.every((rule) => rule.name && rule.description)).toBe(true);
   });
 });

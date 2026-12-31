@@ -225,6 +225,19 @@
         font-size: 15px;
         margin: 14px 0 6px;
       }
+      .digest {
+        margin-bottom: 16px;
+      }
+      #card .digest .note {
+        margin: 8px 0 0;
+      }
+      #card .digest .warn {
+        color: var(--warn);
+        font-weight: 500;
+      }
+      #card .digest blockquote {
+        color: var(--ink);
+      }
       #card blockquote.idea {
         color: var(--ink);
         font-size: 15px;
@@ -440,6 +453,8 @@
       import {
         answerOf,
         buildModel,
+        digestOf,
+        duplicatedRules,
         firstTab,
         isPending,
         previousAnswer,
@@ -795,11 +810,132 @@
           });
           return ol;
         }
-        function requestBlock(r) {
+        /** 外から来た文章(提案、ルールの説明、AI の文)。要約せず、文字としてそのまま出す。 */
+        const quoted = (text, className) =>
+          el(
+            'blockquote',
+            { className },
+            ...text
+              .split('\n')
+              .map((t) => el('p', { style: 'margin:2px 0', textContent: t })),
+          );
+        const note = (textContent) =>
+          el('p', { className: 'note', textContent });
+        const warn = (textContent) =>
+          el('p', { className: 'warn', textContent });
+
+        function rejectionDigest({ judges }, row) {
+          const parts = [];
+          const same = duplicatedRules(judges, {
+            rules: board?.rules,
+            rows: board?.rows,
+            own: row?.proposalId,
+          });
+          for (const x of same)
+            parts.push(
+              el('h3', {
+                textContent: x.released
+                  ? `重複とされた既存のルール「${x.name}」の説明`
+                  : `重複とされた公開前の提案「${x.name}」の本文`,
+              }),
+              quoted(x.text ?? '', 'idea'),
+            );
+          if (!same.length && judges.some((j) => j.duplicate))
+            parts.push(
+              note(
+                board?.rules
+                  ? '重複の相手は、AI の理由の中から名前で見つけられなかった。'
+                  : '重複の相手のルールは、本番の状態を読めたらここに出す。',
+              ),
+            );
+          for (const j of judges) {
+            parts.push(
+              el('h3', {
+                textContent: `${j.name} の判定: ${j.verdict ?? '読み取れなかった'}`,
+              }),
+            );
+            for (const x of j.reasons)
+              parts.push(note(`${x.label}(AI が書いた文)`), quoted(x.text));
+            if (!j.reasons.length)
+              parts.push(
+                warn('理由を読み取れなかった。依頼の全文を見てください。'),
+              );
+          }
+          if (!judges.length)
+            parts.push(
+              warn('AI の判定を読み取れなかった。依頼の全文を見てください。'),
+            );
+          return parts;
+        }
+
+        function prDigest({ checks, review }) {
+          const parts = [el('h3', { textContent: '検査' })];
+          if (!checks)
+            parts.push(
+              warn('検査の結果を読み取れなかった。依頼の全文を見てください。'),
+            );
+          else if (checks.bad.length)
+            parts.push(...checks.bad.map((x) => warn(`${x.name}: ${x.state}`)));
+          else
+            parts.push(
+              el('p', {
+                textContent: `すべて成功(${checks.names.join('、')})`,
+              }),
+            );
+          parts.push(el('h3', { textContent: 'AI のレビューの重い指摘' }));
+          if (!review)
+            parts.push(
+              warn(
+                'レビューの結果を読み取れなかった。依頼の全文を見てください。',
+              ),
+            );
+          else if (review.note) parts.push(warn(review.note));
+          else {
+            const { high, medium, low, findings } = review;
+            if (!high) parts.push(el('p', { textContent: 'なし' }));
+            findings.forEach((x, i) =>
+              parts.push(
+                note(`${i + 1}. ${x.aspect}(AI が書いた文)`),
+                quoted(x.text),
+              ),
+            );
+            if (findings.length < high)
+              parts.push(
+                warn(
+                  `重い指摘 ${high} 件のうち ${findings.length} 件だけを読み取れた。残りは、依頼の全文か PR で見てください。`,
+                ),
+              );
+            if (medium || low)
+              parts.push(
+                note(
+                  `ほかに、中 ${medium} 件、軽 ${low} 件(依頼の全文にある)。`,
+                ),
+              );
+          }
+          return parts;
+        }
+
+        /** 判断の材料のうち、先に見たいもの。依頼の全文は、いつもこの下に出す。 */
+        function digestBlock(r, row) {
+          const digest = digestOf(r);
+          if (!digest) return [];
+          return [
+            el(
+              'div',
+              { className: 'digest' },
+              ...(digest.type === 'pr'
+                ? prDigest(digest)
+                : rejectionDigest(digest, row)),
+            ),
+          ];
+        }
+
+        function requestBlock(r, row = null) {
           return el(
             'section',
             { className: 'req' },
             el('h2', { textContent: questionOf(r) }),
+            ...digestBlock(r, row),
             answerRow([r]),
             el('div', { className: 'body' }, renderMarkdown(r.body)),
             el('p', {
@@ -820,18 +956,6 @@
             }),
             el('h1', { textContent: entry.name }),
           ];
-          if (row?.body)
-            parts.push(
-              el(
-                'blockquote',
-                { className: 'idea' },
-                ...row.body
-                  .split('\n')
-                  .map((t) =>
-                    el('p', { style: 'margin:2px 0', textContent: t }),
-                  ),
-              ),
-            );
           if (row) {
             const [at, label, next] = statusOf(entry);
             parts.push(stepsBar(at));
@@ -844,6 +968,7 @@
                 ]),
               );
           }
+          if (row?.body) parts.push(quoted(row.body, 'idea'));
           if (history.length)
             parts.push(
               el('h2', { textContent: 'これまでの判断' }),
@@ -862,7 +987,7 @@
                 ),
               ),
             );
-          parts.push(...reqs.map(requestBlock));
+          parts.push(...reqs.map((r) => requestBlock(r, row)));
           for (const r of superseded)
             parts.push(
               el(
@@ -872,7 +997,7 @@
                   className: 'note',
                   textContent: `審査がやり直されて古くなった依頼: 「${questionOf(r)}」(${fmtDay(r.created)})。答えなくてよい`,
                 }),
-                requestBlock(r),
+                requestBlock(r, row),
               ),
             );
           if (board)
