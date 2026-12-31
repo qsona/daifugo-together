@@ -2,13 +2,15 @@
 
 開発者の判断が要るものを、工場のほうから開発者に届けるための置き場所と道具である([PRD](../specs/2026-12-01-factory-review-inbox.md)、[decision-log.md](../decision-log.md) G-65)。
 
-- 依頼を出す側(工場の工程、設計側のセッション)は、`add` で依頼を 1 件ずつ置く。開発者と話している Claude アプリのセッションが出すときは、`--session` に自分のセッションの ID(`local_…`。`get_session` に `self` を渡すとわかる)を付ける。判断待ちアプリが、答える場所としてそのセッションを開く。
+- 依頼を出す側(工場の工程、設計側のセッション)は、`add` で依頼を 1 件ずつ置く。開発者と話している Claude アプリのセッションが出すときは、`--session` に自分のセッションの ID(`local_…`。`get_session` に `self` を渡すとわかる)を付ける。大富豪判断アプリ(下の「試行中」)が、答える場所としてそのセッションを開く。
 - Claude アプリの定期タスク(30 分ごと)が、[runbook.md](runbook.md) に従って未処理の依頼を開発者に見せ、答えを `answer` で書き戻す。
 - 依頼を出した側は、あとで `show` で答えを読み、答えに従って自分で実行する(窓口は、答えを記録するところまで)。
-- 試行中(2026-12-03〜): Mac のメニューバーに判断待ちの件数を出すアプリ「判断待ち」。Claude の artifact(`desktop` の機能)を Mac アプリとして入れて使う。元のコードは [`scripts/decision-inbox-app/index.html`](../../scripts/decision-inbox-app/index.html)、公開先は https://claude.ai/artifact/DZQt91DRTKcJjx3MRMYiHx 。置き場所の未処理(`new`・`presented`)と、状態が「開発者の承認前」なのに依頼の出ていない `docs/specs/` の設計書を数え、増えたら Mac の通知を出す。
+- 試行中(2026-12-03〜): Mac のメニューバーに判断待ちの件数を出すアプリ「大富豪判断」(2026-12-31 までの名前は「判断待ち」)。Claude の artifact(`desktop` の機能)を Mac アプリとして入れて使う。元のコードは [`scripts/decision-inbox-app/`](../../scripts/decision-inbox-app/)(画面の `index.html` と、アイコンの `icon.png`)、公開先は https://claude.ai/artifact/DZQt91DRTKcJjx3MRMYiHx 。置き場所の未処理(`new`・`presented`)と、状態が「開発者の承認前」なのに依頼の出ていない `docs/specs/` の設計書を数え、増えたら Mac の通知を出す。
   - 2026-12-07 から、一覧をルールの単位にした。まだ公開していない提案(本番の `proposals` の `status` が `screening` か `implementing`)を 1 行ずつ出し、3 つの欄に分ける: 「判断が要るルール」(未処理の依頼があるもの。いちばん古い依頼の順)、「ルールに結びつかない判断」(教訓の候補など。種類ごと)、「進行中のルール(いまは判断なし)」(審査中・実装待ち・PR の検査中など、いまの状態と次に動かすものを出す)。件数と通知は、これまでどおり依頼と設計書だけを数える。
   - 本番の状態は [`scripts/factory-board.mjs`](../../scripts/factory-board.mjs) で読む。`prod-db-read.mjs` と同じ経路(`fly ssh` で本番の SQLite を、許可したテーブルだけ読み取り専用で引く)で、1 回 10〜20 秒かかるので、起動時・10 分ごと・「読み直す」のときだけ読む。最後に読めた結果を残しておき、読めなかったときはそれを出して、エラーを添える。読めたことがなければ、依頼を全部「ルールに結びつかない判断」に出す。
-  - 依頼とルールは、依頼の `ref` で結ぶ: `reconciliation:<照合>` は照合の提案、`pr:<PR>@…`・`pr-closed:<PR>@…` は PR の番号、`implement:<ジョブ>@…` とそのほかの `<出来事>:<ジョブ>@<コミット>` はジョブの番号。`ref` がない依頼(`lesson-check` など)、コミットだけの `ref`、公開済み・失敗済みのルールの依頼は、どのルールにも結ばない。アプリは答えを記録しない(2026-12-04 に、答える欄をやめた。答えたあとの作業は、どのみち Claude のセッションで行うため)。メニューか一覧で依頼を選ぶと、Claude アプリの Code タブを開く。依頼に `session` があればそのセッションに戻り(`claude://code/continue?session=<id>`)、なければ daifugo-together の新しいセッションを、依頼の番号と「runbook-details.md の手順で見せて、答えを受け、記録と続きまで扱って」という文を入れた状態で開く(`claude://code/new?folder=…&q=…`。送信はしない)。この 2 つのリンクは Claude アプリが受け付ける形で、正式な案内はなく、アプリの更新で変わりうる(2026-12-04 に、どちらも開くことを開発者の画面で確かめた)。直したら `publish_files` で同じ artifact に出し直す。
+  - 依頼とルールは、依頼の `ref` で結ぶ: `reconciliation:<照合>` は照合の提案、`pr:<PR>@…`・`pr-closed:<PR>@…` は PR の番号、`implement:<ジョブ>@…` とそのほかの `<出来事>:<ジョブ>@<コミット>` はジョブの番号。`ref` がない依頼(`lesson-check` など)、コミットだけの `ref`、公開済み・失敗済みのルールの依頼は、どのルールにも結ばない。アプリは答えを記録しない(2026-12-04 に、答える欄をやめた。答えたあとの作業は、どのみち Claude のセッションで行うため)。メニューか一覧で依頼を選ぶと、Claude アプリの Code タブを開く。依頼に `session` があればそのセッションに戻り(`claude://code/continue?session=<id>`)、なければ daifugo-together の新しいセッションを、依頼の番号と「runbook-details.md の手順で見せて、答えを受け、記録と続きまで扱って」という文を入れた状態で開く(`claude://code/new?folder=…&q=…`。送信はしない)。この 2 つのリンクは Claude アプリが受け付ける形で、正式な案内はなく、アプリの更新で変わりうる(2026-12-04 に、どちらも開くことを開発者の画面で確かめた)。直したら、`publish_files` で `index.html` と `icon.png` を同じ artifact に出し直す。出し直すたびに、アプリは許可(ファイルとコマンド、通知、メニューバー)をもう一度求める。
+  - 名前とアイコン(2026-12-31): 表示名は「大富豪判断」、ファイル名は `~/Applications/Claude Apps/daifugo-judge.app`。Claude は、アプリを入れるときに、ページの `<title>` をファイル名と表示名の両方に使う。アイコンの絵が変わると、アプリを組み直し、そのときのファイル名を表示名にする。2 つを別の名前にするには、ファイル名を `大富豪判断.app` にした状態でアイコンを組み直させ、そのあとで `daifugo-judge.app` に変える(入れ直したときと、アイコンを変えたときも同じ)。Claude は中の ID でアプリを探すので、ファイル名を変えても見失わない。この動きは Claude 20.10192.1 のコードで確かめたもので、正式な案内はない。
+  - アイコンは、キービジュアル 2A の審判を取り出した `icon.svg` を、`node scripts/decision-inbox-app/make-icon.mjs` で `icon.png` にしたもの。`icon.svg` を直したら、作り直して両方をコミットする。
 
 | 文書                                       | 読む人                         |
 | ------------------------------------------ | ------------------------------ |
@@ -97,7 +99,7 @@ frontmatter は、道具だけが書く。値は、すべて決まった形の 1
 | `images`          | 画像の絶対パスをカンマで区切る(任意)。`add --image` が形と存在を確かめる                                                                        |
 | `source_comment`  | `lesson-check` のときの、元の PR のコメントのキー(`github:issue-comment:<id>` など)                                                             |
 | `ref`             | 依頼と、依頼を出した側の記録を結ぶ印。決まった形だけ: 審査の確定を待つ記録 `check:<検査の番号>` / `judgement:<判定の番号>`(Claude だけの審査。2026-12-31 から。`factory:judge` が付け、`factory:confirm` が読む)、2 ベンダーの審査の照合 `reconciliation:<番号>`(2026-12-31 より前に出した依頼。同じく)、ルールの PR `pr:<PR の番号>@<先頭コミット>`(`factory:packets` が付け、`factory:merge` が読む)、連鎖が止まった知らせ `<出来事>:<コミット>` / `<出来事>:<番号>@<コミット>`(`factory:advance` が付ける。読む側はない) |
-| `session`         | 依頼を出した Claude アプリのセッションの ID(`local_` と英数字・`-`。任意)。判断待ちアプリが、答える場所としてそこを開く |
+| `session`         | 依頼を出した Claude アプリのセッションの ID(`local_` と英数字・`-`。任意)。大富豪判断アプリが、答える場所としてそこを開く |
 | `presented_at`    | 最後に見せた時刻。`presented_count` は見せた回数                                                                                                  |
 | `answer_choice`   | 選んだ選択肢(文章だけの答えなら書かない)                                                                                                        |
 | `answered_at`     | 答えた時刻                                                                                                                                        |

@@ -3,7 +3,11 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>判断待ち</title>
+    <title>大富豪判断</title>
+    <meta
+      name="claude:search"
+      content="みんなでつくろう 大富豪の開発で、開発者の判断を待っているものを一覧にする Mac のメニューバーアプリ。左にまだ公開していないルールと、そのほかの依頼が並び、右に選んだものの状態と依頼の本文が出る。答えるときは Claude のセッションを開く。別名は、判断待ち、確認の窓口、承認待ちの一覧。"
+    />
     <script type="application/json" id="claude-artifacts-manifest">
       { "permissions": ["full-access", "notifications", "menu-bar"] }
     </script>
@@ -286,7 +290,7 @@
   </head>
   <body>
     <div id="gate" hidden>
-      <h1>判断待ち</h1>
+      <h1>大富豪判断</h1>
       <p id="gate-text">
         daifugo-together
         の、まだ公開していないルールを一覧にし、開発者の判断が要るものを上に出すアプリです。判断待ちの件数をメニューバーに出します。答えるときは、Claude
@@ -297,7 +301,7 @@
     </div>
     <div id="app" hidden>
       <header>
-        <h1>判断待ち</h1>
+        <h1>大富豪判断</h1>
         <span class="n" id="count"></span><button id="reload">読み直す</button>
       </header>
       <main>
@@ -933,20 +937,17 @@
           g.fillText('判', 18, 20);
           return c.toDataURL('image/png');
         }
-        function appIcon() {
-          const c = document.createElement('canvas');
-          c.width = c.height = 256;
-          const g = c.getContext('2d');
-          g.fillStyle = '#0b5d63';
-          g.beginPath();
-          g.roundRect(16, 16, 224, 224, 52);
-          g.fill();
-          g.fillStyle = '#fff';
-          g.font = '600 150px "Hiragino Sans", sans-serif';
-          g.textAlign = 'center';
-          g.textBaseline = 'middle';
-          g.fillText('判', 128, 138);
-          return c.toDataURL('image/png');
+        // アプリのアイコン。icon.png(キービジュアルの審判。make-icon.mjs で作る)を渡す。
+        // Claude は、受け取った絵が前と違うときだけ、入っているアプリを組み直す。
+        async function setAppIcon() {
+          const res = await fetch('icon.png');
+          if (!res.ok) throw new Error(`icon.png: ${res.status}`);
+          const bytes = new Uint8Array(await res.arrayBuffer());
+          let binary = '';
+          for (const b of bytes) binary += String.fromCharCode(b);
+          await desktop.app.dock.setIcon(
+            'data:image/png;base64,' + btoa(binary),
+          );
         }
 
         async function updateTray() {
@@ -1145,7 +1146,7 @@
           };
           offer(await desktop?.install.state());
         } else {
-          desktop.app.dock.setIcon(appIcon()).catch(console.error);
+          setAppIcon().catch(console.error);
           desktop.window
             .setOptions({
               titleBarStyle: 'hiddenInset',

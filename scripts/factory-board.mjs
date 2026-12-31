@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 //
 // まだ公開していない提案(本番の proposals の status が screening か implementing)を、
-// ルールの単位で 1 行ずつ JSON で出す。判断待ちアプリ(scripts/decision-inbox-app)が読む。
+// ルールの単位で 1 行ずつ JSON で出す。大富豪判断アプリ(scripts/decision-inbox-app)が読む。
 //
 // 使い方:
 //   node scripts/factory-board.mjs
@@ -9,7 +9,7 @@
 // 本番へは prod-db-read.mjs と同じ経路(許可したテーブルだけを読む SELECT を、
 // `fly ssh console` で本番の SQLite に流す)で問い合わせる。1 回に 15 秒ほどかかる。
 // `fly` は FLY_BIN、なければ /opt/homebrew/bin/fly、なければ PATH から探す
-// (判断待ちアプリから呼ぶと PATH が短いため)。
+// (大富豪判断アプリから呼ぶと PATH が短いため)。
 //
 // 出力: { "asOf": "<ISO 時刻>", "rows": [ ... ] }。失敗したら標準エラーに 1 行出し、
 // 終了コード 1 で終わる。提案の名前は利用者が書いた文字列なので、表示する側はデータとして扱う。

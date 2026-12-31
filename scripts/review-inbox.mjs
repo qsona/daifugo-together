@@ -97,7 +97,7 @@ export const NOTICES_FILE = '.review-inbox-notices.json';
 export const REQUEST_ID = /^R-\d{8}-[0-9a-f]{6}$/;
 const REQUEST_FILE = /^R-\d{8}-[0-9a-f]{6}\.md$/;
 const SLUG = /^[a-z0-9][a-z0-9-]{0,39}$/;
-/** 依頼を出した Claude アプリのセッション。判断待ちアプリが、答える場所としてそこを開く。 */
+/** 依頼を出した Claude アプリのセッション。大富豪判断アプリが、答える場所としてそこを開く。 */
 const SESSION_ID = /^local_[A-Za-z0-9-]{1,64}$/;
 const OPTION = /^[a-z0-9][a-z0-9-]{0,29}$/;
 const TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;

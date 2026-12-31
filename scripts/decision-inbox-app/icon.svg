@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1024 1024">
+  <title>大富豪判断 アプリアイコン(キービジュアル 2A の審判)</title>
+  <!--
+    docs/design/key-visual-2a.svg の審判(イエローカードを掲げる人)を取り出したもの。
+    変えたのは 2 点: 脚が切れる位置まで胴体を伸ばした、放射光線の中心を審判に寄せた。
+    台の形は macOS の標準(1024 のうち 824、角の半径 185)。この形なら macOS 26 が
+    枠を足したり縮めたりしない。文字を使わないので、フォントに依存しない。
+  -->
+  <defs>
+    <clipPath id="body"><rect x="100" y="100" width="824" height="824" rx="185"/></clipPath>
+    <polygon id="ray" points="802,1186 1502,1064 1502,1308"/>
+  </defs>
+  <g clip-path="url(#body)">
+    <svg x="100" y="100" width="824" height="824" viewBox="659 1040 286 286">
+      <rect x="659" y="1040" width="286" height="286" fill="#2B6FC2"/>
+      <g fill="#4585D4" opacity="0.55">
+      <use href="#ray" transform="rotate(15 802 1186)"/>
+      <use href="#ray" transform="rotate(45 802 1186)"/>
+      <use href="#ray" transform="rotate(75 802 1186)"/>
+      <use href="#ray" transform="rotate(105 802 1186)"/>
+      <use href="#ray" transform="rotate(135 802 1186)"/>
+      <use href="#ray" transform="rotate(165 802 1186)"/>
+      <use href="#ray" transform="rotate(195 802 1186)"/>
+      <use href="#ray" transform="rotate(225 802 1186)"/>
+      <use href="#ray" transform="rotate(255 802 1186)"/>
+      <use href="#ray" transform="rotate(285 802 1186)"/>
+      <use href="#ray" transform="rotate(315 802 1186)"/>
+      <use href="#ray" transform="rotate(345 802 1186)"/>
+      </g>
+      <g transform="translate(770,1245) scale(1.12)">
+        <line x1="38" y1="-18" x2="80" y2="-84" stroke="#1C2447" stroke-width="16" stroke-linecap="round"/>
+        <rect x="60" y="-158" width="54" height="76" rx="8" fill="#FFC53D" stroke="#1C2447" stroke-width="6" transform="rotate(12 87 -120)"/>
+        <rect x="-48" y="-36" width="96" height="124" rx="16" fill="#FFFFFF" stroke="#1C2447" stroke-width="7"/>
+        <rect x="-30" y="-36" width="17" height="124" fill="#1C2447"/>
+        <rect x="4" y="-36" width="17" height="124" fill="#1C2447"/>
+        <line x1="-40" y1="-12" x2="-60" y2="34" stroke="#1C2447" stroke-width="16" stroke-linecap="round"/>
+        <circle cx="0" cy="-72" r="32" fill="#F0C48F" stroke="#1C2447" stroke-width="6"/>
+        <path d="M-32,-78 Q 0,-116 32,-78 L 32,-88 Q 0,-122 -32,-88 Z" fill="#1C2447"/>
+        <path d="M-20,-86 L-6,-90" stroke="#1C2447" stroke-width="5" stroke-linecap="round"/>
+        <path d="M6,-90 L20,-86" stroke="#1C2447" stroke-width="5" stroke-linecap="round"/>
+        <circle cx="-11" cy="-76" r="4" fill="#1C2447"/>
+        <circle cx="11" cy="-76" r="4" fill="#1C2447"/>
+        <circle cx="0" cy="-52" r="8" fill="#C9CDDB" stroke="#1C2447" stroke-width="4"/>
+      </g>
+    </svg>
+  </g>
+</svg>
