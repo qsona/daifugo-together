@@ -237,12 +237,17 @@ describe('作業票', () => {
     expect(works['ticket:003-a']?.since).toBe('2026-12-31T15:00:00.000Z');
   });
 
-  it('待っていた答えが出たら、作業票だけを出す', () => {
+  it('答えを待つだけの作業票があっても、閉じたあとでも、処理されていない答えは隠さない', () => {
     const requests = [request('R-20270101-aaaaaa', { answered_at: ago(3) })];
-    const tickets = [ticket('003-a', { blocked_by: 'R-20270101-aaaaaa' })];
-    const { works } = judge({ requests, tickets });
-    expect(Object.keys(works)).toEqual(['ticket:003-a']);
-    expect(works['ticket:003-a']?.reason).toBe('始められる');
+    const answer = (...tickets: unknown[]) =>
+      judge({ requests, tickets }).works['answer:R-20270101-aaaaaa']?.state;
+    const other = ticket('004-b', { status: 'claimed' });
+    const both = (fields: Fields = {}) =>
+      ticket('003-a', { blocked_by: 'R-20270101-aaaaaa,004-b', ...fields });
+    expect(answer(both(), other)).toBe('stalled');
+    expect(
+      answer(both({ status: 'done' }), ticket('004-b', { status: 'done' })),
+    ).toBe('stalled');
   });
 
   it('未来の時刻は、動いた証拠にしない', () => {

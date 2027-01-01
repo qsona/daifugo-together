@@ -495,19 +495,14 @@ export function evaluate({
     }
   }
 
-  // 答えたのに、処理した記録も作業票もない。
+  // 答えたのに、処理した記録も作業票もない。答えを待つ(blocked_by)だけの作業票は、確定や
+  // マージを引き受けていないので、あっても隠さない。
   const covered = (r) =>
     tickets.some(
       (t) =>
         t.source?.includes(r.id) &&
         // 答えより前に作って、もう閉じた作業票は、この答えを扱っていない。
         (isOpen(t) || (t.created ?? '') >= inTokyo(Date.parse(r.answered_at))),
-    ) ||
-    // この答えを待っていた作業票が続きをするので、同じ話を 2 行にしない。
-    tickets.some(
-      (t) =>
-        t.blockedBy?.includes(r.id) &&
-        (isOpen(t) || t.updatedAt >= Date.parse(r.answered_at)),
     );
   for (const r of requests) {
     if (r.status !== 'answered' || r.settled_at || covered(r)) continue;
