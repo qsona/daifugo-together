@@ -341,6 +341,33 @@
         color: var(--sub);
         margin-bottom: 14px;
       }
+      /* 長い依頼を読んでいるあいだも、答えるボタンを右上に出しておく。 */
+      .bar {
+        position: sticky;
+        /* #card の上の余白のぶん。0 だと、帯の上のすき間に本文が見える。 */
+        top: -22px;
+        z-index: 1;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: flex-end;
+        gap: 6px 14px;
+        margin: -22px -28px 14px;
+        padding: 8px 28px;
+        background: var(--bg);
+        border-bottom: 1px solid var(--rule);
+      }
+      .bar .meta {
+        flex: 1 1 0;
+        margin: 0;
+      }
+      .bar button {
+        flex: none;
+      }
+      #card .bar .err {
+        flex: 1 0 100%;
+        margin: 0;
+      }
       .open {
         margin: 10px 0 14px;
         display: flex;
@@ -412,6 +439,11 @@
         }
         #card {
           height: auto;
+          /* ここがスクロールの枠のままだと、.bar が画面の上に残らない。 */
+          overflow: visible;
+        }
+        .bar {
+          top: 0;
         }
         header h1 {
           display: none;
@@ -769,11 +801,21 @@
                 : 'Claude のセッションを開いて答える'),
           });
           b.onclick = () =>
-            openSession(items).catch((e) =>
-              b.after(el('p', { className: 'err', textContent: e.message })),
-            );
+            openSession(items).catch((e) => {
+              if (b.nextElementSibling?.className === 'err')
+                b.nextElementSibling.remove();
+              b.after(el('p', { className: 'err', textContent: e.message }));
+            });
           return b;
         }
+        /** 右側の上端に固定する帯。答えるボタンは、右上のここに出す。 */
+        const pinnedBar = (x, text) =>
+          el(
+            'div',
+            { className: 'bar' },
+            el('div', { className: 'meta', textContent: text }),
+            openButton([x], null, 'primary'),
+          );
         const answerRow = (items) =>
           el('div', { className: 'open' }, openButton(items, null, 'primary'));
 
@@ -975,13 +1017,14 @@
           ];
         }
 
-        function requestBlock(r, row = null) {
+        /** pinned は、答えるボタンを右上の帯に出している依頼。ここには重ねて出さない。 */
+        function requestBlock(r, row = null, pinned = false) {
           return el(
             'section',
             { className: 'req' },
             el('h2', { textContent: questionOf(r) }),
             ...digestBlock(r, row),
-            answerRow([r]),
+            ...(pinned ? [] : [answerRow([r])]),
             el('div', { className: 'body' }, renderMarkdown(r.body)),
             el('p', {
               className: 'meta',
@@ -992,13 +1035,19 @@
 
         function ruleCard(entry) {
           const { row, reqs, superseded, history } = entry;
+          const origin = row
+            ? `提案 #${row.number} · ${fmtDay(row.createdAt)}に受付`
+            : '公開前のルールの一覧にない依頼';
+          // 依頼が 2 件以上あるときは、いちばん古いものを帯に出し、残りはそれぞれの問いの下に出す。
           const parts = [
-            el('div', {
-              className: 'meta',
-              textContent: row
-                ? `提案 #${row.number} · ${fmtDay(row.createdAt)}に受付`
-                : '公開前のルールの一覧にない依頼',
-            }),
+            reqs.length
+              ? pinnedBar(
+                  reqs[0],
+                  reqs.length > 1
+                    ? `${reqs.length} 件のうち 1 件目: ${questionOf(reqs[0])}`
+                    : origin,
+                )
+              : el('div', { className: 'meta', textContent: origin }),
             el('h1', { textContent: entry.name }),
           ];
           if (row) {
@@ -1040,7 +1089,7 @@
                 ),
               ),
             );
-          parts.push(...reqs.map((r) => requestBlock(r, row)));
+          parts.push(...reqs.map((r, i) => requestBlock(r, row, i === 0)));
           if (row)
             parts.push(...workBlocks(worksOf(entry, { work, ...arranged })));
           for (const r of superseded)
@@ -1077,31 +1126,27 @@
                   ),
                 );
             return [
-              el('div', {
-                className: 'meta',
-                textContent: 'まだ聞かれていない設計書',
-              }),
+              pinnedBar(x, 'まだ聞かれていない設計書'),
               el('h1', { textContent: x.title }),
               el('p', {
                 textContent: `状態が「${x.status}」なのに、確認の依頼が出ていません。設計書の中の「開発者に聞くこと」を、まだ誰もあなたに聞いていない可能性があります。`,
               }),
-              answerRow([x]),
               el('p', {}, open),
             ];
           }
-          if (x.kind !== 'lesson-check') return [requestBlock(x)];
+          if (x.kind !== 'lesson-check')
+            return [
+              pinnedBar(x, fmtAge(x.created)),
+              requestBlock(x, null, true),
+            ];
           const l = lessonOf(x);
           return [
-            el('div', {
-              className: 'meta',
-              textContent: [
-                '教訓の候補',
-                l.pr && `PR #${l.pr}`,
-                fmtAge(x.created),
-              ]
+            pinnedBar(
+              x,
+              ['教訓の候補', l.pr && `PR #${l.pr}`, fmtAge(x.created)]
                 .filter(Boolean)
                 .join(' · '),
-            }),
+            ),
             el('h1', {
               textContent: l.rule ? `「${l.rule}」の PR のコメント` : x.title,
             }),
@@ -1115,7 +1160,6 @@
                 ]
               : []),
             ...(l.advice ? [facts([['AI のおすすめ', ADVICE[l.advice]]])] : []),
-            answerRow([x]),
             el('div', { className: 'body' }, renderMarkdown(x.body)),
           ];
         }
