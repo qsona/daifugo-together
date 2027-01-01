@@ -187,7 +187,9 @@ function changedPaths(output) {
 
 /**
  * 主のチェックアウト以外の worktree。ahead は main に入っていない commit、
- * dirty は未コミットのファイルの数、lastMoved は最後に動いた時刻。
+ * dirty は未コミットのファイルの数。lastMoved は、その変更が最後に動いた時刻(変更がなければ 0。
+ * 作ったばかりの worktree の先頭は main の commit なので、動いた証拠にしない)。
+ * lastCommit は、main に入ったものも含む先頭の commit の時刻。
  */
 export function readWorktrees(repo, git = gitRunner) {
   const [, ...linked] = git(repo, 'worktree', 'list', '--porcelain')
@@ -211,7 +213,11 @@ export function readWorktrees(repo, git = gitRunner) {
           branch,
           ahead,
           dirty: dirty.length,
-          lastMoved: Math.max(commit, ...dirty.map((p) => touchedAt(path, p))),
+          lastMoved: Math.max(
+            ahead ? commit : 0,
+            ...dirty.map((p) => touchedAt(path, p)),
+          ),
+          lastCommit: commit,
         },
       ];
     } catch {
@@ -220,14 +226,26 @@ export function readWorktrees(repo, git = gitRunner) {
   });
 }
 
+/** その名前の branch の時刻(意味は readWorktrees と同じ)。なければ null。git を読めなければ投げる。 */
 function branchTime(repo, branch, git = gitRunner) {
   if (!BRANCH.test(branch)) return null;
-  for (const ref of [`refs/heads/${branch}`, `refs/remotes/origin/${branch}`]) {
-    try {
-      return Number(git(repo, 'log', '-1', '--format=%ct', ref, '--')) * 1000;
-    } catch {
-      // この名前の branch はない。
-    }
+  const refs = [`refs/heads/${branch}`, `refs/remotes/origin/${branch}`];
+  const found = git(
+    repo,
+    'for-each-ref',
+    '--format=%(refname) %(committerdate:unix)',
+    ...refs,
+  )
+    .split('\n')
+    .map((line) => line.split(' '));
+  for (const ref of refs) {
+    const time = found.find(([name]) => name === ref)?.[1];
+    if (!time) continue;
+    const lastCommit = Number(time) * 1000;
+    const ahead = git(repo, 'cherry', 'main', ref)
+      .split('\n')
+      .some((line) => line.startsWith('+'));
+    return { lastMoved: ahead ? lastCommit : 0, lastCommit };
   }
   return null;
 }
@@ -311,7 +329,7 @@ export function evaluate({
     );
   /** 途中の成果が、最後に動いた時刻。なければ 0。 */
   const progressOf = (t) =>
-    past([worktreeOf(t)?.lastMoved, t.branch && branches[t.branch]]);
+    past([worktreeOf(t)?.lastMoved, branches[t.branch]?.lastMoved]);
 
   const linkedRows = (t) =>
     rows.filter(
@@ -368,7 +386,15 @@ export function evaluate({
     }
     const progress = progressOf(t);
     const moved =
-      t.status === 'claimed' ? past([t.updatedAt, progress]) : progress;
+      t.status === 'claimed'
+        ? past([
+            t.updatedAt,
+            progress,
+            // 少しずつ main に入れながら続けている作業は、固有の commit が残らない。
+            worktreeOf(t)?.lastCommit,
+            branches[t.branch]?.lastCommit,
+          ])
+        : progress;
     const held = t.status === 'claimed' || progress > (t.releasedAt ?? 0);
     if (held && now - moved < STALL_MS) {
       return { state: 'active', reason: '動いている', since: moved };
@@ -405,9 +431,17 @@ export function evaluate({
         root: root.find(Boolean) ?? null,
       };
     }
+    // 動いているかどうかがわからないので、引き取らせない。
+    if (worktreeOf(t)?.error) {
+      return stalled(
+        '途中の成果がある worktree の git を読めない',
+        t.updatedAt,
+        false,
+      );
+    }
     if (t.status === 'draft') return stalled('下書きのまま', t.updatedAt);
     if (t.status === 'claimed') return stalled('途中で止まっている', moved);
-    const created = Date.parse(t.created ?? '') || t.updatedAt;
+    const created = Date.parse(`${t.created}T00:00:00+09:00`) || t.updatedAt;
     if (progress) return stalled('途中で止まっている', progress);
     if (endedAt) return stalled('始められる', Math.max(endedAt, created));
     const answered = past(
@@ -427,10 +461,7 @@ export function evaluate({
     visiting.delete(key);
     const tree = worktreeOf(t);
     const lost =
-      !t.error &&
-      (t.worktree || t.branch) &&
-      !tree &&
-      !(t.branch && branches[t.branch]);
+      !t.error && (t.worktree || t.branch) && !tree && !branches[t.branch];
     const work = {
       key,
       type: 'ticket',
@@ -471,6 +502,12 @@ export function evaluate({
         t.source?.includes(r.id) &&
         // 答えより前に作って、もう閉じた作業票は、この答えを扱っていない。
         (isOpen(t) || (t.created ?? '') >= inTokyo(Date.parse(r.answered_at))),
+    ) ||
+    // この答えを待っていた作業票が続きをするので、同じ話を 2 行にしない。
+    tickets.some(
+      (t) =>
+        t.blockedBy?.includes(r.id) &&
+        (isOpen(t) || t.updatedAt >= Date.parse(r.answered_at)),
     );
   for (const r of requests) {
     if (r.status !== 'answered' || r.settled_at || covered(r)) continue;
@@ -496,10 +533,10 @@ export function evaluate({
     });
   }
 
-  // 担当のわからない変更。
+  // 担当のわからない変更。終えたはずの作業票の worktree に残った変更も、ここに出す。
   const owned = new Set(
     tickets
-      .filter((t) => !t.error)
+      .filter((t) => !t.error && t.status !== 'done')
       .map((t) => worktreeOf(t)?.path)
       .filter(Boolean),
   );
@@ -740,7 +777,7 @@ export function addTicket({ dir, repo = REPO, now }, options) {
     worktree = readWorktrees(repo).find((w) => w.path === path)?.path;
     if (!worktree) throw new WorkError('--worktree がこのリポジトリにない');
   }
-  if (branch !== undefined && !branchTime(repo, branch)) {
+  if (branch !== undefined && branchTime(repo, branch) === null) {
     throw new WorkError('--branch がこのリポジトリにない');
   }
   return withLock(dir, () => {
@@ -760,7 +797,13 @@ export function addTicket({ dir, repo = REPO, now }, options) {
       if (t.status === 'done' || t.status === 'dropped' || t.error) continue;
       if (
         t.source.some((x) => source.includes(x)) ||
-        (worktree && t.worktree === worktree)
+        (worktree && t.worktree === worktree) ||
+        (branch && t.branch === branch) ||
+        // 提案の番号しか手がかりがないときは、同じ提案の作業票を 2 枚作らない。
+        (!source.length &&
+          !worktree &&
+          !branch &&
+          t.proposals.some((x) => proposals.includes(x)))
       ) {
         throw new WorkError(`同じ作業の作業票がある: ${t.id}`);
       }

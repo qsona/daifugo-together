@@ -481,6 +481,8 @@
         // SQLite を読み取り専用で引く。1 回 10〜20 秒)。重いので、間隔を長くとる。
         const BOARD_MS = 10 * 60000;
         const WORK_CMD = `/opt/homebrew/bin/fnm exec --using=26 node ${REPO}/scripts/work-status.mjs status --json --dir /Users/qsona/dev-state/daifugo-together`;
+        const BOARD_FILE =
+          '/Users/qsona/Library/Caches/daifugo-together/board.json';
         const PR_URL = 'https://github.com/qsona/daifugo-together/pull/';
         const ID_RE = /^R-\d{8}-[0-9a-f]{6}$/;
         const SESSION_RE = /^local_[A-Za-z0-9-]{1,64}$/;
@@ -613,6 +615,28 @@
           board = data.board ?? board;
           workError = (data.errors ?? []).join(' / ');
           return data;
+        }
+
+        // 2027-01-01 より前の版は、本番の状態の控えをアプリの中に持っていた。作業の判定が読む
+        // ファイルがまだなければ、そこへ 1 回だけ移す(提案の本文が入るので、本人だけが読める形で)。
+        async function moveOldBoard() {
+          const old = store.get('board');
+          if (!old) return;
+          const temp = `${BOARD_FILE}.app.tmp`;
+          const run = async (command) =>
+            (await desktop.childProcess.exec(command, { timeout: 15000 }))
+              .code === 0;
+          if (
+            Array.isArray(old.rows) &&
+            !(await run(`test -e ${BOARD_FILE}`))
+          ) {
+            const dir = BOARD_FILE.replace(/\/[^/]+$/, '');
+            if (!(await run(`umask 077 && mkdir -p ${dir} && : > ${temp}`)))
+              return;
+            await desktop.fs.writeFile(temp, JSON.stringify(old), 'utf8');
+            if (!(await run(`mv -n ${temp} ${BOARD_FILE}`))) return;
+          }
+          store.set('board', null);
         }
 
         function inline(parent, text) {
@@ -1099,7 +1123,7 @@
         const stoppedText = () => {
           const stopped = stoppedSince(requests, Date.now());
           return stopped
-            ? `AI の定期タスクは止まっているようです(最後の知らせは ${fmtDay(stopped)})`
+            ? `AI の定期タスクは止まっているようです(最後の知らせは ${fmtDay(stopped)})。再開するまで進みません`
             : '';
         };
         const workItems = (t) => [
@@ -1580,6 +1604,7 @@
             (await desktop.permissions.state('notifications')) === 'granted';
           bindTabs();
           $('#reload').onclick = () => refreshAll();
+          await moveOldBoard().catch(console.error);
           await refresh();
           refreshBoard();
           clearInterval(timer);

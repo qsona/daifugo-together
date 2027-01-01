@@ -67,7 +67,7 @@ AI が書いた文書(`docs/` の runbook・設計書・`status.md`・README、d
 このプロジェクトの状態は `/Users/qsona/dev-state/daifugo-together/` で管理する(全worktree共通。ディレクトリ名から推測せず、必ずこの絶対パスを使う)。
 
 - セッションの区切り(まとまった作業の完了時)に `STATUS.md` を更新する: リリース状態 / 判断待ち(人間が考えること) / 進行中・浮いているブランチ / やらないと決めたこと / 再開するならここから。事実は git 等の証拠に基づき、不確実な点は「未確認」と明記する
-- 作業の受け渡しは作業票 `plans/NNN-slug.md` で行う。作る・引き取る・終えるのは `scripts/work-status.mjs`(`add`・`claim`・`done`)で行い、手順は `docs/runbooks/resume-work.md` に従う。実装セッションは開始時に `work-status.mjs status` で始められる作業票を探し、あれば `claim` してから着手する
+- 作業の受け渡しは作業票 `plans/NNN-slug.md` で行う。作る・引き取る・終えるのは `scripts/work-status.mjs`(`add`・`claim`・`done`)で行い、手順は `docs/runbooks/resume-work.md` に従う。開発者に頼まれた作業を始めるときは、`work-status.mjs status` でその作業の作業票を探し、あれば `claim` してから着手する。頼まれていない作業票は、始められる状態でも引き取らない
 - 次の作業は、始める前に作業票を作る: 複数の段階にまたがる作業、subagent に渡す作業、後回しにする作業。「あとで見せる」「〜が終わったら始める」と約束したときも作る
 - 途中で終わるときは、変更を branch に commit し、作業票の「次の一手」を書き直して `release` する
 - 確認の依頼の答えを処理し終えたら、`scripts/review-inbox.mjs settle` を実行する。続きが残るなら `work-status.mjs add --source <依頼の番号>` で作業票にする

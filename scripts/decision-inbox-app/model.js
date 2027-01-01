@@ -583,6 +583,6 @@ export function resumePrompt(w) {
   const [form, describe] = RESUME[w.type] ?? [];
   const target = form?.test(w.id)
     ? describe(w.id)
-    : '`work-status.mjs status` で「止まっている」に出る作業のうち、作業票の形が崩れているもの';
+    : '`work-status.mjs status` で「止まっている」に出る作業のうち、番号やパスをここに書けないもの(形の崩れた作業票や、空白などを含むパスの worktree)';
   return `止まっている作業を再開してください。対象: ${target}\n\ndocs/runbooks/resume-work.md の手順で進めてください。`;
 }

@@ -166,8 +166,9 @@ describe('作業票', () => {
       ticket('003-a', { status: 'claimed', updated_at: ago(99), branch: 'b' }),
     ];
     expect(
-      judge({ tickets, branches: { b: NOW - HOUR } }).works['ticket:003-a']
-        ?.state,
+      judge({ tickets, branches: { b: { lastMoved: NOW - HOUR } } }).works[
+        'ticket:003-a'
+      ]?.state,
     ).toBe('active');
     expect(
       judge({ tickets, worktrees: [worktree('/b', 1)] }).works['ticket:003-a']
@@ -198,6 +199,50 @@ describe('作業票', () => {
       }).works['ticket:003-a']?.state;
     expect(state({})).toBe('active');
     expect(state({ released_at: ago(1) })).toBe('stalled');
+  });
+
+  it('worktree の git を読めないときは、動いているかわからないので、引き取らせない', () => {
+    const { works } = judge({
+      tickets: [ticket('003-a', { worktree: '/w' })],
+      worktrees: [worktree('/w', 0, { error: true, lastMoved: 0 })],
+    });
+    expect(works['ticket:003-a']).toMatchObject({
+      state: 'stalled',
+      reason: '途中の成果がある worktree の git を読めない',
+      claimable: false,
+    });
+  });
+
+  it('引き取られた作業は、main に入った commit も動いた証拠にする', () => {
+    const state = (fields: Fields) =>
+      judge({
+        tickets: [
+          ticket('003-a', { worktree: '/w', updated_at: ago(99), ...fields }),
+        ],
+        worktrees: [
+          worktree('/w', 0, { lastMoved: 0, lastCommit: NOW - HOUR }),
+        ],
+      }).works['ticket:003-a']?.state;
+    expect(state({ status: 'claimed' })).toBe('active');
+    expect(state({})).toBe('stalled');
+  });
+
+  it('日本時間の午前に作った作業票の「いつから」は、未来にならない', () => {
+    const now = Date.parse('2027-01-01T01:00:00+09:00');
+    const at = new Date(now).toISOString();
+    const { works } = judge({
+      tickets: [ticket('003-a', { updated_at: at })],
+      now,
+    });
+    expect(works['ticket:003-a']?.since).toBe('2026-12-31T15:00:00.000Z');
+  });
+
+  it('待っていた答えが出たら、作業票だけを出す', () => {
+    const requests = [request('R-20270101-aaaaaa', { answered_at: ago(3) })];
+    const tickets = [ticket('003-a', { blocked_by: 'R-20270101-aaaaaa' })];
+    const { works } = judge({ requests, tickets });
+    expect(Object.keys(works)).toEqual(['ticket:003-a']);
+    expect(works['ticket:003-a']?.reason).toBe('始められる');
   });
 
   it('未来の時刻は、動いた証拠にしない', () => {
@@ -284,6 +329,20 @@ describe('担当のわからない変更', () => {
       ],
     });
     expect(Object.keys(works)).toEqual(['worktree:/old']);
+  });
+});
+
+describe('終えた作業票の worktree', () => {
+  it('変更が残っていれば出す。やめた作業票のものは出さない', () => {
+    const keys = (status: string) =>
+      Object.keys(
+        judge({
+          tickets: [ticket('003-a', { status, worktree: '/w' })],
+          worktrees: [worktree('/w', 30)],
+        }).works,
+      );
+    expect(keys('done')).toEqual(['worktree:/w']);
+    expect(keys('dropped')).toEqual([]);
   });
 });
 
@@ -526,6 +585,49 @@ describe('CLI', () => {
     expect(claim).toThrow(/24 時間以内/);
     run(['release', '001-fix']);
     expect(claim()).toBe('claimed 001-fix\n');
+  });
+
+  it('作ったばかりの worktree と branch の作業票は、すぐ引き取れる', () => {
+    const { run, repo, body, board } = setup();
+    // main の先頭が、1 時間前に動いた。
+    const fresh = mkdtempSync(join(tmpdir(), 'work-status-'));
+    dirs.push(fresh);
+    execFileSync(
+      'git',
+      ['-C', repo, 'commit', '-q', '--allow-empty', '-m', 'b'],
+      {
+        env: { ...process.env, GIT_COMMITTER_DATE: ago(1) },
+      },
+    );
+    const tree = join(realpathSync(fresh), 'tree');
+    git(repo, 'worktree', 'add', '-q', '-b', 'fresh', tree);
+    git(repo, 'branch', 'only');
+    run(['add', '--slug', 'a', '--file', body, '--worktree', tree]);
+    run(['add', '--slug', 'b', '--file', body, '--branch', 'only']);
+    for (const id of ['001-a', '002-b'])
+      expect(run(['claim', id, '--by', 'x', '--board', board])).toBe(
+        `claimed ${id}\n`,
+      );
+  });
+
+  it('worktree の git が壊れているあいだは引き取れない', () => {
+    const { run, repo, tree, body, board } = setup();
+    edit(tree, 30);
+    run(['add', '--slug', 'a', '--file', body, '--worktree', tree]);
+    writeFileSync(join(repo, '.git/worktrees/tree/index'), 'broken');
+    expect(() =>
+      run(['claim', '001-a', '--by', 'x', '--board', board]),
+    ).toThrow(/git を読めない/);
+  });
+
+  it('同じ branch や、同じ提案だけの作業票は 2 枚作れない', () => {
+    const { run, body } = setup();
+    const add = (slug: string, ...args: string[]) =>
+      run(['add', '--slug', slug, '--file', body, ...args]);
+    add('a', '--branch', 'fix');
+    expect(() => add('b', '--branch', 'fix')).toThrow(/001-a/);
+    add('c', '--proposals', '44');
+    expect(() => add('d', '--proposals', '44,45')).toThrow(/002-c/);
   });
 
   it('順番待ちの作業は引き取れない', () => {

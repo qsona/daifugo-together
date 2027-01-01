@@ -16,7 +16,7 @@ fnm exec --using=26 node /Users/qsona/projects/daifugo-together/scripts/work-sta
 | `work add --slug <名前> --file <本文>` | 作業票を作る。`--source`(元の確認の依頼)、`--proposals`(提案の番号)、`--blocked-by`(待つ作業票か依頼)、`--worktree`、`--branch`、`--prd` を付けられる。複数はカンマで区切る |
 | `work claim <番号> --by <名前>` | 引き取る。24 時間以内に動いた作業と、順番待ちの作業は断る |
 | `work touch <番号>` | まだ続けていると記録する |
-| `work release <番号>` | 手を離す。すぐに、ほかのセッションが引き取れるようになる |
+| `work release <番号>` | 手を離す。すぐに、ほかのセッションが引き取れるようになる。**自分が引き取った作業だけ**に使う(ほかのセッションの作業に使うと、二重に進むのを防ぐ 24 時間の待ちが外れる) |
 | `work done <番号> --file <結果>` | 終える。結果のメモを作業票の末尾に足す |
 | `work drop <番号> --file <理由>` | やめる。**開発者がやめると言ったときだけ**使う |
 
@@ -63,6 +63,8 @@ fnm exec --using=26 node /Users/qsona/projects/daifugo-together/scripts/work-sta
 
 24 時間を超えて続くときは、`work touch` で記録する(commit と、worktree のファイルの更新も、動いた証拠になる)。
 
+`status`・`claimed_by`・時刻の項目は、手で書き換えず、コマンドで変える。本文と、`blocked_by`・`worktree`・`branch` は、状況が変わったら手で直してよい。
+
 ## 5. 終える・離れる
 
 - 終わりの条件を満たしたら `work done`。これを待っていた作業は、次に読み直したときに「始められる」に変わる。
@@ -76,5 +78,5 @@ fnm exec --using=26 node /Users/qsona/projects/daifugo-together/scripts/work-sta
 | 答えたが、始まっていない | 答えが記録されて 1 時間たち、処理した記録(`settled_at`)も作業票もない。または、その答えから作った作業票を、まだ誰も引き取っていない |
 | 始められる | 作業票が `ready` で、待っている相手がすべて終わった |
 | 途中で止まっている | 作業票の更新、branch の commit、worktree のファイルの更新が、どれも 24 時間ない |
-| 担当のわからない変更 | `main` に入っていない変更が 24 時間動いていない worktree で、作業票にない。主のチェックアウトの未コミットの変更は対象にしない |
+| 担当のわからない変更 | `main` に入っていない変更が 24 時間動いていない worktree で、終わっていない作業票にない。作業票を終えたあとに残った変更も出る。主のチェックアウトの未コミットの変更は対象にしない |
 | 次の担当がいない | 公開前のルールが同じ段階に 24 時間以上いて、確認の依頼も作業票もない。本番の状態の控え(`~/Library/Caches/daifugo-together/board.json`)で判定する。控えが一度もなければ、この条件だけは出ない |
