@@ -170,5 +170,5 @@ push の前に、2 ファイルの内容に次が含まれないことを確か�
 - `.env.local` に、ほかの工程と同じ `ADMIN_PIPELINE_TOKEN`・`DAIFUGO_ADMIN_URL`・`RULE_REPOSITORY_URL`(`RULE_PR_ALLOWED_AUTHORS` は任意)。`IMPLEMENT_WORK_ROOT` は任意。
 - `gh` がログインしていて、そのログインが許可の一覧にいること。`git` が origin へ push できること(`implement:*` と同じ)。
 - `claude` のログイン([judge-station.md](judge-station.md) の「準備」と同じ)。API キーは使わない。
-- **本物の `claude -p` での確かめ。** `pnpm --filter @daifugo/pipeline build` のあと、`node packages/pipeline/scripts/implement-rehearsal.mjs` を実行する。本番の管理 API にも GitHub にも触れずに、既存の 8切り と同じ内容の仕様 1 件を、引き取りから PR を開くところまで通す(手本として渡すファイルから、8切り の実装は外す)(`--fake` は Claude を呼ばず、検収の sandbox までを確かめる)。`--fake` は 2027-01-01 に通った(9 秒)。本物の Claude では、ログインが切れていたため**まだ確かめていない**。通るまで、この定期タスクは登録しない。
+- **本物の `claude -p` での確かめ。** `pnpm --filter @daifugo/pipeline build` のあと、`node packages/pipeline/scripts/implement-rehearsal.mjs` を実行する。本番の管理 API にも GitHub にも触れずに、既存の 8切り と同じ内容の仕様 1 件を、引き取りから PR を開くところまで通す(手本として渡すファイルから、8切り の実装は外す)(`--fake` は Claude を呼ばず、検収の sandbox までを確かめる)。 `--rule <既存のルールの ID>` で、8切り 以外でも試せる。2027-01-01 に 4 件が通った(結果は [設計書](../specs/2027-01-01-claude-only-factory.md) §5)。prompt や渡す材料を変えたら、もう一度実行する。
 - 定期タスクの登録は、設計側のセッションが行う。

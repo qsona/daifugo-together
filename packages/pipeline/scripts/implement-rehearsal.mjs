@@ -1,8 +1,9 @@
 // 実装の工程の予行。本番の管理 API にも GitHub にも触れずに、いまの commit を
-// 一時ディレクトリに写し、既存の 8切り と同じ内容の仕様 1 件を、引き取りから
-// PR を開くところまで通す。検収は本物の sandbox、Claude は本物の `claude -p`。
+// 一時ディレクトリに写し、既存のルールと同じ内容の仕様 1 件 (既定は 8切り) を、
+// 引き取りから PR を開くところまで通す。検収は本物の sandbox、Claude は本物の `claude -p`。
 //
 //   node packages/pipeline/scripts/implement-rehearsal.mjs          本物の Claude
+//   node packages/pipeline/scripts/implement-rehearsal.mjs --rule r0030-2       ほかのルールで
 //   node packages/pipeline/scripts/implement-rehearsal.mjs --fake   8切り の実装を返す偽物
 //
 // 先に `pnpm --filter @daifugo/pipeline build` が要る。gh と push の先は偽物で、
@@ -29,8 +30,14 @@ import { runFactoryImplement } from '../dist/factory-implement.js';
 const fake = process.argv.includes('--fake');
 const keep = process.argv.includes('--keep');
 const repository = resolve(import.meta.dirname, '../../..');
-const source = join(repository, 'packages/rules/r0001-eight-cut');
-const ruleId = 'r9999-rehearsal-eight-cut';
+const ruleOption = process.argv.indexOf('--rule');
+const sourceId =
+  ruleOption < 0 ? 'r0001-eight-cut' : (process.argv[ruleOption + 1] ?? '');
+if (!/^r\d{4}-[a-z0-9-]+$/u.test(sourceId)) throw new Error('bad --rule');
+if (fake && ruleOption >= 0) throw new Error('--fake is only for 8切り');
+const source = join(repository, 'packages/rules', sourceId);
+const slug = `rehearsal-${sourceId.slice(6)}`;
+const ruleId = `r9999-${slug}`;
 const url = 'https://github.com/example/rehearsal';
 const root = realpathSync(mkdtempSync(join(tmpdir(), 'implement-rehearsal-')));
 const remote = join(root, 'remote.git');
@@ -58,7 +65,7 @@ const job = {
   implementationAttempt: 1,
   ciRerun: 0,
   ruleId,
-  slug: 'rehearsal-eight-cut',
+  slug,
   branch: null,
   prNumber: null,
   headSha: null,
@@ -86,7 +93,11 @@ const item = () => ({
     ...spec,
     source: { kind: meta.kind, title: meta.name, body: meta.description },
   },
-  scaffoldMeta: { slug: job.slug, messages: meta.messages },
+  scaffoldMeta: {
+    slug: job.slug,
+    contractVersion: meta.contractVersion,
+    messages: meta.messages,
+  },
 });
 const jobs = {
   next: () => (job.phase === 'queued' ? item() : null),
@@ -173,16 +184,20 @@ const env = {
 };
 const claude = implementCaller(env);
 const real = new ClaudeImplementer(claude);
-// 手本には、いちばん近い既存のルールとして 8切り 自身が入る。写すだけで通らない
+// 手本には、いちばん近い既存のルールとして、元のルール自身が入りうる。写すだけで通らない
 // ように、渡す前に外す。
 const withoutAnswer = {
   checkLogin: () => real.checkLogin(),
   run: (input) => {
+    const path = `packages/rules/${sourceId}/`;
     const prompt = input.prompt.replace(
-      /^BEGIN REFERENCE packages\/rules\/r0001-eight-cut\/(\S+) ([0-9a-f]+)\n[\s\S]*?^END REFERENCE packages\/rules\/r0001-eight-cut\/\1 \2\n/gmu,
+      new RegExp(
+        `^BEGIN REFERENCE ${path}(\\S+) ([0-9a-f]+)\\n[\\s\\S]*?^END REFERENCE ${path}\\1 \\2\\n`,
+        'gmu',
+      ),
       '',
     );
-    if (/REFERENCE packages\/rules\/r0001-eight-cut\//u.test(prompt)) {
+    if (prompt.includes(`REFERENCE ${path}`)) {
       throw new Error('the answer is still in the prompt');
     }
     return real.run({ ...input, prompt });
