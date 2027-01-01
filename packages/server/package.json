@@ -23,8 +23,7 @@
     "ops:dashboard": "pnpm build && node dist/ops-dashboard.js",
     "ops:list-appeals": "pnpm build && node dist/ops.js list-appeals",
     "ops:revoke-card": "pnpm build && node dist/ops.js revoke-card",
-    "ops:reject-appeal": "pnpm build && node dist/ops.js reject-appeal",
-    "ops:judge-eval": "pnpm build && node dist/judge-eval.js"
+    "ops:reject-appeal": "pnpm build && node dist/ops.js reject-appeal"
   },
   "dependencies": {
     "@daifugo/ai": "workspace:*",

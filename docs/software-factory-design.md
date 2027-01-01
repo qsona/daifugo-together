@@ -43,6 +43,8 @@
 
 ---
 
+> **2027-01-01 からの実際(G-126〜G-128)**: 開発者の決定で、工場の AI はすべて Claude の subscription(`claude -p`、tool なし)で動かす。Codex は使わない。この文書で Codex が受け持つとしている工程(審査の片側、ルールの実装、エンジン拡張、Claude が書いた PR のレビュー)は Claude が行い、「実装と独立レビューは別ベンダーにする」(§3)と「2 ベンダーの一致で自動確定」は当面成り立たない。レビューは、実装の会話を渡さない別の呼び出しで行う。以下は、もとの設計として残す。いまの動きの正は [factory/](factory/) の手順書と [2027-01-01 の設計](specs/2027-01-01-claude-only-factory.md)
+
 ## 1. 結論
 
 ### 1.1 理想状態
@@ -229,7 +231,7 @@ flowchart TB
 ## 3. 設計原則
 
 1. **検知は決定的な仕組みで行い、LLM は呼ばれたときだけ動かす。** 監視、しきい値の判定、巻き戻しはコードで書く。利用枠は調査と修正に使う。
-2. **実装と独立レビューは別ベンダーにする。** Codex が書いたものは Claude が、Claude が書いたものは Codex がレビューする。
+2. **実装と独立レビューは別ベンダーにする。**(2027-01-01 から当面は外す。G-128) Codex が書いたものは Claude が、Claude が書いたものは Codex がレビューする。
 3. **指摘は機械的な検査に昇格させる。** プロンプトへの追記は最後の手段にする。
 4. **外部から来た文章は、道具を持たない工程が先に読む。** 道具を持つ工程には、構造化した結果だけを渡す。
 5. **すべての工程は冪等な「1 歩進める」にする。** 途中で落ちても、次の実行が続きを拾う。
@@ -1112,7 +1114,7 @@ H8 は H6 や H7 を待たずに進められる。
 ## 付録: 調査の出典
 
 - プロダクトと開発プロセス: `docs/企画書.md`、`docs/implementation-guide.md`、`docs/review-guide.md`、`docs/decision-log.md`、`docs/status.md`、`AGENTS.md`
-- ルールパイプライン: `docs/epics/E07-codex-pipeline.md`、`.agents/skills/implement-rule/`、`.agents/skills/design-extension/`、`packages/pipeline/src/`、`packages/server/src/pipeline/`、`scripts/diff-guard.mjs`、`docs/runbooks/E07-*.md`
+- ルールパイプライン: `docs/epics/E07-codex-pipeline.md`、`.claude/skills/implement-rule/`、`.claude/skills/design-extension/`、`packages/pipeline/src/`、`packages/server/src/pipeline/`、`scripts/diff-guard.mjs`、`docs/runbooks/E07-*.md`
 - 本番の信号: `packages/server/src/persistence.ts`、`rules/service.ts`、`evaluation/repository.ts`、`admin/console.ts`、`ops.ts`、`docs/runbooks/production-alerting.md`、`production-backup.md`、`E13-production.md`
 - CI とデプロイ: `.github/workflows/`、`scripts/release.sh`、`fly.toml`
 - 本番の実測(2026-12-01): `GET /api/admin/rules/priority`、`GET /api/admin/conflict-events`、`GET /admin/pipeline/screening`、`GET /api/rules`、`/health`

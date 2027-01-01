@@ -64,6 +64,8 @@ REQUESTED 2
 | `tools-present` | `claude -p` の init に道具か MCP サーバーがあった、またはモデルが道具を使おうとした。その審査は記録していない |
 | `tools-unknown` | 最初の出力が init でない、または init に道具の一覧がない。記録していない |
 | `claude-auth` | `claude` がログインしていない(下の「準備」) |
+| `claude-limit` | Claude の利用枠の上限に達した。枠が戻れば、次の実行が続ける |
+| `claude-unavailable` | 混雑、サーバーの失敗、通信の失敗 |
 | `claude-missing` / `claude-timeout` / `claude-exit` / `claude-error` | `claude` がない、3 分(または 1 回の実行の残り時間)を超えた、異常終了、エラーの結果 |
 | `budget-exceeded` | 1 回の実行の時間の上限に達したので、次の `claude -p` を呼ばなかった(記録していない。次の実行が続ける) |
 | `server-without-current` | 照合の一覧が `current` を返さない(この変更より古い版のサーバー)。依頼を足さずに止まる |
@@ -98,7 +100,7 @@ claude -p --model <CLAUDE_JUDGE_MODEL、既定 opus> --system-prompt <固定の�
 ```
 
 - 最初の出力(`system`/`init`)の `tools` と `mcp_servers` が、どちらも空の配列でなければ、子プロセスを止めて記録しない。`skills`・`slash_commands` も、項目があれば空であることを求める。`plugins` は、CLI に組み込まれたもの(`path` が `builtin`)だけを許す(どの引数でも組み込みの 3 つが出て、外せないため)。`agents` は見ない。応答に `tool_use` や `tool_result` の block があれば、同じく捨てる。止めるときは、プロセスグループごと(孫プロセスまで)止める。
-- 記録するモデル名は、英数字と `._:-` の 100 字までの形だけ(合わなければ、指定したモデル名)。`--json-schema` は使わない(使うと、出力のための道具 `StructuredOutput` が `tools` に入り、道具が 0 個でなくなるため)。出力の形は、システムプロンプトに JSON Schema を書いて伝え、本体の記録と同じ検査(`parseL3Judgment`・`parseCxJudgeOutput`)に通す。プロンプトは、Codex の審査(手動の `judge`)と同じ関数で作る(E6 は `buildInjectionJudgePrompt`、CX-01 は `buildCxJudgePrompt`)。
+- 記録するモデル名は、英数字と `._:-` の 100 字までの形だけ(合わなければ、指定したモデル名)。`--json-schema` は使わない(使うと、出力のための道具 `StructuredOutput` が `tools` に入り、道具が 0 個でなくなるため)。出力の形は、システムプロンプトに JSON Schema を書いて伝え、本体の記録と同じ検査(`parseL3Judgment`・`parseCxJudgeOutput`)に通す。プロンプトは、手動の `judge` と同じ関数で作る(E6 は `buildInjectionJudgePrompt`、CX-01 は `buildCxJudgePrompt`)。
 - 子プロセスの環境変数は `PATH`・`HOME`・`USER`・`LOGNAME`・`TMPDIR`・`LANG` だけ。管理 API のトークンや、`CLAUDE_*`・`ANTHROPIC_*` は渡さない。作業ディレクトリは、呼び出しごとに作る空の一時ディレクトリ(終わったら消す)。
 - `claude` は `CLAUDE_BIN` で差し替えられる(テスト用)。
 
@@ -108,6 +110,6 @@ claude -p --model <CLAUDE_JUDGE_MODEL、既定 opus> --system-prompt <固定の�
 - リポジトリの根の `.env.local` に `ADMIN_PIPELINE_TOKEN` と `DAIFUGO_ADMIN_URL`([e6-local-screening.md](../runbooks/e6-local-screening.md))。
 - 定期タスクの登録は、設計側のセッションが行う。
 
-## 手動の Codex の審査(定期タスクからは呼ばない)
+## 手動の審査(定期タスクからは呼ばない)
 
-手動の `pnpm --filter @daifugo/pipeline judge`([e6-local-screening.md](../runbooks/e6-local-screening.md)。Codex app-server で判定する)は残っている。定期タスクからは呼ばない。手で実行すると、この工程と同じ本体の記録に書く。同じ提案・同じプロンプトの版の判定は、先に記録したほうだけが残る(サーバーは、同じ版での 2 回目の CX-01 を記録しない)。
+手動の `pnpm --filter @daifugo/pipeline judge`([e6-local-screening.md](../runbooks/e6-local-screening.md))も、2027-01-01 から同じ tool なしの `claude -p` で判定する(それまでは Codex app-server。G-126)。手で実行すると、この工程と同じ本体の記録に書く。同じ提案・同じプロンプトの版の判定は、先に記録したほうだけが残る(サーバーは、同じ版での 2 回目の CX-01 を記録しない)。

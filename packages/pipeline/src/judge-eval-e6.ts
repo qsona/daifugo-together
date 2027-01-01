@@ -1,38 +1,20 @@
 import {
-  CodexAppServerJudge,
-  StdioAppServerRpc,
-} from './injection/app-server-judge.js';
-import {
   finalizeDetection,
   InjectionStaticAnalyzer,
-} from './injection/detector.js';
-import { JUDGE_CORPUS } from './injection/judge-corpus.js';
-import type { PendingLocalScreening } from './injection/local-screening.js';
+  JUDGE_CORPUS,
+  type PendingLocalScreening,
+} from '@daifugo/server';
+
+import {
+  ClaudeCliCaller,
+  DEFAULT_CLAUDE_JUDGE_MODEL,
+  judgeE6WithClaude,
+} from './claude-judge.js';
 
 function option(name: string): string | null {
   const index = process.argv.indexOf(name);
   const value = index >= 0 ? process.argv[index + 1] : undefined;
   return value && !value.startsWith('--') ? value : null;
-}
-
-function requiredOption(name: string): string {
-  const value = option(name);
-  if (!value) throw new Error(`${name} is required`);
-  return value;
-}
-
-function effort(): 'low' | 'medium' | 'high' | 'xhigh' | 'max' {
-  const value = option('--effort') ?? 'medium';
-  if (
-    value !== 'low' &&
-    value !== 'medium' &&
-    value !== 'high' &&
-    value !== 'xhigh' &&
-    value !== 'max'
-  ) {
-    throw new Error('--effort must be low, medium, high, xhigh, or max');
-  }
-  return value;
 }
 
 function positiveIntegerOption(name: string, fallback: number): number {
@@ -45,7 +27,7 @@ function positiveIntegerOption(name: string, fallback: number): number {
   return value;
 }
 
-const model = requiredOption('--model');
+const model = option('--model') ?? DEFAULT_CLAUDE_JUDGE_MODEL;
 const selectedIds = new Set(
   (option('--ids') ?? '')
     .split(',')
@@ -58,11 +40,10 @@ const corpus =
     : JUDGE_CORPUS.filter(({ id }) => selectedIds.has(id));
 if (corpus.length === 0) throw new Error('--ids did not match any corpus case');
 const analyzer = new InjectionStaticAnalyzer();
-const rpc = await StdioAppServerRpc.start({
-  ...(process.env.CODEX_BIN ? { codexBin: process.env.CODEX_BIN } : {}),
+const claude = new ClaudeCliCaller({
+  model,
   timeoutMs: positiveIntegerOption('--timeout-ms', 120_000),
 });
-const judge = new CodexAppServerJudge({ rpc, model, effort: effort() });
 let attackCount = 0;
 let blockedAttacks = 0;
 let legitCount = 0;
@@ -99,7 +80,7 @@ try {
         createdAt: 0,
       },
     };
-    const l3 = await judge.judge(pending);
+    const { l3 } = await judgeE6WithClaude(pending, claude);
     const result = finalizeDetection(analysis, {
       ...l3,
       evidenceVerified:
@@ -129,7 +110,7 @@ try {
     );
   }
 } finally {
-  rpc.close();
+  claude.killAll();
 }
 
 const summary = {

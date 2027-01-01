@@ -7,10 +7,10 @@ import type { StuckEvent } from './factory-implement-request.js';
 /**
  * 実装の工程の状態ファイル (PRD §5.2)。作業ディレクトリの外
  * (`<IMPLEMENT_WORK_ROOT>/daifugo-factory-implement-state.json`) に置く。
- * Codex の sandbox からも、検収の sandbox からも書けない場所である。
+ * 検収の sandbox からは書けない場所である。
  *
  * 消えた・壊れたときは、空として読み、サーバーのジョブの状態 (この工程の版
- * cx02-v6 が記録されたジョブ) と、確認の窓口の依頼から立て直す。
+ * cx02-v7 が記録されたジョブ) と、確認の窓口の依頼から立て直す。
  */
 
 export type Stage =
@@ -20,7 +20,7 @@ export type Stage =
   | 'adopted'
   /** implementing になり、scaffold を push した。 */
   | 'claimed'
-  /** 作業ディレクトリができた。Codex の実行と検収をくり返す。 */
+  /** 作業ディレクトリができた。Claude の呼び出しと検収をくり返す。 */
   | 'prepared'
   /** 検収を通った。2 ファイルは accepted/ にある。 */
   | 'verified'
@@ -35,19 +35,25 @@ export interface JobState {
   stage: Stage;
   /** 検収に通らなかった回数 (この試行で)。 */
   round: number;
-  /** Codex を実行した回数 (この試行で。時間切れも数える)。 */
-  codexRuns: number;
-  /** 次の Codex の実行で VIOLATIONS.txt を読ませるか。 */
+  /** Claude を呼んだ回数 (この試行で。時間切れと、呼び出しの失敗も数える)。 */
+  runs: number;
+  /** Claude が返した下書き (draft/) があり、まだ検収していないか。 */
+  drafted: boolean;
+  /** いまの下書きの検収が、続けて時間切れになった回数。 */
+  verifyTimeouts: number;
+  /** 次の呼び出しで、前回の違反を渡すか。 */
   violations: boolean;
   /** 検収を通った 2 ファイルのハッシュ。 */
   hashes: { 'rule.ts': string; 'rule.test.ts': string } | null;
-  stuck: { event: StuckEvent; requestId: string | null } | null;
+  stuck: {
+    event: StuckEvent;
+    requestId: string | null;
+    /** 依頼を出せるまで残す、止まった理由 (Claude の文章と、秘密の種類)。 */
+    message?: string;
+    secretKinds?: string[];
+  } | null;
   /** factory:implement-resolve が retry したあとの attempt (これと同じなら引き継ぐ)。 */
   adoptAttempt: number | null;
-  /** いまの Codex の作業ディレクトリの名前 (codex-<n>)。 */
-  codexDir: string | null;
-  /** この試行で作った Codex の作業ディレクトリの数 (名前の連番)。 */
-  codexSerial: number;
   updatedAt: number;
 }
 
@@ -104,7 +110,9 @@ function validJob(value: unknown): value is JobState {
       'stuck',
     ].includes(job.stage) &&
     Number.isSafeInteger(job.round) &&
-    Number.isSafeInteger(job.codexRuns) &&
+    Number.isSafeInteger(job.runs) &&
+    typeof job.drafted === 'boolean' &&
+    Number.isSafeInteger(job.verifyTimeouts) &&
     typeof job.violations === 'boolean'
   );
 }
@@ -127,14 +135,6 @@ export function loadState(path: string): StationState {
         hashes: job.hashes ?? null,
         stuck: job.stuck ?? null,
         adoptAttempt: job.adoptAttempt ?? null,
-        codexDir:
-          typeof job.codexDir === 'string' &&
-          /^codex-\d{1,6}-[0-9a-f]{8}$/u.test(job.codexDir)
-            ? job.codexDir
-            : null,
-        codexSerial: Number.isSafeInteger(job.codexSerial)
-          ? job.codexSerial
-          : 0,
       })),
       ...(validRunFailures(parsed.runFailures)
         ? { runFailures: parsed.runFailures }
@@ -171,13 +171,13 @@ export function newJobState(
     attempt,
     stage,
     round: 0,
-    codexRuns: 0,
+    runs: 0,
+    drafted: false,
+    verifyTimeouts: 0,
     violations: false,
     hashes: null,
     stuck: null,
     adoptAttempt: null,
-    codexDir: null,
-    codexSerial: 0,
     updatedAt: now,
   };
 }

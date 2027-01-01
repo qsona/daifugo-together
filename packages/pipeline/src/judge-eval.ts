@@ -1,10 +1,10 @@
-import {
-  DEFAULT_SCREENING_MODEL,
-  StdioAppServerRpc,
-  type PendingCxJudgement,
-} from '@daifugo/server';
+import type { PendingCxJudgement } from '@daifugo/server';
 
-import { CodexCxJudge } from './app-server-judge.js';
+import {
+  ClaudeCliCaller,
+  DEFAULT_CLAUDE_JUDGE_MODEL,
+  judgeCx01WithClaude,
+} from './claude-judge.js';
 import { CX_JUDGE_CORPUS } from './judge-corpus.js';
 
 function option(name: string): string | null {
@@ -22,21 +22,7 @@ function positiveIntegerOption(name: string, fallback: number): number {
   return value;
 }
 
-function effort(): 'low' | 'medium' | 'high' | 'xhigh' | 'max' {
-  const value = option('--effort') ?? 'medium';
-  if (
-    value !== 'low' &&
-    value !== 'medium' &&
-    value !== 'high' &&
-    value !== 'xhigh' &&
-    value !== 'max'
-  ) {
-    throw new Error('--effort must be low, medium, high, xhigh, or max');
-  }
-  return value;
-}
-
-const model = option('--model') ?? DEFAULT_SCREENING_MODEL;
+const model = option('--model') ?? DEFAULT_CLAUDE_JUDGE_MODEL;
 const selectedIds = new Set(
   (option('--ids') ?? '')
     .split(',')
@@ -48,11 +34,10 @@ const corpus =
     ? CX_JUDGE_CORPUS
     : CX_JUDGE_CORPUS.filter(({ id }) => selectedIds.has(id));
 if (corpus.length === 0) throw new Error('--ids did not match any corpus case');
-const rpc = await StdioAppServerRpc.start({
-  ...(process.env.CODEX_BIN ? { codexBin: process.env.CODEX_BIN } : {}),
+const claude = new ClaudeCliCaller({
+  model,
   timeoutMs: positiveIntegerOption('--timeout-ms', 120_000),
 });
-const judge = new CodexCxJudge({ rpc, model, effort: effort() });
 let matches = 0;
 let latencyMs = 0;
 
@@ -98,7 +83,7 @@ try {
       },
       existingRules: sample.existingRules ?? [],
     };
-    const result = await judge.judge(item);
+    const result = await judgeCx01WithClaude(item, claude);
     const actual = {
       verdict: result.verdict,
       rejectCategory: result.rejectCategory,
@@ -126,7 +111,7 @@ try {
     );
   }
 } finally {
-  rpc.close();
+  claude.killAll();
 }
 
 const summary = {

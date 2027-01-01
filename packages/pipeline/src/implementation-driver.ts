@@ -9,11 +9,11 @@ import {
 
 export const IMPLEMENTATION_PROMPT_VERSION = 'cx02-v5';
 /**
- * 工場の実装の工程 (factory:implement、`codex exec`) が引き取ったジョブの版。
- * 手の経路 ($implement-rule) は IMPLEMENTATION_PROMPT_VERSION のまま記録する。
+ * 工場の実装の工程 (factory:implement、道具を持たない `claude -p`) が引き取ったジョブの版。
+ * 手の経路 (/implement-rule) は IMPLEMENTATION_PROMPT_VERSION のまま記録する。
  * この版が記録されたジョブは、工場の工程が引き取ったものとして見分けられる。
  */
-export const FACTORY_IMPLEMENTATION_PROMPT_VERSION = 'cx02-v6';
+export const FACTORY_IMPLEMENTATION_PROMPT_VERSION = 'cx02-v7';
 export const SUPPORTED_PROMPT_VERSIONS: ReadonlySet<string> = new Set([
   'cx02-v3',
   'cx02-v4',

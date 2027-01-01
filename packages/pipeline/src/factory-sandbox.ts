@@ -7,7 +7,7 @@ import { FactoryError } from './factory-errors.js';
 
 /**
  * 検収の sandbox (PRD §5.6)。ルールのコードとテストのコードを実行する項目を、
- * macOS の `sandbox-exec` の中で実行する。Codex のモデルは使わない。
+ * macOS の `sandbox-exec` の中で実行する。モデルは使わない。
  *
  * - 通信はすべて断る。
  * - 書き込みは、検収用のディレクトリ (verify/) の中の、検収が書く必要のある場所だけ
@@ -16,7 +16,7 @@ import { FactoryError } from './factory-errors.js';
  *   2 ファイルと、その親のディレクトリ (verify/ まで) への書き込みを断る (書き換え、
  *   rename での差し替え、親のディレクトリの付け替えを防ぐ。M-3)。
  * - 読み取りは、禁止の一覧の方式: ホーム・主のチェックアウト・確認の窓口・$TMPDIR・
- *   /private/tmp・/Volumes・作業ディレクトリの根 (codex/・publish/・状態ファイル) の
+ *   /private/tmp・/Volumes・作業ディレクトリの根 (draft/・publish/・状態ファイル) の
  *   中身を断り、そのうえで node の置き場所と verify/ を許す。一覧にない場所
  *   (/etc、/Users/Shared、/Library、/opt/homebrew など) は読める。
  *   ディレクトリの属性 (stat) は、node が実パスを解くために許す。
@@ -259,6 +259,42 @@ function failure(label: string, result: SandboxRunResult): string {
   return `${label}: ${detail.slice(0, 4_000)}`;
 }
 
+/** 検収が時間の上限に達した。違反にするか、やり直すかは、呼ぶ側が決める。 */
+export class VerifyTimeoutError extends FactoryError {
+  constructor(readonly violation: string) {
+    super('verify-timeout');
+  }
+}
+
+/**
+ * 2 ファイルを prettier で整形する (検収の前に 1 回)。書けるのは、ルールの
+ * ディレクトリと、sandbox の HOME・TMPDIR だけ。構文の誤りは、違反として返す。
+ */
+export async function formatInSandbox(options: {
+  runner: SandboxRunner;
+  policy: Omit<SandboxPolicy, 'writable' | 'protectedFiles'>;
+  root: string;
+  ruleDirectory: string;
+  timeoutMs: number;
+}): Promise<string[]> {
+  const result = await options.runner.run({
+    policy: {
+      ...options.policy,
+      writable: ['.sandbox-home', '.sandbox-tmp', options.ruleDirectory],
+    },
+    cwd: options.root,
+    args: [
+      'node_modules/prettier/bin/prettier.cjs',
+      '--write',
+      `${options.ruleDirectory}/rule.ts`,
+      `${options.ruleDirectory}/rule.test.ts`,
+    ],
+    timeoutMs: options.timeoutMs,
+  });
+  if (result.timedOut) throw new VerifyTimeoutError(failure('format', result));
+  return result.exitCode === 0 ? [] : [failure('format', result)];
+}
+
 /**
  * 既存の検収 (LocalImplementationVerifier) と同じ項目を、sandbox の中で実行する。
  * prettier の検査 → core の build → rules の registry の生成と typecheck → 対象のテスト。
@@ -280,11 +316,6 @@ export async function verifyInSandbox(options: {
 }): Promise<string[]> {
   const now = options.now ?? Date.now;
   const deadline = now() + options.timeoutMs;
-  const remaining = () => {
-    const left = deadline - now();
-    if (left <= 0) throw new FactoryError('verify-timeout');
-    return left;
-  };
   const rule = `${options.ruleDirectory}/rule.ts`;
   const test = `${options.ruleDirectory}/rule.test.ts`;
   const steps: Array<{ label: string; cwd: string; args: string[] }> = [
@@ -336,17 +367,22 @@ export async function verifyInSandbox(options: {
     },
   ];
   for (const step of steps) {
+    const left = deadline - now();
+    if (left <= 0) {
+      throw new VerifyTimeoutError(`${step.label}: verification timed out`);
+    }
     const result = await options.runner.run({
       policy: options.policy,
       cwd: step.cwd,
       args: step.args,
-      timeoutMs: remaining(),
+      timeoutMs: left,
     });
     const changed = (await options.afterStep?.()) ?? [];
     if (changed.length > 0) return changed;
-    if (result.timedOut || result.exitCode !== 0) {
-      return [failure(step.label, result)];
+    if (result.timedOut) {
+      throw new VerifyTimeoutError(failure(step.label, result));
     }
+    if (result.exitCode !== 0) return [failure(step.label, result)];
     // meta の検査が、テストを 1 件以上実行したこと (-t の名前が変わって 0 件で
     // 通ることを防ぐ)。出力は sandbox の中のコードが書けるので、補助の検査。
     if (step.label === 'meta' && !ranAtLeastOne(result.output)) {

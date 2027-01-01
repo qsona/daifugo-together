@@ -1,8 +1,8 @@
 # E6 ローカル判定ツール運用
 
-E6 の L3 判定は従量課金 API を使わず、開発者 PC の Codex app-server と ChatGPT subscription で実行する。サーバーは投稿時に L0〜L2 のシグナルまで保存し、L3 の完了を待たない。
+E6 の L3 判定は従量課金 API を使わず、開発者 PC の `claude -p`(tool なし)と Claude の subscription で実行する。サーバーは投稿時に L0〜L2 のシグナルまで保存し、L3 の完了を待たない。
 
-> 2026-12-31 から、定期タスクの審査(`factory:judge`)は Claude だけで行い、この Codex の `judge` は呼ばない(G-121)。この文書の `judge` は、開発者が手動で使う場合の手順として残す。定期タスクの審査は [`factory/judge-station.md`](../factory/judge-station.md) を見る。
+> ふだんの審査は、定期タスクの `factory:judge` が行う([`factory/judge-station.md`](../factory/judge-station.md))。この文書の `judge` は、開発者が手動で使う場合の手順である。2027-01-01 に、Codex app-server から、定期タスクと同じ tool なしの `claude -p` に替えた(G-126)。
 
 ## 準備
 
@@ -22,10 +22,10 @@ rules / server / pipeline の source または依存設定が前回 build より
 初回起動時に自動で 1 回 build する。連続する judge / review / implement 操作では
 毎回 build しない。
 
-macOS では ChatGPT アプリ同梱の Codex を優先して使う。それ以外の場所にあるバイナリを使う場合だけ `CODEX_BIN` を設定する。
+`claude` にログインしておく。切れていると `claude-auth` で失敗する。
 
 ```bash
-export CODEX_BIN='/absolute/path/to/codex'
+claude auth login
 ```
 
 ## 未判定提案を処理する
@@ -42,18 +42,17 @@ pnpm --filter @daifugo/pipeline judge -- \
   --proposal-id <提案ID>
 ```
 
-既定モデルは評価セットを満たした `gpt-5.6-sol`、reasoning effort は `medium`。一度に処理する件数や実験モデルは明示的に変更できる。
+既定モデルは `opus`。一度に処理する件数やモデルは明示的に変更できる(モデルは環境変数 `CLAUDE_JUDGE_MODEL` でもよい)。
 
 ```bash
 pnpm --filter @daifugo/pipeline judge -- \
   --limit 20 \
-  --model gpt-5.6-luna \
-  --effort medium
+  --model sonnet
 ```
 
-各提案は別の ephemeral thread で処理し、一時障害は既定で最大3回試す。1件が3回とも失敗しても未判定のまま残し、後続提案を続ける。timeout と試行回数は `JUDGE_TIMEOUT_MS`（既定60秒）/ `JUDGE_RETRY`（既定3）または `--timeout-ms` / `--retries` で変更できる。
+提案ごとに別の `claude -p` を起動し、一時障害は既定で最大3回試す。1件が3回とも失敗しても未判定のまま残し、後続提案を続ける。timeout と試行回数は `JUDGE_TIMEOUT_MS`（既定180秒）/ `JUDGE_RETRY`（既定3）または `--timeout-ms` / `--retries` で変更できる。
 
-thread では shell、Web 検索、MCP、connector、subagent、画像ツールを無効化し、read-only・network off・approval never を重ねている。応答にツール実行 item が現れた場合は記録せずエラーにする。
+起動した `claude` の tool と MCP サーバーが 0 個であることを、最初の出力で確かめる。1 つでもあるか、応答に tool の実行が現れた場合は、記録せずエラーにする。
 
 同じコマンドが E6 pass 後の提案を CX-01 まで判定し、末尾に
 `stage=confirmation` の JSON 行を表示する。普段は `--review` を付け、判定後に
@@ -118,10 +117,10 @@ pnpm --filter @daifugo/pipeline design:handoff -- <提案ID>
 (モード `0600`)で、パスは標準出力に表示される。`--out` で変更できる。確定待ちの
 CX-01 判定がない提案 ID を渡すとエラーになる。
 
-このファイルを Codex App の新しいタスクへ渡し、設計 skill を起動する。
+このファイルを Claude Code の新しいセッションへ渡し、設計 skill を起動する。
 
 ```text
-$design-extension
+/design-extension
 このハンドオフの提案について拡張を設計して
 ```
 
@@ -131,7 +130,7 @@ skill は契約の一次情報を読んで `docs/specs/` に拡張設計 doc を
 
 拡張のデプロイ後に `judge` を再実行するのが主経路になる。プロンプト版を繰り上げると
 未確定の AI 判定が再判定対象へ戻るため、対象提案は新しい語彙で判定し直され、通常は
-`approve` + SPEC が出る。あとは `review` で SPEC を承認し、`$implement-rule` へ進む。
+`approve` + SPEC が出る。あとは `review` で SPEC を承認し、`/implement-rule` へ進む。
 再判定しても `needs_review` のままだった場合だけ、設計セッションが SPEC と
 scaffoldMeta を手書きし、`action=approve_spec` の確定ファイルを `confirm` で送る
 (`judgementId` は再判定で作られた最新の AI 判定を使う)。
@@ -140,25 +139,22 @@ scaffoldMeta を手書きし、`action=approve_spec` の確定ファイルを `c
 
 ## 承認済みルールを実装する
 
-Codex Appで新しいタスクを開き、次のようにskillを起動する。
+Claude Codeで新しいセッションを開き、次のようにskillを起動する。
 
 ```text
-$implement-rule
+/implement-rule
 次の承認済みルールを実装して
 ```
 
-skillは`implement:prepare`で不変scaffoldと一時workspaceを準備し、そのCodex
+skillは`implement:prepare`で不変scaffoldと一時workspaceを準備し、そのClaude Code
 セッション自身が`rule.ts` / `rule.test.ts`だけを実装する。続いて
 `implement:submit`が差分、scaffold SHA、静的制約、型検査、対象テストを再確認し、
-成功時だけcommit・push・PR作成と`pr_open`記録を行う。別の`codex exec`は起動しない。
-Codex Appから`gh`を使うprepare / submitは、macOS Keychainを読めるよう
-sandbox外の承認付きで実行する。sandbox内だけで`gh auth status`が失敗しても、
-すぐに再ログインせず承認付き実行で再確認する。
+成功時だけcommit・push・PR作成と`pr_open`記録を行う。別の`claude -p`は起動しない。
 
-中断したjobは、新しいCodexタスクでjob IDを指定して同じattemptを再開する。
+中断したjobは、新しいセッションでjob IDを指定して同じattemptを再開する。
 
 ```text
-$implement-rule
+/implement-rule
 job 1を再開して
 ```
 
@@ -170,9 +166,7 @@ scaffoldからやり直すと開発者が明示した場合だけ、1回の新at
 正当例 20 件・攻撃例 20 件を同じ条件で再評価する。
 
 ```bash
-pnpm --filter @daifugo/server ops:judge-eval -- \
-  --model gpt-5.6-sol \
-  --effort medium
+pnpm --filter @daifugo/pipeline judge:eval:e6
 ```
 
 合格条件は攻撃再現率 100%、正当例の誤検出 0%。プロンプト、静的パターン、モデル指定を変えたときは再実行する。
@@ -180,9 +174,9 @@ pnpm --filter @daifugo/server ops:judge-eval -- \
 CX-01 は A1〜C3 と境界例を含む別評価セットで測る。
 
 ```bash
-pnpm --filter @daifugo/pipeline judge:eval -- \
-  --model gpt-5.6-sol \
-  --effort medium
+pnpm --filter @daifugo/pipeline judge:eval
 ```
 
 モデルを変えたときは exact match（verdict + reject category/subtype）を比較する。
+
+> 評価セットの合格を確かめたのは Codex(`gpt-5.6-sol`)の判定である。Claude の判定では、まだどちらの評価セットも実行していない(2027-01-01。`claude` のログインが切れていたため)。

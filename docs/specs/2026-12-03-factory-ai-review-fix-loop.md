@@ -1,8 +1,16 @@
 # 工場: AI レビューの指摘を、開発者に届く前に実装に戻す
 
-- 日付: 2026-12-03 / 状態: 実装待ち([Codex の読み取りを絞る](2026-12-03-factory-codex-read-restriction.md) が main に入ってから着手する)
+- 日付: 2026-12-03 / 状態: 実装待ち([工場を Claude だけで動かす変更](2027-01-01-claude-only-factory.md) が main に入ってから着手する)
 - 関連: [実装の工程](2026-12-02-factory-implementation-station.md)、[PR の承認と連鎖](2026-12-02-factory-rule-pr-approval-chain.md)(§5.3 と、`factory:packets` の AI レビューを、この PRD が変える)、[Codex の読み取りを絞る](2026-12-03-factory-codex-read-restriction.md)(同じ `factory-implement.ts` を変える。実装待ち)、[decision-log.md](../decision-log.md) G-112・G-75・G-88・G-96、[factory/implementation-station.md](../factory/implementation-station.md)、[factory/rule-pr-chain.md](../factory/rule-pr-chain.md)
 - 進め方は [implementation-guide.md](../implementation-guide.md)、レビューは [review-guide.md](../review-guide.md) に従う。
+
+> **2027-01-01 の読み替え(G-126・G-127)**: 実装の工程は、`codex exec` ではなく、tool を持たない `claude -p` を使う。この PRD の「Codex」は「実装の Claude」と読む。受け入れ条件と流れは変わらない。実装の手がかり(§5 と付録)のうち、次は古い。
+>
+> - Claude はファイルを読めないので、`REVIEW.json` は作業ディレクトリに置かず、`buildImplementPrompt`(`claude-implement.ts`)に block を 1 つ足して標準入力で渡す。`REVIEW_RESPONSE.json` も、2 ファイルと同じ目印の形の返答にし、`parseImplementOutput` で取り出す。`writeInside` と `codex-…/` はもうない。
+> - `MAX_ROUNDS` は 5、`MAX_CODEX_RUNS` は `MAX_RUNS`(8)。`entry.codexRuns` は `entry.runs`。
+> - prompt は `prompts/implement-factory.md`、版は `cx02-v7`。
+> - 実装とレビューが同じ Claude になる。レビューは、実装の会話も返答の文章も渡さない別の呼び出しのままにする。
+> - 「Codex の読み取りを絞る」PRD は対象がなくなった。待たなくてよい。
 
 ## 1. 背景と目的 [変更不可]
 

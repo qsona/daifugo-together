@@ -1,26 +1,24 @@
-import { constants, mkdirSync, realpathSync } from 'node:fs';
-import { randomBytes } from 'node:crypto';
-import {
-  lstat,
-  mkdir,
-  open,
-  readdir,
-  readFile,
-  rm,
-  writeFile,
-} from 'node:fs/promises';
+import { mkdirSync, realpathSync } from 'node:fs';
+import { lstat, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
-import { isAbsolute, join, relative, sep } from 'node:path';
+import { isAbsolute, join } from 'node:path';
 
 import type { PipelineJob, QueuedImplementation } from '@daifugo/server';
 
 import {
-  CodexCliImplementer,
-  implementationPrompt,
-  type CodexImplementer,
-} from './codex-exec.js';
+  buildImplementPrompt,
+  ClaudeImplementer,
+  implementCaller,
+  MALFORMED_PREFIX,
+  readReferences,
+  type ImplementResult,
+  type RuleFiles,
+  type RuleImplementer,
+} from './claude-implement.js';
 import { errorKind, FactoryError } from './factory-errors.js';
 import {
+  MAX_ROUNDS,
+  MAX_RUNS,
   orphanReference,
   renderOrphanNotice,
   renderRunFailureNotice,
@@ -50,13 +48,12 @@ import {
   findSecrets,
   installDependencies,
   readGeneratedFile,
-  removeInstructionFiles,
+  RULE_FILE_LIMITS,
   RULE_FILES,
   ruleDirectoryOf,
   secretValues,
   sha256,
   TrackedProcessPort,
-  unexpectedRuleEntries,
   type RuleFileName,
 } from './factory-implement-workspace.js';
 import {
@@ -74,7 +71,9 @@ import { acquireLock, throttleUnconfirmed } from './factory-judge.js';
 import { ruleNumber } from './factory-packet.js';
 import { repositoryUrlFrom } from './factory-packets.js';
 import {
+  formatInSandbox,
   nodeInstallRoot,
+  VerifyTimeoutError,
   SandboxExecRunner,
   VERIFY_WRITABLE,
   verifyInSandbox,
@@ -96,9 +95,10 @@ import { createRuleScaffold, expectedRuleScaffold } from './scaffold.js';
 /**
  * factory:implement — 定期タスクが実行する、実装の工程の 1 回分 (PRD 2026-12-02)。
  *
- * queued のジョブを引き取り、`codex exec` に rule.ts と rule.test.ts を書かせ、
- * sandbox の中で検収して、PR を開く (pr_open にする)。段階ごとに状態ファイルに
- * 保存し、1 回の実行は残り時間で終えられる段階だけを進める (§5.3 の (a))。
+ * queued のジョブを引き取り、道具を持たない Claude (`claude -p`) に rule.ts と
+ * rule.test.ts の中身を返させ、sandbox の中で検収して、PR を開く (pr_open にする)。
+ * 段階ごとに状態ファイルに保存し、1 回の実行は残り時間で終えられる段階だけを進める
+ * (§5.3 の (a))。Claude の呼び方は docs/specs/2027-01-01-claude-only-factory.md。
  *
  * 出力は、ジョブ・ルール・PR・依頼の番号、件数、決まった語だけ (受け入れ条件 11)。
  */
@@ -108,22 +108,32 @@ export const DEFAULT_BUDGET_MS = 510_000;
 /** 同じ種類の段階の失敗が、何回の実行で続いたら知らせるか (M-7)。 */
 export const FAILURE_NOTICE_RUNS = 3;
 export const MAX_OPEN_RULE_PRS = 5;
-/** 1 つの試行で、検収に通らなかったら止まるまでの回数。 */
-export const MAX_ROUNDS = 3;
-/** 1 つの試行で、Codex を実行してよい回数 (時間切れの続きも数える)。 */
-export const MAX_CODEX_RUNS = 6;
+/**
+ * ジョブのせいではないので、回数に数えない失敗。ログイン切れや利用枠の上限が
+ * 続いても、ジョブを止まった扱いにしない (続けば、実行の失敗として知らせる)。
+ */
+const UNCOUNTED_FAILURES: ReadonlySet<string> = new Set([
+  'claude-auth',
+  'claude-limit',
+  'claude-missing',
+  'claude-spawn',
+  'claude-unavailable',
+  'tools-present',
+  'tools-unknown',
+]);
 const CLONE_TIMEOUT_MS = 180_000;
 const INSTALL_TIMEOUT_MS = 300_000;
-const PROBE_TIMEOUT_MS = 60_000;
-const CODEX_MAX_MS = 480_000;
+const IMPLEMENT_MAX_MS = 480_000;
+/** 同じ下書きの検収が、この回数続けて時間切れになったら、違反として扱う。 */
+const MAX_VERIFY_TIMEOUTS = 2;
 const VERIFY_MAX_MS = 300_000;
 /** 段階を始めるのに要る、残り時間の目安。 */
 export const STAGE_MINIMUM_MS = {
   claim: 90_000,
   prepare: 150_000,
-  /** Codex の実行のあと、同じ実行で検収まで進めるために残す時間。 */
+  /** Claude の呼び出しのあと、同じ実行で検収まで進めるために残す時間。 */
   verifyReserve: 120_000,
-  codex: 120_000,
+  implement: 120_000,
   verify: 90_000,
   publish: 90_000,
 } as const;
@@ -141,7 +151,7 @@ export interface FactoryImplementIo {
   process?: ProcessPort;
   /** gh の読み取りと retry の git を実行する、信頼できる場所 (主のチェックアウト)。 */
   cwd?: string;
-  codex?: CodexImplementer;
+  implementer?: RuleImplementer;
   sandbox?: SandboxRunner;
   workRoot?: string;
   lockPath?: string;
@@ -185,7 +195,7 @@ interface Context {
   jobs: PipelineJobPort;
   inbox: InboxClient;
   process: ProcessPort;
-  codex: CodexImplementer;
+  implementer: RuleImplementer;
   sandbox: SandboxRunner;
   repositoryUrl: string;
   cloneUrl: string;
@@ -199,7 +209,7 @@ interface Context {
   lines: string[];
   errors: number;
   ghChecked: boolean;
-  /** この実行では、もう段階を進めない (Codex の時間切れなど)。 */
+  /** この実行では、もう段階を進めない (Claude の時間切れなど)。 */
   stop: boolean;
   /** 答えたのに実行されていない依頼 (UNRESOLVED の行)。 */
   unresolved: string[];
@@ -277,7 +287,8 @@ export async function runFactoryImplement(
         jobs,
         inbox,
         process: processPort,
-        codex: io.codex ?? new CodexCliImplementer({ env: io.env }),
+        implementer:
+          io.implementer ?? new ClaudeImplementer(implementCaller(io.env)),
         sandbox: io.sandbox ?? new SandboxExecRunner(),
         repositoryUrl,
         cloneUrl: io.env.RULE_REPOSITORY_URL!.trim(),
@@ -493,7 +504,7 @@ async function runLocked(context: Context): Promise<void> {
   }
   context.state.jobs = kept;
 
-  // 2. 状態ファイルにないが、この工程の版 (cx02-v6) で implementing のジョブ
+  // 2. 状態ファイルにないが、この工程の版 (cx02-v7) で implementing のジョブ
   //    (状態ファイルが消えた、壊れた)。止まって依頼を出したものは、止まったまま扱う。
   //    retry のあと (版もブランチもない) のジョブは、状態ファイルの印 (resolve が書く
   //    adoptAttempt) がなければ拾わない (開発者の implement:retry と見分けられないため)。
@@ -565,8 +576,11 @@ async function runLocked(context: Context): Promise<void> {
       } catch {
         violations = undefined;
       }
-      await stuckRequest(context, entry, entry.stuck.event, {
+      const { event, message, secretKinds } = entry.stuck;
+      await stuckRequest(context, entry, event, {
         ...(violations === undefined ? {} : { violations }),
+        ...(message === undefined ? {} : { message }),
+        ...(secretKinds === undefined ? {} : { secretKinds }),
       });
       if (entry.stuck.requestId) await removeJobRoot(context, entry);
     }
@@ -610,9 +624,9 @@ async function runLocked(context: Context): Promise<void> {
     if ((await openRulePrCount(context)) >= MAX_OPEN_RULE_PRS) return;
     const item = await context.jobs.next();
     if (!item) return;
-    // 引き取る前に、Codex の sandbox を確かめる (確かめが通らない状態で、
-    // 待ち行列のジョブを順に止めないため)。
-    await probeBeforeClaim(context);
+    // ログインが切れているあいだは、引き取らない (提案者に「実装中」と伝わった
+    // まま止まるジョブを増やさないため)。
+    await context.implementer.checkLogin();
     current = newJobState(
       item.job.id,
       item.job.ruleId,
@@ -623,6 +637,9 @@ async function runLocked(context: Context): Promise<void> {
     // サーバーを変える前に、これから引き取るジョブを書く。
     context.state.jobs.push(current);
     save(context);
+  } else if (current.stage === 'claiming') {
+    // 前の実行が、サーバーを変える前に止まった。引き取りの続きでも確かめる。
+    await context.implementer.checkLogin();
   }
   await advance(context, current);
 }
@@ -654,27 +671,6 @@ async function orphanNotice(context: Context, job: PipelineJob): Promise<void> {
     context.lines.push(
       `ALERT job:${String(entry.jobId)} rule:${ruleNumber(entry.ruleId)} event:orphaned request:failed(${errorKind(error)})`,
     );
-  }
-}
-
-async function probeBeforeClaim(context: Context): Promise<void> {
-  const workspace = join(context.workRoot, 'daifugo-factory-implement-probe');
-  await rm(workspace, { recursive: true, force: true });
-  await mkdir(join(workspace, 'ws', '.codex-tmp'), { recursive: true });
-  try {
-    await context.codex.probe({
-      workspace: join(workspace, 'ws'),
-      scratch: workspace,
-      systemTmp: tmpdir(),
-      timeoutMs: PROBE_TIMEOUT_MS,
-    });
-  } catch (error) {
-    const kind = errorKind(error);
-    throw new FactoryError(
-      kind === 'codex-missing' ? kind : 'sandbox-unverified',
-    );
-  } finally {
-    await rm(workspace, { recursive: true, force: true });
   }
 }
 
@@ -744,7 +740,7 @@ async function checkGhLogin(context: Context): Promise<void> {
 async function advance(context: Context, entry: JobState): Promise<void> {
   // 1 回の実行で、時間のあるかぎり段階を続けて進める。
   for (let step = 0; step < 20; step += 1) {
-    const before = `${entry.stage}:${String(entry.round)}:${String(entry.codexRuns)}`;
+    const before = `${entry.stage}:${String(entry.round)}:${String(entry.runs)}:${String(entry.drafted)}`;
     try {
       const progressed = await advanceOnce(context, entry);
       entry.updatedAt = context.now();
@@ -763,7 +759,7 @@ async function advance(context: Context, entry: JobState): Promise<void> {
     ) {
       return;
     }
-    const after = `${entry.stage}:${String(entry.round)}:${String(entry.codexRuns)}`;
+    const after = `${entry.stage}:${String(entry.round)}:${String(entry.runs)}:${String(entry.drafted)}`;
     if (before === after) return;
   }
 }
@@ -786,7 +782,9 @@ async function advanceOnce(
     case 'prepared':
       if (
         remaining(context) <
-        STAGE_MINIMUM_MS.codex + STAGE_MINIMUM_MS.verifyReserve
+        (entry.drafted
+          ? STAGE_MINIMUM_MS.verify
+          : STAGE_MINIMUM_MS.implement + STAGE_MINIMUM_MS.verifyReserve)
       ) {
         return false;
       }
@@ -866,20 +864,15 @@ async function claim(context: Context, entry: JobState): Promise<void> {
   line(context, entry, `stage:claimed attempt:${String(entry.attempt)}`);
 }
 
-/** 準備: base/ (clone と install)。codex/ は Codex を起動するたびに base/ から作る。 */
+/** 準備: base/ (clone と install)。検収のたびに base/ から複製を作る。 */
 async function prepare(context: Context, entry: JobState): Promise<void> {
   const item = await resume(context, entry);
   const root = jobRoot(context.workRoot, entry);
   const base = join(root, 'base');
   await rm(base, { recursive: true, force: true });
-  // 前の Codex の作業ディレクトリ (状態ファイルが消えて名前がわからないものも) を消す。
-  for (const name of await readdir(root).catch(() => [] as string[])) {
-    if (/^codex(-|$)/u.test(name)) {
-      await rm(join(root, name), { recursive: true, force: true });
-    }
+  for (const name of ['accepted', 'draft', 'last-violations.txt']) {
+    await rm(join(root, name), { recursive: true, force: true });
   }
-  entry.codexDir = null;
-  await rm(join(root, 'accepted'), { recursive: true, force: true });
   await mkdir(root, { recursive: true, mode: 0o700 });
   await cloneMain({
     process: context.process,
@@ -893,11 +886,12 @@ async function prepare(context: Context, entry: JobState): Promise<void> {
     directory: base,
     timeoutMs: Math.min(INSTALL_TIMEOUT_MS, remaining(context)),
   });
-  // base に scaffold を置いてから複製する (codex/ と verify/ が同じ meta・SPEC を持つ)。
+  // base に scaffold を置いてから複製する (Claude に渡す内容と verify/ が同じ meta・SPEC を持つ)。
   await createRuleScaffold(item, join(base, 'packages/rules'));
   entry.stage = 'prepared';
   entry.round = 0;
-  entry.codexRuns = 0;
+  entry.runs = 0;
+  entry.drafted = false;
   entry.violations = false;
   entry.hashes = null;
   line(context, entry, `stage:prepared attempt:${String(entry.attempt)}`);
@@ -915,109 +909,147 @@ async function implementRound(
   }
   const root = jobRoot(context.workRoot, entry);
   const ruleDirectory = ruleDirectoryOf(item.job.ruleId);
-  if (entry.codexRuns >= MAX_CODEX_RUNS) {
-    await stuck(context, entry, item, 'verify-exhausted', {});
-    return;
-  }
-  if (!(await isDirectory(join(root, 'base')))) {
+  const base = join(root, 'base');
+  if (!(await isDirectory(base))) {
     // 作業ディレクトリが消えた。準備からやり直す (M-7)。
     restart(context, entry);
     return;
   }
 
-  // 0. 新しい codex/ を、Codex が触れていない base/ から作る (I-1)。前の codex/ から
-  //    引き継ぐのは、安全に読み出した 2 ファイルの内容だけ。VIOLATIONS.txt と
-  //    TMPDIR は、スクリプトが新しく作る。古い codex/ は、リンクを辿らずに消す。
-  const codex = await freshCodexWorkspace(context, entry, root, ruleDirectory);
-
-  // 1. 起動ごとの確かめ (確かめられなければ、何も写さずに止まる)。
-  try {
-    await context.codex.probe({
-      workspace: codex,
-      scratch: root,
-      systemTmp: tmpdir(),
-      timeoutMs: PROBE_TIMEOUT_MS,
-    });
-  } catch (error) {
-    const kind = errorKind(error);
-    if (kind === 'codex-missing') throw error;
-    await stuck(context, entry, item, 'sandbox-unverified', {
-      sandboxKind: kind,
-    });
+  // 1. 前回の続き。下書きがあって検収がまだなら、Claude を呼び直さない。
+  let draft = await readDraft(root);
+  if (entry.drafted && draft === null) {
+    // 下書きが消えた。もう一度呼ぶ時間があるかから見直す。
+    entry.drafted = false;
     return;
   }
-
-  // 2. Codex の実行。基盤の失敗 (認証、起動の失敗など) で throw したときは数えない。
-  let result: Awaited<ReturnType<CodexImplementer['run']>>;
-  try {
-    result = await context.codex.run({
-      workspace: codex,
-      prompt: implementationPrompt(ruleDirectory, entry.violations),
-      timeoutMs: Math.max(
-        60_000,
-        Math.min(
-          CODEX_MAX_MS,
-          remaining(context) - STAGE_MINIMUM_MS.verifyReserve,
-        ),
-      ),
-    });
-  } catch (error) {
-    const kind = errorKind(error);
-    if (kind === 'tools-present' || kind === 'codex-approval') {
-      entry.codexRuns += 1;
-      await stuck(context, entry, item, 'sandbox-unverified', {
-        sandboxKind: kind,
+  if (!entry.drafted) {
+    const violations = entry.violations ? await lastViolations(root) : null;
+    if (entry.runs >= MAX_RUNS) {
+      await stuck(context, entry, item, 'verify-exhausted', {
+        ...(violations === null ? {} : { violations }),
       });
       return;
     }
-    throw error;
-  }
-  entry.codexRuns += 1;
-  save(context);
-  if (result.status === 'timeout') {
-    // 次の実行が、同じ codex/ で続ける。この実行では、もう進めない。
-    context.stop = true;
+    const result = await callImplementer(
+      context,
+      entry,
+      buildImplementPrompt({
+        ruleDirectory,
+        references: await readReferences(base, item.job.ruleId, item.spec),
+        meta: await readFile(join(base, ruleDirectory, 'meta.json'), 'utf8'),
+        spec: await readFile(join(base, ruleDirectory, 'SPEC.json'), 'utf8'),
+        previous: draft,
+        violations,
+      }),
+    );
+    if (result.status === 'timeout') {
+      // 次の実行が、同じ内容でもう一度呼ぶ。この実行では、もう進めない。
+      context.stop = true;
+      line(
+        context,
+        entry,
+        `stage:implementing attempt:${String(entry.attempt)} round:${String(entry.round + 1)} claude:timeout`,
+      );
+      return;
+    }
+    if (result.status === 'vocabulary-gap') {
+      await stuck(context, entry, item, 'vocabulary-gap', {
+        message: result.message,
+      });
+      return;
+    }
     line(
       context,
       entry,
-      `stage:implementing attempt:${String(entry.attempt)} round:${String(entry.round + 1)} codex:timeout`,
+      `stage:implemented attempt:${String(entry.attempt)} round:${String(entry.round + 1)}`,
     );
-    return;
+    if (result.status === 'malformed') {
+      // 前回の 2 ファイルの違反は、まだ直っていないので残す。
+      const unsolved = (violations ?? '')
+        .split('\n')
+        .filter((text) => text !== '' && !text.startsWith(MALFORMED_PREFIX));
+      await rejected(context, entry, item, [result.reason, ...unsolved]);
+      return;
+    }
+    draft = result.files;
+    await writeDraft(root, draft);
+    entry.drafted = true;
+    entry.verifyTimeouts = 0;
+    save(context);
   }
-  if (result.vocabularyGap) {
-    await stuck(context, entry, item, 'vocabulary-gap', {
-      codexMessage: result.finalMessage,
-    });
-    return;
-  }
-  line(
-    context,
-    entry,
-    `stage:implemented attempt:${String(entry.attempt)} round:${String(entry.round + 1)}`,
-  );
 
-  // 3. 検収。
+  // 2. 検収。
   if (remaining(context) < STAGE_MINIMUM_MS.verify) {
-    // 時間が足りない。次の実行で、同じ codex/ から Codex をもう一度動かす
-    // (検収は Codex の実行の直後にしか行わない)。
+    // 時間が足りない。次の実行が、保存した下書きから検収する。
     context.stop = true;
     return;
   }
-  const violations = await verify(context, entry, item, codex, ruleDirectory);
+  let violations: string[];
+  try {
+    violations = await verify(context, entry, item, draft!, ruleDirectory);
+  } catch (error) {
+    if (!(error instanceof VerifyTimeoutError)) throw error;
+    entry.verifyTimeouts += 1;
+    // 1 回目は、実行の残り時間や Mac のスリープのせいかもしれない。下書きを残し、
+    // 次の実行が、時間のあるところから検収し直す。同じ下書きで続けば違反にする。
+    if (entry.verifyTimeouts < MAX_VERIFY_TIMEOUTS) throw error;
+    violations = [error.violation];
+  }
+  entry.drafted = false;
   if (violations.length === 0) {
     entry.stage = 'verified';
     line(context, entry, `stage:verified attempt:${String(entry.attempt)}`);
     return;
   }
+  await rejected(context, entry, item, violations);
+}
+
+/** Claude を 1 回呼ぶ。ジョブのせいでない失敗だけは、回数に数えない。 */
+async function callImplementer(
+  context: Context,
+  entry: JobState,
+  prompt: string,
+): Promise<ImplementResult> {
+  // 呼び出しの途中で止められても数えるように、呼ぶ前に足して保存する。
+  entry.runs += 1;
+  save(context);
+  try {
+    return await context.implementer.run({
+      prompt,
+      timeoutMs: Math.max(
+        60_000,
+        Math.min(
+          IMPLEMENT_MAX_MS,
+          remaining(context) - STAGE_MINIMUM_MS.verifyReserve,
+        ),
+      ),
+    });
+  } catch (error) {
+    if (UNCOUNTED_FAILURES.has(errorKind(error))) {
+      entry.runs -= 1;
+      save(context);
+    }
+    throw error;
+  }
+}
+
+/** 検収に通らなかった。違反を残し、次の呼び出しで直させる (上限なら止まる)。 */
+async function rejected(
+  context: Context,
+  entry: JobState,
+  item: QueuedImplementation,
+  violations: readonly string[],
+): Promise<void> {
   entry.round += 1;
-  const text = violations.join('\n').slice(0, 16_000);
-  // 作業の根 (codex/ の外) に書く。次の Codex の起動で、新しい codex/ に写す。
-  await rm(join(root, 'last-violations.txt'), { force: true });
-  await writeFile(join(root, 'last-violations.txt'), text, {
-    mode: 0o600,
-    flag: 'wx',
-  });
+  entry.drafted = false;
   entry.violations = true;
+  const text = violations.join('\n').slice(0, 16_000);
+  await writeFile(
+    join(jobRoot(context.workRoot, entry), 'last-violations.txt'),
+    text,
+    { mode: 0o600 },
+  );
   line(
     context,
     entry,
@@ -1028,44 +1060,36 @@ async function implementRound(
   }
 }
 
-/**
- * from から to までの各階層が、リンクでない通常のディレクトリであることを確かめ、
- * to の実パスを返す。
- */
-async function plainDirectoryChain(from: string, to: string): Promise<string> {
-  const relativePath = relative(from, to);
-  if (relativePath.startsWith('..') || isAbsolute(relativePath)) {
-    throw new FactoryError('workspace-link');
+async function lastViolations(root: string): Promise<string | null> {
+  try {
+    return await readFile(join(root, 'last-violations.txt'), 'utf8');
+  } catch {
+    return null;
   }
-  let current = from;
-  for (const part of ['', ...relativePath.split(sep).filter(Boolean)]) {
-    current = part === '' ? current : join(current, part);
-    if (!(await isDirectory(current))) throw new FactoryError('workspace-link');
-  }
-  return realpathSync(to);
 }
 
-/** 新しく作るファイルとして書き (リンクを辿らない)、実パスが root の中にあることを確かめる。 */
-async function writeInside(
-  root: string,
-  path: string,
-  content: Buffer | string,
-): Promise<void> {
-  const handle = await open(
-    path,
-    constants.O_WRONLY |
-      constants.O_CREAT |
-      constants.O_EXCL |
-      constants.O_NOFOLLOW,
-    0o644,
-  );
-  try {
-    await handle.writeFile(content);
-  } finally {
-    await handle.close();
+/**
+ * 下書き (Claude が返した 2 ファイル)。スクリプトだけが書く場所に置き、ここでは
+ * 実行しない。2 つそろっていなければ、ないものとして扱う。
+ */
+async function readDraft(root: string): Promise<RuleFiles | null> {
+  const files = {} as Record<RuleFileName, string>;
+  for (const name of RULE_FILES) {
+    try {
+      files[name] = await readFile(join(root, 'draft', name), 'utf8');
+    } catch {
+      return null;
+    }
   }
-  if (!realpathSync(path).startsWith(`${root}/`)) {
-    throw new FactoryError('workspace-link');
+  return files;
+}
+
+async function writeDraft(root: string, files: RuleFiles): Promise<void> {
+  const directory = join(root, 'draft');
+  await rm(directory, { recursive: true, force: true });
+  await mkdir(directory, { mode: 0o700 });
+  for (const name of RULE_FILES) {
+    await writeFile(join(directory, name), files[name], { mode: 0o600 });
   }
 }
 
@@ -1085,109 +1109,38 @@ function restart(context: Context, entry: JobState): void {
   line(context, entry, `stage:restart attempt:${String(entry.attempt)}`);
 }
 
-/**
- * 新しい codex-<n>/ を作る (M-8)。名前は試行の中で使ったことのないもの (連番) にする
- * (古い sandbox のプロセスが生き残っていても、パスで決まる規則が新しいディレクトリに
- * 届かないように)。前の codex-<n>/ からは 2 ファイルを内容として読み出し、リンクを
- * 辿らずに消す。書く前に、作業の根からルールのディレクトリまでの各階層がリンクでない
- * 通常のディレクトリであることを確かめ、書いたあとで実際のパスが新しい codex-<n>/ の
- * 中にあることを確かめる。
- */
-async function freshCodexWorkspace(
-  context: Context,
-  entry: JobState,
-  root: string,
-  ruleDirectory: string,
-): Promise<string> {
-  const carried = new Map<RuleFileName, Buffer>();
-  if (entry.codexDir !== null) {
-    const previous = join(root, entry.codexDir);
-    if (await isDirectory(previous)) {
-      for (const name of RULE_FILES) {
-        const read = await readGeneratedFile(previous, ruleDirectory, name);
-        if (read.status === 'ok') carried.set(name, read.content);
-      }
-    }
-    await rm(previous, { recursive: true, force: true });
-  }
-  entry.codexSerial += 1;
-  // 連番に乱数を足す (状態ファイルが消えて連番が戻っても、同じ名前にならない)。
-  const name = `codex-${String(entry.codexSerial)}-${randomBytes(4).toString('hex')}`;
-  const codex = join(root, name);
-  // 使ったことのない名前であること (あれば、作らずに止める)。
-  try {
-    await lstat(codex);
-    throw new FactoryError('workspace-reused');
-  } catch (error) {
-    if (error instanceof FactoryError) throw error;
-  }
-  entry.codexDir = name;
-  save(context);
-  await context.copy(join(root, 'base'), codex);
-  await removeInstructionFiles(codex);
-  const real = await plainDirectoryChain(context.workRoot, codex);
-  await mkdir(join(codex, '.codex-tmp'));
-  await plainDirectoryChain(context.workRoot, join(codex, '.codex-tmp'));
-  if (carried.size > 0) {
-    await plainDirectoryChain(context.workRoot, join(codex, ruleDirectory));
-  }
-  for (const [file, content] of carried) {
-    await writeInside(real, join(codex, ruleDirectory, file), content);
-  }
-  if (entry.violations) {
-    let text: string;
-    try {
-      text = await readFile(join(root, 'last-violations.txt'), 'utf8');
-    } catch {
-      text = '';
-    }
-    await writeInside(real, join(codex, 'VIOLATIONS.txt'), `${text}\n`);
-  }
-  return codex;
-}
-
-/** codex/ から 2 ファイルを内容として取り出し、新しい verify-<n>/ の sandbox で検収する。 */
+/** 下書きの 2 ファイルを、新しい verify-<n>/ の sandbox で整形してから検収する。 */
 async function verify(
   context: Context,
   entry: JobState,
   item: QueuedImplementation,
-  codex: string,
+  draft: RuleFiles,
   ruleDirectory: string,
 ): Promise<string[]> {
   const root = jobRoot(context.workRoot, entry);
-  const violations: string[] = [];
-  const files = new Map<RuleFileName, Buffer>();
-  for (const name of RULE_FILES) {
-    const read = await readGeneratedFile(codex, ruleDirectory, name);
-    if (read.status === 'ok') files.set(name, read.content);
-    else if (read.status === 'missing') {
-      violations.push(`${name}: required file is missing`);
-    } else violations.push(read.reason);
+  const oversized = RULE_FILES.filter(
+    (name) => Buffer.byteLength(draft[name]) > RULE_FILE_LIMITS[name],
+  );
+  if (oversized.length > 0) {
+    return oversized.map(
+      (name) => `${name}: exceeds ${String(RULE_FILE_LIMITS[name])} bytes`,
+    );
   }
-  for (const name of await unexpectedRuleEntries(codex, ruleDirectory)) {
-    violations.push(`${name}: unexpected generated path`);
-  }
-  if (violations.length > 0) return violations;
 
-  const verifyDir = join(root, `verify-${String(entry.codexRuns)}`);
+  const verifyDir = join(root, `verify-${String(entry.runs)}`);
   await rm(verifyDir, { recursive: true, force: true });
   try {
     await context.copy(join(root, 'base'), verifyDir);
     const rulesRoot = join(verifyDir, 'packages/rules');
     const scaffold = expectedRuleScaffold(item, rulesRoot);
-    for (const [name, content] of files) {
-      await writeFile(join(scaffold.directory, name), content, { flag: 'wx' });
+    for (const name of RULE_FILES) {
+      await writeFile(join(scaffold.directory, name), draft[name], {
+        flag: 'wx',
+      });
     }
-    const inspected = await inspectGeneratedRule(scaffold);
-    if (!inspected.ok) return inspected.violations;
     const real = realpathSync(verifyDir);
-    const policy: SandboxPolicy = {
+    const shared = {
       workspace: real,
-      // 書けるのは、検収が書く必要のある場所だけ (node_modules の道具、設定、
-      // packages/ の下のソースには書けない)。
-      writable: VERIFY_WRITABLE,
-      // 検収の対象の 2 ファイル (と親のディレクトリ) への書き込みを断る (M-3)。
-      protectedFiles: RULE_FILES.map((name) => join(real, ruleDirectory, name)),
       readable: [context.io.nodeRoot ?? nodeInstallRoot()],
       unreadable: [
         homedir(),
@@ -1198,6 +1151,43 @@ async function verify(
         '/Volumes',
         context.workRoot,
       ],
+    };
+    // 整形。Claude はコマンドを実行できないので、スクリプトが prettier をかける
+    // (ルールのコードは実行しない)。このあとの検収では、2 ファイルを書き換えさせない。
+    const unformatted = await formatInSandbox({
+      runner: context.sandbox,
+      policy: shared,
+      root: real,
+      ruleDirectory,
+      timeoutMs: Math.min(VERIFY_MAX_MS, remaining(context)),
+    });
+    if (unformatted.length > 0) return unformatted;
+    const files = new Map<RuleFileName, Buffer>();
+    for (const name of RULE_FILES) {
+      const read = await readGeneratedFile(real, ruleDirectory, name);
+      if (read.status !== 'ok') {
+        return [
+          read.status === 'invalid'
+            ? read.reason
+            : `${name}: required file is missing`,
+        ];
+      }
+      files.set(name, read.content);
+    }
+    // 次の呼び出しに渡す内容を、違反の行番号と合う整形後の内容にそろえる。
+    await writeDraft(root, {
+      'rule.ts': files.get('rule.ts')!.toString('utf8'),
+      'rule.test.ts': files.get('rule.test.ts')!.toString('utf8'),
+    });
+    const inspected = await inspectGeneratedRule(scaffold);
+    if (!inspected.ok) return inspected.violations;
+    const policy: SandboxPolicy = {
+      ...shared,
+      // 書けるのは、検収が書く必要のある場所だけ (node_modules の道具、設定、
+      // packages/ の下のソースには書けない)。
+      writable: VERIFY_WRITABLE,
+      // 検収の対象の 2 ファイル (と親のディレクトリ) への書き込みを断る (M-3)。
+      protectedFiles: RULE_FILES.map((name) => join(real, ruleDirectory, name)),
     };
     const found = await verifyInSandbox({
       runner: context.sandbox,
@@ -1376,13 +1366,20 @@ async function stuck(
   event: StuckEvent,
   details: {
     violations?: string;
-    codexMessage?: string;
+    message?: string;
     secretKinds?: readonly string[];
-    sandboxKind?: string;
   },
 ): Promise<void> {
   entry.stage = 'stuck';
-  entry.stuck = { event, requestId: null };
+  // 依頼を出せなかったときに、次の実行が同じ理由を載せて出し直せるように残す。
+  entry.stuck = {
+    event,
+    requestId: null,
+    ...(details.message === undefined ? {} : { message: details.message }),
+    ...(details.secretKinds === undefined
+      ? {}
+      : { secretKinds: [...details.secretKinds] }),
+  };
   save(context);
   await stuckRequest(context, entry, event, details, item);
   // 依頼を出せたら、作業ディレクトリを消す (作り直すときは、新しい試行の
@@ -1396,9 +1393,8 @@ async function stuckRequest(
   event: StuckEvent,
   details: {
     violations?: string;
-    codexMessage?: string;
+    message?: string;
     secretKinds?: readonly string[];
-    sandboxKind?: string;
   },
   known?: QueuedImplementation,
 ): Promise<void> {
@@ -1419,11 +1415,10 @@ async function stuckRequest(
         item,
         event,
         round: entry.round,
-        codexRuns: entry.codexRuns,
+        runs: entry.runs,
         violations: redact(details.violations),
-        codexMessage: redact(details.codexMessage),
+        message: redact(details.message),
         secretKinds: details.secretKinds ?? [],
-        sandboxKind: details.sandboxKind ?? null,
       }),
     });
     entry.stuck = { event, requestId: id.id };

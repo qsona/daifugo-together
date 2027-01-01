@@ -16,6 +16,7 @@
     "pretypecheck": "pnpm --filter @daifugo/server... build",
     "judge": "node scripts/run-cli.mjs dist/judge.js",
     "judge:eval": "node scripts/run-cli.mjs dist/judge-eval.js",
+    "judge:eval:e6": "node scripts/run-cli.mjs dist/judge-eval-e6.js",
     "judge:review": "node scripts/run-cli.mjs dist/judge.js --review",
     "review": "node scripts/run-cli.mjs dist/review-cli.js",
     "design:handoff": "node scripts/run-cli.mjs dist/design-handoff-cli.js",

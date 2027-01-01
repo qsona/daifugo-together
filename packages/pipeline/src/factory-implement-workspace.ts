@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
-import { cp, lstat, open, readdir, rm } from 'node:fs/promises';
+import { cp, lstat, open } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { FactoryError } from './factory-errors.js';
@@ -11,16 +11,16 @@ import type { ProcessPort, ProcessResult } from './process.js';
  * 実装の工程の作業ディレクトリ (PRD §5.2)。
  *
  * ジョブごとの根 (`<IMPLEMENT_WORK_ROOT>/daifugo-factory-implement-<ジョブ>-a<試行>/`) の下に:
- * - `base/`: main の clone と install。この中では何も実行しない。複製の元。
- * - `codex/`: base の複製。Codex が書く (Codex の sandbox の中)。Codex が動いたあとは、
- *   ファイルを読む対象としてだけ扱う。ここのプログラムを sandbox の外で実行しない。
- * - `verify-<round>/`: base の複製に、2 ファイルを写したもの。検収のコマンドは
- *   sandbox の中でだけ実行する。round ごとに作り直す (前の round のテストのコードが
- *   書き換えたものを、次の検収に持ち込まないため)。
- * - `publish/`: Codex も検収も触れていない clone (install しない)。スクリプトが
- *   2 ファイルを写し、git と gh を実行する。
+ * - `base/`: main の clone と install。この中では何も実行しない。複製の元で、Claude に
+ *   渡す契約のファイルと既存のルールもここから読む。
+ * - `draft/`: Claude が返した 2 ファイル。スクリプトが書き、ここでは実行しない。
+ * - `verify-<n>/`: base の複製に、2 ファイルを写したもの。整形と検収のコマンドは
+ *   sandbox の中でだけ実行する。毎回作り直す (前の回のテストのコードが書き換えた
+ *   ものを、次の検収に持ち込まないため)。
+ * - `publish/`: 検収が触れていない clone (install しない)。スクリプトが 2 ファイルを
+ *   写し、git と gh を実行する。
  * - `accepted/`: 検収を通った 2 ファイルの内容 (スクリプトが書く)。
- * - `VIOLATIONS` の写しなどの小さなファイル。
+ * - `last-violations.txt`: 最後の検収の違反。
  */
 
 export const RULE_FILE_LIMITS = {
@@ -80,7 +80,7 @@ export async function cloneMain(options: {
 
 /**
  * 依存の install (main の lockfile。既存の implement:prepare と同じく sandbox の外)。
- * store からの取り込みは、hard link にしない (Codex が node_modules のファイルを
+ * store からの取り込みは、hard link にしない (検収のコードが node_modules のファイルを
  * 書き換えて、store の中身を変えないように)。
  */
 export async function installDependencies(options: {
@@ -142,23 +142,8 @@ export async function copyTree(
   }
 }
 
-/** Codex に読ませる必要のない指示のファイル (PRD §5.2)。Codex を動かす前に取り除く。 */
-export const INSTRUCTION_PATHS = [
-  'AGENTS.md',
-  'CLAUDE.md',
-  '.agents',
-  '.claude',
-  '.codex',
-] as const;
-
-export async function removeInstructionFiles(root: string): Promise<void> {
-  for (const path of INSTRUCTION_PATHS) {
-    await rm(join(root, path), { recursive: true, force: true });
-  }
-}
-
 /**
- * codex/ から 1 つのファイルを、内容として読む。根からの各階層がシンボリック
+ * 検収のディレクトリから 1 つのファイルを、内容として読む。根からの各階層がシンボリック
  * リンクでない通常のディレクトリで、ファイルが通常のファイル (リンクでない) で、
  * link の数が 1 で、大きさが上限以内であることを、開いた fd で確かめる。
  * 読むときもリンクを辿らない (O_NOFOLLOW)。
@@ -230,29 +215,6 @@ export async function readGeneratedFile(
     return { status: 'ok', content: buffer.subarray(0, offset) };
   } finally {
     await handle.close();
-  }
-}
-
-/** codex/ のルールのディレクトリにある、決まった 4 つ以外の項目 (読むだけ)。 */
-export async function unexpectedRuleEntries(
-  root: string,
-  ruleDirectory: string,
-): Promise<string[]> {
-  const expected = new Set([
-    'meta.json',
-    'SPEC.json',
-    'rule.ts',
-    'rule.test.ts',
-  ]);
-  try {
-    const entries = await readdir(join(root, ruleDirectory), {
-      withFileTypes: true,
-    });
-    return entries
-      .filter((entry) => !expected.has(entry.name) || entry.isSymbolicLink())
-      .map((entry) => entry.name.replace(/[^\w.-]/gu, '?').slice(0, 80));
-  } catch {
-    return [];
   }
 }
 

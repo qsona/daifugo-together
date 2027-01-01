@@ -15,7 +15,7 @@ import {
 } from '@daifugo/core';
 import type { PendingCxJudgement } from '@daifugo/server';
 
-import { CX01_OUTPUT_SCHEMA } from './app-server-judge.js';
+import { CX01_OUTPUT_SCHEMA } from './cx-judge-output.js';
 import { buildCxJudgePrompt } from './judge-prompt.js';
 
 const TEXT = 'ダミー\nダミー本文。';

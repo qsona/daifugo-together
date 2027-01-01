@@ -128,7 +128,7 @@ const REF_KEY = new RegExp(
     '^pr:[1-9]\\d{0,9}@[0-9a-f]{40}$',
     '^(?:main-ci-failed|release-ci-failed|deploy-failed|version-record-missing):[0-9a-f]{40}$',
     '^(?:pr-closed|merge-record-failed|deploy-blocked|release-check-failed|release-not-live):[1-9]\\d{0,9}@[0-9a-f]{40}$',
-    '^implement:[1-9]\\d{0,9}@[1-9]\\d{0,3}:(?:verify-exhausted|vocabulary-gap|secret-found|sandbox-unverified|orphaned)$',
+    '^implement:[1-9]\\d{0,9}@[1-9]\\d{0,3}:(?:verify-exhausted|vocabulary-gap|secret-found|orphaned)$',
     '^implement-run:\\d{8}:failing$',
   ].join('|'),
 );

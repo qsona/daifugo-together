@@ -1,17 +1,17 @@
-import { CodexCliImplementer } from './codex-exec.js';
+import { ClaudeImplementer, implementCaller } from './claude-implement.js';
 import { runFactoryImplement } from './factory-implement.js';
 import { TrackedProcessPort } from './factory-implement-workspace.js';
 import { SandboxExecRunner } from './factory-sandbox.js';
 
 // 定期タスクが実行する入口。出力は runFactoryImplement が決めた行だけにする。
-const codex = new CodexCliImplementer({ env: process.env });
+const claude = implementCaller(process.env);
 const sandbox = new SandboxExecRunner();
 // sandbox の外の子プロセス (git・gh・pnpm・cp)。止めるときは孫プロセスごと止める。
 const processes = new TrackedProcessPort();
 let releaseLock: (() => void) | null = null;
 
 function stopChildren(): void {
-  codex.killAll();
+  claude.killAll();
   sandbox.killAll();
   processes.killAll();
   releaseLock?.();
@@ -43,7 +43,7 @@ process.exitCode = await runFactoryImplement(process.argv.slice(2), {
   stdout: (text) => process.stdout.write(text),
   stderr: (text) => process.stderr.write(text),
   env: process.env,
-  codex,
+  implementer: new ClaudeImplementer(claude),
   sandbox,
   process: processes,
   onLocked: (release) => {

@@ -25,7 +25,8 @@ export interface CxBatchSummary {
 function invalidOutput(error: unknown): boolean {
   return (
     error instanceof Error &&
-    (error.message.includes('invalid structured output') ||
+    (error.message === 'invalid-output' ||
+      error.message.includes('invalid structured output') ||
       error.message.includes('non-JSON output'))
   );
 }

@@ -1,7 +1,7 @@
 # Daifugo rule implementation cx02-v5
 
 Implement the rule described by `SPEC.json` in this directory from the current
-Codex App session. Do not launch another Codex process or delegate the work.
+Claude Code session. Do not launch another model process or delegate the work.
 
 Before writing code, read `../../core/src/rules/README.md`. It is the
 authoritative rule authoring contract for hooks, Effects, fixtures, and examples.

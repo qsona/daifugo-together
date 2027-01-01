@@ -1,7 +1,4 @@
 import {
-  CodexAppServerJudge,
-  DEFAULT_SCREENING_MODEL,
-  StdioAppServerRpc,
   runScreeningBatch,
   type PendingLocalScreening,
   type PendingCxJudgement,
@@ -9,7 +6,12 @@ import {
   type RecordLocalVerdictResult,
   type PipelineMutationResult,
 } from '@daifugo/server';
-import { CodexCxJudge } from './app-server-judge.js';
+import {
+  ClaudeCliCaller,
+  DEFAULT_CLAUDE_JUDGE_MODEL,
+  judgeCx01WithClaude,
+  judgeE6WithClaude,
+} from './claude-judge.js';
 import { CX01_PROMPT_VERSION } from './judge-prompt.js';
 import { runCxJudgementBatch } from './cx-batch.js';
 import {
@@ -33,20 +35,6 @@ function positiveIntegerOption(name: string, fallback: number): number {
   const value = raw === null ? fallback : Number(raw);
   if (!Number.isSafeInteger(value) || value <= 0) {
     throw new Error(`${name} must be a positive integer`);
-  }
-  return value;
-}
-
-function effort(): 'low' | 'medium' | 'high' | 'xhigh' | 'max' {
-  const value = option('--effort') ?? 'medium';
-  if (
-    value !== 'low' &&
-    value !== 'medium' &&
-    value !== 'high' &&
-    value !== 'xhigh' &&
-    value !== 'max'
-  ) {
-    throw new Error('--effort must be low, medium, high, xhigh, or max');
   }
   return value;
 }
@@ -140,18 +128,21 @@ const baseUrl = new URL(
     'http://127.0.0.1:3000',
 );
 const token = adminToken();
-const model = option('--model') ?? DEFAULT_SCREENING_MODEL;
+const model =
+  option('--model') ??
+  process.env.CLAUDE_JUDGE_MODEL ??
+  DEFAULT_CLAUDE_JUDGE_MODEL;
 const proposalId = option('--proposal-id');
 const limit = positiveIntegerOption('--limit', 100);
 const timeoutMs = positiveIntegerOption(
   '--timeout-ms',
-  Number(process.env.JUDGE_TIMEOUT_MS ?? 60_000),
+  Number(process.env.JUDGE_TIMEOUT_MS ?? 180_000),
 );
 const attempts = positiveIntegerOption(
   '--retries',
   Number(process.env.JUDGE_RETRY ?? 3),
 );
-const reasoningEffort = effort();
+const claude = new ClaudeCliCaller({ model, timeoutMs });
 const listUrl = new URL('/admin/pipeline/screening', baseUrl);
 // プロンプト版を上げたとき、旧版の未確定AI判定を再判定対象に含めてもらう。
 listUrl.searchParams.set('promptVersion', CX01_PROMPT_VERSION);
@@ -179,23 +170,7 @@ if (items.length === 0 && selected.confirmations.length === 0) {
       : await runScreeningBatch({
           items: e6Items,
           attempts,
-          judge: async (item) => {
-            const rpc = await StdioAppServerRpc.start({
-              ...(process.env.CODEX_BIN
-                ? { codexBin: process.env.CODEX_BIN }
-                : {}),
-              timeoutMs,
-            });
-            try {
-              return await new CodexAppServerJudge({
-                rpc,
-                model,
-                effort: reasoningEffort,
-              }).judge(item);
-            } finally {
-              rpc.close();
-            }
-          },
+          judge: async (item) => (await judgeE6WithClaude(item, claude)).l3,
           record: async (item, verdict) =>
             recorded(
               await requestJson(
@@ -243,21 +218,7 @@ if (items.length === 0 && selected.confirmations.length === 0) {
     items: cxItems,
     attempts,
     createRunId: randomUUID,
-    judge: async (item) => {
-      const rpc = await StdioAppServerRpc.start({
-        ...(process.env.CODEX_BIN ? { codexBin: process.env.CODEX_BIN } : {}),
-        timeoutMs,
-      });
-      try {
-        return await new CodexCxJudge({
-          rpc,
-          model,
-          effort: reasoningEffort,
-        }).judge(item);
-      } finally {
-        rpc.close();
-      }
-    },
+    judge: (item) => judgeCx01WithClaude(item, claude),
     record: async (item, judgement, runId) =>
       pipelineResult(
         await requestJson(

@@ -1,5 +1,7 @@
 # E7: 実装可否判断と codex 実装パイプライン(人間承認駆動)
 
+> **2027-01-01 からの実際(G-126・G-127)**: Codex は使わない。この文書の「Codex App session」は Claude Code のセッション(`/implement-rule`)、「Codex app-server」での判定は tool なしの `claude -p` と読む。無人の実装の工程は [factory/implementation-station.md](../factory/implementation-station.md)。ジョブの状態遷移、CLI、承認の流れは変わらない。
+
 > **マージ後工程の自動化(2026-08-11)** — マージ後に残っていた人手操作
 > (マージの記録・`scripts/release.sh` によるデプロイ・有効化の個別承認)を廃止し、
 > **人間のゲートを「PR レビュー → マージ」の 1 回に集約**した。開発者が GitHub 上で

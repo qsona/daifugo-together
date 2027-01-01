@@ -1,6 +1,6 @@
 # 実装の工程: Codex の sandbox の読み取りを絞る
 
-- 状態: 実装待ち(2026-12-03)
+- 状態: **対象がなくなった(2027-01-01、G-126・G-127)。** 実装の工程が `codex` を使わなくなったので、`main` に取り込む必要がない。途中の変更は branch に残っている。Codex に戻す場合にだけ使う
 - 前提の PRD: [2026-12-02-factory-implementation-station.md](2026-12-02-factory-implementation-station.md)(§8 の「実際の codex で確かめること」の結果から生まれた)
 - 進め方: [implementation-guide.md](../implementation-guide.md)
 

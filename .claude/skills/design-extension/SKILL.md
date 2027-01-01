@@ -1,12 +1,12 @@
 ---
 name: design-extension
-description: Design, land, and re-judge an engine or contract extension for a Daifugo proposal that CX-01 returned as `needs_review` with `extensionNeeded`. Use only when the developer explicitly invokes `$design-extension` or explicitly asks to use the `design-extension` skill. Do not trigger for ordinary engine, server, or client work, for implementing an already approved SPEC (that is `implement-rule`), or for writing a feature PRD (that is `feature-prd`).
+description: Design, land, and re-judge an engine or contract extension for a Daifugo proposal that CX-01 returned as `needs_review` with `extensionNeeded`. Use only when the developer explicitly invokes `/design-extension` or explicitly asks to use the `design-extension` skill. Do not trigger for ordinary engine, server, or client work, for implementing an already approved SPEC (that is `implement-rule`), or for writing a feature PRD (that is `feature-prd`).
 ---
 
 # Design an extension for a pending proposal
 
 Before taking any workflow action, confirm that the current user request
-explicitly invoked `$design-extension` or asked to use the `design-extension`
+explicitly invoked `/design-extension` or asked to use the `design-extension`
 skill. Otherwise, do not use this skill.
 
 CX-01 returns `needs_review` with a non-null `extensionNeeded` when a proposal
@@ -15,7 +15,7 @@ judge cannot read the repository, so it only names the missing mechanism; it
 does not design it. This skill is the design session that closes that gap: read
 the handoff, design the extension, get the developer's approval, land and deploy
 the extension, then re-judge the proposal so it re-enters the normal
-approve → `$implement-rule` flow.
+approve → `/implement-rule` flow.
 
 This is not a rule PR. Everything implemented here is ordinary engine, server,
 and client work on `main`; per `AGENTS.md`, PRs are reserved for the
@@ -166,7 +166,7 @@ Update, in the same change:
    that each term appears somewhere in the prompt, and the hash pin only proves
    the text moved — neither tells you the surrounding explanation is correct, so
    read the rendered prompt.
-3. `packages/pipeline/src/app-server-judge.ts` — `CX01_OUTPUT_SCHEMA`, when the
+3. `packages/pipeline/src/cx-judge-output.ts` — `CX01_OUTPUT_SCHEMA`, when the
    SPEC's `hooks` / `effects` / `engineFeatures` enums gain a value.
 4. `packages/server/src/pipeline/service.ts` — the `HOOKS`, `EFFECTS`,
    `EFFECTS_BY_HOOK`, and `ENGINE_FEATURES` allow-sets used by `parseSpec`. A
@@ -207,8 +207,8 @@ pnpm --filter @daifugo/pipeline judge
 
 Use `judge:review` instead to run the same judge step and then chain straight
 into the interactive review CLI. The judge step accepts `--base-url`, `--model`,
-`--effort`, `--limit`, `--timeout-ms`, and `--retries`; none is required. There
-is no per-proposal option — the run processes everything currently eligible.
+`--limit`, `--timeout-ms`, `--retries`, and `--proposal-id` (judge only that
+proposal); none is required.
 
 The judge lists pending work with its own `CX01_PROMPT_VERSION` as a filter, and
 the server returns any proposal whose latest AI judgement is unconfirmed and
@@ -237,7 +237,7 @@ differs from the running CLI's.
 
 Once the proposal has been re-judged, the flow is the ordinary one: the
 developer approves the SPEC in `pnpm --filter @daifugo/pipeline review` (key
-`[a]`), and implementation continues under `$implement-rule`. Nothing in this
+`[a]`), and implementation continues under `/implement-rule`. Nothing in this
 skill approves a SPEC on the developer's behalf.
 
 Other unconfirmed proposals are re-judged in the same run, by design — the
@@ -326,7 +326,7 @@ pnpm --filter @daifugo/pipeline confirm -- --file PATH
 
 Optional: `--base-url URL`. On success the server records a developer judgement,
 creates the queued implementation job, and moves the proposal to `implementing`
-— continue with `$implement-rule`.
+— continue with `/implement-rule`.
 
 Show the developer the SPEC and submit only on their explicit go-ahead; `actor`
 records whose approval it is. Writing the SPEC is your work, approving it is

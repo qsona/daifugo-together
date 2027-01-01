@@ -709,8 +709,8 @@ function singleDecisionLabel(item: ConfirmationListItem): string {
 }
 
 /**
- * 本体の記録を書いた審査の名前。手動の `pnpm judge` (Codex) の記録も同じ一覧に出るので、
- * モデル名で見分ける。E6 の一覧にはモデル名がないため、この実行で審査したものだけ Claude とする。
+ * 本体の記録を書いた審査の名前。2027-01-01 より前の手動の `pnpm judge`
+ * は Codex で判定していたので、モデル名で見分ける。E6 の一覧にはモデル名がないため、この実行で審査したものだけ Claude とする。
  */
 function judgeName(item: ConfirmationListItem, known: KnownE6 | null): string {
   if (item.source === 'e6') return known ? 'Claude' : 'AI';

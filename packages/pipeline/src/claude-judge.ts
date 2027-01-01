@@ -15,7 +15,7 @@ import {
   type PendingSideJudgement,
 } from '@daifugo/server';
 
-import { CX01_OUTPUT_SCHEMA, parseCxJudgeOutput } from './app-server-judge.js';
+import { CX01_OUTPUT_SCHEMA, parseCxJudgeOutput } from './cx-judge-output.js';
 import { buildCxJudgePrompt, CX01_PROMPT_VERSION } from './judge-prompt.js';
 import { FactoryError } from './factory-errors.js';
 
@@ -44,7 +44,7 @@ export const CLAUDE_ENV_ALLOWLIST = [
   'LANG',
 ] as const;
 
-/** Codex の側の baseInstructions と同じ文に、出力の JSON Schema を足す。 */
+/** 役割の文に、出力の JSON Schema を足す。 */
 function systemPrompt(instructions: string, schema: unknown): string {
   return `${instructions}
 
@@ -225,6 +225,50 @@ export class ClaudeCliCaller implements ClaudeCaller {
     for (const child of this.#children) killGroup(child);
   }
 
+  /**
+   * ログインしているかを `claude auth status` で確かめる (モデルは呼ばない)。
+   * 呼び出しと同じ環境変数だけを渡す。出力にはアカウントの情報が含まれるので、
+   * `loggedIn` だけを読み、ほかは捨てる。
+   */
+  checkLogin(timeoutMs = 30_000): Promise<void> {
+    return new Promise((resolve, reject) => {
+      const child = spawn(this.#bin, ['auth', 'status'], {
+        env: this.#env,
+        cwd: this.#tmpRoot,
+        stdio: ['ignore', 'pipe', 'ignore'],
+        detached: true,
+      });
+      this.#children.add(child);
+      const finish = (kind: string | null) => {
+        clearTimeout(timer);
+        this.#children.delete(child);
+        killGroup(child);
+        if (kind === null) resolve();
+        else reject(new FactoryError(kind));
+      };
+      const timer = setTimeout(() => finish('claude-timeout'), timeoutMs);
+      let stdout = '';
+      child.stdout.setEncoding('utf8');
+      child.stdout.on('data', (chunk: string) => {
+        if (stdout.length < 100_000) stdout += chunk;
+      });
+      child.once('error', (error: NodeJS.ErrnoException) => {
+        finish(error.code === 'ENOENT' ? 'claude-missing' : 'claude-spawn');
+      });
+      child.once('close', () => {
+        // 未ログインでは終了コードが 0 でないことがあるので、出力で決める。
+        let status: JsonObject | null;
+        try {
+          status = object(JSON.parse(stdout));
+        } catch {
+          status = null;
+        }
+        if (typeof status?.loggedIn !== 'boolean') finish('claude-output');
+        else finish(status.loggedIn ? null : 'claude-auth');
+      });
+    });
+  }
+
   async call(
     prompt: string,
     system: string,
@@ -360,11 +404,7 @@ export class ClaudeCliCaller implements ClaudeCaller {
         }
         if (final.is_error === true) {
           const message = typeof final.result === 'string' ? final.result : '';
-          fail(
-            /authenticat|oauth|log ?in|credential/iu.test(message)
-              ? 'claude-auth'
-              : 'claude-error',
-          );
+          fail(claudeErrorKind(message));
           return;
         }
         if (
@@ -386,6 +426,27 @@ export class ClaudeCliCaller implements ClaudeCaller {
       child.stdin.end(prompt);
     });
   }
+}
+
+/** `claude -p` が返したエラーの文から、種類だけを決める (文は捨てる)。 */
+export function claudeErrorKind(message: string): string {
+  // 利用枠の上限の文は「/login で切り替える」などを含みうるので、先に見る。
+  if (
+    /\b(?:usage|session|weekly|daily|hourly|hour|rate|opus|sonnet)[ _]limit|api error:? \(?429\b|hit your .{0,40}limit|out of (?:extra )?usage/iu.test(
+      message,
+    )
+  ) {
+    return 'claude-limit';
+  }
+  if (/authenticat|oauth|log ?in|credential/iu.test(message)) {
+    return 'claude-auth';
+  }
+  // 混雑・サーバーの失敗・通信の失敗。頼んだ内容のせいではない。
+  return /api error:? \(?5\d\d\b|overloaded|internal server error|connection error|network|ECONN|ETIMEDOUT|ENOTFOUND/iu.test(
+    message,
+  )
+    ? 'claude-unavailable'
+    : 'claude-error';
 }
 
 /** 子プロセスのプロセスグループ (detached で起動したもの) を止める。 */
@@ -486,8 +547,8 @@ export async function judgeE6WithClaude(
 }
 
 /**
- * CX-01 (ルールの判定) を、Claude で 1 回判定する。プロンプトは Codex の側と同じ
- * 関数で作り、出力は同じ検査に通す。
+ * CX-01 (ルールの判定) を、Claude で 1 回判定する。プロンプトは buildCxJudgePrompt で
+ * 作り、出力は parseCxJudgeOutput と、サーバーと同じ検査に通す。
  */
 export async function judgeCx01WithClaude(
   item: Pick<PendingSideJudgement, 'proposal' | 'signals' | 'existingRules'>,

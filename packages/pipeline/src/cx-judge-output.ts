@@ -1,13 +1,5 @@
-import {
-  finalAgentText,
-  threadIdFrom,
-  TOOLLESS_THREAD_CONFIG,
-  type AppServerRpc,
-  parseAiJudgement,
-  type AiJudgementResult,
-  type PendingCxJudgement,
-} from '@daifugo/server';
-import { buildCxJudgePrompt, CX01_PROMPT_VERSION } from './judge-prompt.js';
+import { parseAiJudgement, type AiJudgementResult } from '@daifugo/server';
+import { CX01_PROMPT_VERSION } from './judge-prompt.js';
 
 export const CX01_OUTPUT_SCHEMA = {
   type: 'object',
@@ -180,8 +172,8 @@ export const CX01_OUTPUT_SCHEMA = {
         { type: 'null' },
       ],
     },
-    // Structured Outputs は minLength/maxLength を受け付けないため、capabilities の
-    // 64文字上限と sketch の 1〜1000 文字はプロンプト文言と parseAiJudgement 側で担保する。
+    // capabilities の 64 文字上限と sketch の 1〜1000 文字は、プロンプトの文と
+    // parseAiJudgement 側で確かめる。
     extensionNeeded: {
       anyOf: [
         {
@@ -254,10 +246,7 @@ function normalizeTransportOutput(value: unknown): JsonObject | null {
   };
 }
 
-/**
- * CX-01 の出力の文字列を検査して判定にする。Claude の側の審査も同じ検査を使う
- * (factory-judge.ts)。
- */
+/** CX-01 の出力の文字列を検査して判定にする。 */
 export function parseCxJudgeOutput(
   text: string,
   metadata: { model: string; latencyMs: number },
@@ -278,54 +267,4 @@ export function parseCxJudgeOutput(
     : null;
   if (!parsed) throw new Error('CX-01 turn returned invalid structured output');
   return parsed;
-}
-
-export class CodexCxJudge {
-  readonly #rpc: AppServerRpc;
-  readonly #model: string;
-  readonly #effort: 'low' | 'medium' | 'high' | 'xhigh' | 'max';
-  readonly #cwd: string;
-  readonly #now: () => number;
-
-  constructor(options: {
-    rpc: AppServerRpc;
-    model: string;
-    effort?: 'low' | 'medium' | 'high' | 'xhigh' | 'max';
-    cwd?: string;
-    now?: () => number;
-  }) {
-    this.#rpc = options.rpc;
-    this.#model = options.model;
-    this.#effort = options.effort ?? 'medium';
-    this.#cwd = options.cwd ?? process.cwd();
-    this.#now = options.now ?? Date.now;
-  }
-
-  async judge(item: PendingCxJudgement): Promise<AiJudgementResult> {
-    const startedAt = this.#now();
-    const thread = await this.#rpc.request('thread/start', {
-      approvalPolicy: 'never',
-      baseInstructions:
-        'You are a rule adjudicator. Never use tools. Return only JSON matching the requested schema.',
-      config: TOOLLESS_THREAD_CONFIG,
-      cwd: this.#cwd,
-      ephemeral: true,
-      model: this.#model,
-      sandbox: 'read-only',
-    });
-    const threadId = threadIdFrom(thread);
-    const completion = this.#rpc.waitForTurn(threadId);
-    await this.#rpc.request('turn/start', {
-      approvalPolicy: 'never',
-      effort: this.#effort,
-      input: [{ type: 'text', text: buildCxJudgePrompt(item) }],
-      outputSchema: CX01_OUTPUT_SCHEMA,
-      sandboxPolicy: { type: 'readOnly', networkAccess: false },
-      threadId,
-    });
-    return parseCxJudgeOutput(finalAgentText(await completion), {
-      model: this.#model,
-      latencyMs: Math.max(0, this.#now() - startedAt),
-    });
-  }
 }

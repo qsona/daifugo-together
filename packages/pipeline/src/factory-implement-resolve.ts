@@ -124,7 +124,7 @@ export async function runFactoryImplementResolve(
     if (!item) return noop('job-not-found');
     if (item.job.phase !== 'implementing') return noop('job-not-implementing');
     if (item.job.attempt !== target.attempt) return noop('stale-attempt');
-    // この工程が引き取ったジョブ (版 cx02-v6) だけ。開発者のセッションのジョブには触れない。
+    // この工程が引き取ったジョブ (版 cx02-v7) だけ。開発者のセッションのジョブには触れない。
     if (item.job.promptVersion !== FACTORY_IMPLEMENTATION_PROMPT_VERSION) {
       return noop('not-a-station-job');
     }
