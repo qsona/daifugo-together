@@ -1,7 +1,11 @@
+import { readFileSync } from 'node:fs';
+
 import { describe, expect, it } from 'vitest';
 
 import {
+  ANSWER_SLOT,
   answerOf,
+  answerPrompt,
   buildModel,
   firstTab,
   lessonOf,
@@ -286,5 +290,49 @@ describe('タブの外', () => {
       new Date('2026-12-18T09:00:00.000Z'),
     );
     expect(stoppedSince([], Date.now())).toBeNull();
+  });
+});
+
+describe('answerPrompt', () => {
+  it('1 件なら、依頼の番号と題名、回答を書く場所、手順書の順に並べる', () => {
+    const r = request({
+      id: 'R-20261205-d94134',
+      kind: 'judgement-confirm',
+      title: '審査の確認: 照合 #10(一致: 却下)',
+    });
+    expect(answerPrompt([r])).toBe(
+      `大富豪判断アプリで読んだ確認の依頼 R-20261205-d94134「審査の確認: 照合 #10(一致: 却下)」に答えます。全文の再掲は不要です。
+
+{ここに回答を書く}
+
+docs/review-inbox/runbook-details.md の手順で記録し、確定やマージなど、答えに応じた処理まで進めてください。`,
+    );
+  });
+
+  it('複数なら、依頼ごとに回答を書く場所を置き、教訓の候補はコメントの頭で見分けられる', () => {
+    const lesson = (id: string, comment: string) =>
+      request({
+        id,
+        kind: 'lesson-check',
+        title: '教訓の候補: PR #30 へのコメント(r0024-uno)',
+        body: `## 元のコメント(データ)\n\n> ${comment}\n`,
+      });
+    const prompt = answerPrompt([
+      lesson('R-1', '短いコメント'),
+      lesson('R-2', 'あ'.repeat(41)),
+    ]);
+    expect(prompt.split(ANSWER_SLOT)).toHaveLength(3);
+    expect(prompt).toContain(
+      '1. R-1「教訓の候補: PR #30 へのコメント(r0024-uno)」(コメント: 短いコメント)',
+    );
+    expect(prompt).toContain(`(コメント: ${'あ'.repeat(40)}…)`);
+  });
+
+  it('手順書は、回答を書く場所の印を同じ文字列で扱う', () => {
+    const runbook = readFileSync(
+      new URL('../../docs/review-inbox/runbook-details.md', import.meta.url),
+      'utf8',
+    );
+    expect(runbook).toContain(ANSWER_SLOT);
   });
 });

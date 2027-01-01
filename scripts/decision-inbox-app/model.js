@@ -415,6 +415,34 @@ export function firstTab(saved, counts) {
   return counts[last] === 0 && counts[other] > 0 ? other : last;
 }
 
+/** 回答を書く場所の印。手順書(docs/review-inbox/runbook-details.md)が同じ文字列で扱う。 */
+export const ANSWER_SLOT = '{ここに回答を書く}';
+
+/** 続けて答えるときの、依頼 1 件の呼び名。教訓の候補は同じ題名が並ぶので、コメントの頭を添える。 */
+function labelOf(r) {
+  const comment =
+    r.kind === 'lesson-check' &&
+    lessonOf(r).comment?.replace(/\s+/g, ' ').trim();
+  if (!comment) return `${r.id}「${r.title}」`;
+  const head = [...comment];
+  return `${r.id}「${r.title}」(コメント: ${head.slice(0, 40).join('')}${head.length > 40 ? '…' : ''})`;
+}
+
+/**
+ * 新しいセッションに入れておく文。材料はアプリで読み終えているので、開発者は
+ * 回答を書き込んで送るだけでよい。
+ */
+export function answerPrompt(items) {
+  const ask =
+    items.length === 1
+      ? `大富豪判断アプリで読んだ確認の依頼 ${items[0].id}「${items[0].title}」に答えます。全文の再掲は不要です。\n\n${ANSWER_SLOT}`
+      : [
+          `大富豪判断アプリで読んだ確認の依頼 ${items.length} 件に答えます。全文の再掲は不要です。`,
+          ...items.map((r, i) => `${i + 1}. ${labelOf(r)}\n${ANSWER_SLOT}`),
+        ].join('\n\n');
+  return `${ask}\n\ndocs/review-inbox/runbook-details.md の手順で記録し、確定やマージなど、答えに応じた処理まで進めてください。`;
+}
+
 /** 定期タスクが止まっているか。依頼は 24 時間ごとに見せ直されるので、最後に見せた時刻でわかる。 */
 export function stoppedSince(requests, now) {
   const last = requests

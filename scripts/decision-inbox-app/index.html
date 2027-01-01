@@ -452,6 +452,7 @@
     <script type="module">
       import {
         answerOf,
+        answerPrompt,
         buildModel,
         digestOf,
         duplicatedRules,
@@ -731,22 +732,19 @@
 
         // Claude アプリの Code タブを開くリンク(アプリが受け付ける claude:// の形。正式な案内はなく、
         // Claude アプリの更新で変わりうる)。依頼を出したセッションがわかればそこへ戻り、なければ
-        // daifugo-together の新しいセッションを、頼む文を入れた状態で開く(送信はしない)。
-        const HOW =
-          'docs/review-inbox/runbook-details.md の手順で、依頼の本文をそのまま見せて、私の答えを受け、記録と続き(実行の許可の確認を含む)まで扱ってください。';
+        // daifugo-together の新しいセッションを、回答の記入欄がある文を入れた状態で開く(送信はしない)。
         function targetOf(items) {
           const [x] = items;
           if (x.kind === 'spec')
             return {
               prompt: `docs/specs/${x.file} は「${x.status}」のまま、確認の窓口に依頼が出ていない。開発者に聞くことを判断カードにして、このセッションの ID を --session に付けて確認の窓口に add し、そのまま私に見せてください。`,
             };
-          if (items.length > 1)
-            return {
-              prompt: `確認の窓口の依頼 ${items.length} 件に、1 件ずつ続けて答えたい: ${items.map((r) => r.id).join('、')}。${HOW}`,
-            };
           return {
-            session: SESSION_RE.test(x.session || '') ? x.session : null,
-            prompt: `確認の窓口の依頼 ${x.id} に答えたい。${HOW}`,
+            session:
+              items.length === 1 && SESSION_RE.test(x.session || '')
+                ? x.session
+                : null,
+            prompt: answerPrompt(items),
           };
         }
         async function openSession(items) {
@@ -1290,13 +1288,22 @@
         async function updateTray() {
           const { counts } = model;
           const n = counts.rules + counts.others;
-          const pick = (t, key, items) => () =>
+          const showInApp = (t, key) => {
+            desktop.window.show();
+            setTab(t);
+            show(key);
+            $('#card').scrollTop = 0;
+          };
+          // 新しいセッションでは全文を見せ直さないので、先にアプリで読めるようにする。
+          // 依頼を出したセッションに戻るときと、まだ聞かれていない設計書は、そのまま Claude を開く。
+          const pick = (t, key, items) => () => {
+            if (items[0].kind !== 'spec' && !targetOf(items).session)
+              return showInApp(t, key);
             openSession(items).catch((e) => {
               console.error(e);
-              desktop.window.show();
-              setTab(t);
-              show(key);
+              showInApp(t, key);
             });
+          };
           const menu = [];
           const head = (label) => menu.push({ label, enabled: false });
           if (counts.rules) {
@@ -1313,7 +1320,7 @@
             for (const g of model.others.groups)
               if (g.kind === 'lesson-check' && g.items.length > 1)
                 menu.push({
-                  label: `教訓の候補 ${g.items.length} 件に続けて答える`,
+                  label: `教訓の候補 ${g.items.length} 件を見る`,
                   click: pick('others', g.items[0].id, g.items),
                 });
               else
