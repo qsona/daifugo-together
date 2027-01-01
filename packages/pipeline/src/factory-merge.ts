@@ -12,6 +12,7 @@ import {
   InboxClient,
   optionValue,
   repositoryRoot,
+  settleAnswer,
   type FactoryAdminClient,
   type FetchLike,
 } from './factory-io.js';
@@ -120,7 +121,12 @@ export async function runFactoryMerge(
       (candidate) => candidate.prNumber === target.prNumber,
     );
     if (!job) return noop('job-not-found');
-    if (job.phase === 'merged') return noop('already-merged');
+    if (job.phase === 'merged') {
+      if (job.headSha === target.headSha) {
+        await settleAnswer(inbox, requestId, io);
+      }
+      return noop('already-merged');
+    }
     if (job.phase !== 'pr_open') return noop('job-not-open');
     if (job.headSha !== target.headSha) return noop('head-changed');
     if (!job.branch?.startsWith('rule/')) return noop('not-a-rule-branch');
@@ -144,7 +150,13 @@ export async function runFactoryMerge(
       throw new FactoryError('gh-login');
     }
     const pr = await viewPr(reader, target.prNumber);
-    if (pr.state === 'MERGED') return noop('already-merged');
+    if (pr.state === 'MERGED') {
+      // 依頼のあとで変わった PR がマージされていたら、この答えの結果ではない。
+      if (pr.headRefOid === target.headSha) {
+        await settleAnswer(inbox, requestId, io);
+      }
+      return noop('already-merged');
+    }
     if (pr.state !== 'OPEN') return noop('pr-not-open');
     if (pr.isDraft) return noop('pr-is-draft');
     if (pr.headRefOid !== target.headSha) return noop('head-changed');
@@ -187,6 +199,7 @@ export async function runFactoryMerge(
       throw new FactoryError('merge-failed');
     }
     io.stdout(`MERGED pr:${String(target.prNumber)} job:${String(job.id)}\n`);
+    await settleAnswer(inbox, requestId, io);
     return 0;
   } catch (error) {
     io.stderr(`ERROR ${errorKind(error)}\n`);

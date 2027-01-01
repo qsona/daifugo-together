@@ -394,6 +394,17 @@ export function optionValue(
   return value;
 }
 
+/** 答えを処理済みにする。付けられなかったら 1 行知らせるだけで、結果は変えない。 */
+export async function settleAnswer(
+  inbox: InboxClient,
+  requestId: string,
+  io: { stderr: (text: string) => void },
+): Promise<void> {
+  if (!(await inbox.settle(requestId))) {
+    io.stderr(`WARN not-settled ${requestId}\n`);
+  }
+}
+
 /** 知らないオプションと、余分な位置引数を拒む。 */
 export function checkArguments(
   argv: readonly string[],
@@ -514,6 +525,20 @@ export class InboxClient {
   async withdraw(id: string): Promise<void> {
     if (!REQUEST_ID.test(id)) throw new FactoryError('usage-request-id');
     await this.#run('withdraw', [id]);
+  }
+
+  /**
+   * 答えを処理し終えた時刻を付ける。本番の操作が終わったあとに呼ぶので、失敗しても
+   * 例外にせず false を返す (付かなかった答えは「止まっている」に出て、人が確かめる)。
+   */
+  async settle(id: string): Promise<boolean> {
+    if (!REQUEST_ID.test(id)) return false;
+    try {
+      await this.#run('settle', [id]);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   async #add(

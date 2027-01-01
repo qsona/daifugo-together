@@ -505,6 +505,37 @@ describe('答えの記録', () => {
   });
 });
 
+describe('答えの処理済みの記録(settle、2027-01-01 追記)', () => {
+  it('答えた依頼にだけ時刻を付け、二度目は何も変えない', () => {
+    const { inbox, id, file } = setup();
+    expect(() => run(inbox, ['settle', id])).toThrow(/cannot be settled/);
+    run(inbox, ['mark-presented', id]);
+    run(inbox, ['answer', id, '--choice', 'approve'], at(HOUR));
+    const before = readFileSync(file, 'utf8');
+    expect(before).not.toContain('settled_at');
+    expect(run(inbox, ['settle', id], at(2 * HOUR))).toBe(
+      `settled ${id} at=${at(2 * HOUR).toISOString()}\n`,
+    );
+    const after = readFileSync(file, 'utf8');
+    // 増えるのは 1 行だけ。答えと本文は変わらない。
+    expect(after.replace(/^settled_at: .*\n/m, '')).toBe(before);
+    run(inbox, ['settle', id], at(3 * HOUR));
+    expect(readFileSync(file, 'utf8')).toBe(after);
+    expect(readInbox(inbox, at(3 * HOUR)).invalid).toEqual([]);
+  });
+
+  it('答えのない依頼に付いた時刻は、形の誤りにする', () => {
+    const { file, id } = setup();
+    const text = readFileSync(file, 'utf8').replace(
+      '\n---\n',
+      `\nsettled_at: ${T0.toISOString()}\n---\n`,
+    );
+    expect(parseRequest(text, `${id}.md`, T0)).toEqual({
+      error: 'settled_at goes with status: answered',
+    });
+  });
+});
+
 describe('lesson-check の依頼', () => {
   it('同じコメントに、取り下げていない依頼があれば、もう一度は足さない', () => {
     const key = 'github:issue-comment:123';
@@ -1249,6 +1280,7 @@ const UNATTENDED = [
 /** (b) 開発者がその場にいるときにだけ動く部分。「常に許可」にしない。 */
 const ATTENDED = [
   `${NODE}/review-inbox.mjs answer ${INBOX_DIR} <id>`,
+  `${NODE}/review-inbox.mjs settle ${INBOX_DIR} <id>`,
   'node /Users/qsona/projects/daifugo-together/scripts/lessons.mjs new-id',
   'node /Users/qsona/projects/daifugo-together/scripts/lessons.mjs candidates --json',
   'fnm exec --using=26 pnpm --dir /Users/qsona/projects/daifugo-together exec vitest run scripts/lessons.test.ts',

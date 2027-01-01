@@ -14,6 +14,7 @@
   | 未処理を取る(最初の 1 回だけ) | `fnm exec --using=26 node /Users/qsona/projects/daifugo-together/scripts/review-inbox.mjs pending --claim --dir /Users/qsona/dev-state/daifugo-together/inbox/` |
   | 1 件を読む | `fnm exec --using=26 node /Users/qsona/projects/daifugo-together/scripts/review-inbox.mjs show --dir /Users/qsona/dev-state/daifugo-together/inbox/ <id>` |
   | 答えを記録する | `fnm exec --using=26 node /Users/qsona/projects/daifugo-together/scripts/review-inbox.mjs answer --dir /Users/qsona/dev-state/daifugo-together/inbox/ <id> --choice <選択肢> --text-file /tmp/review-inbox-answers/<id>.txt`(記録できたら、道具が一時ファイルを消す) |
+  | 答えを処理済みにする(§3 の 8) | `fnm exec --using=26 node /Users/qsona/projects/daifugo-together/scripts/review-inbox.mjs settle --dir /Users/qsona/dev-state/daifugo-together/inbox/ <id>` |
   | 答えの一時ファイルを書く | ファイル作成の道具で `/tmp/review-inbox-answers/<id>.txt` を書く |
   | 審査の依頼の答えを確定する(§3 の 4) | `fnm exec --using=26 node /Users/qsona/projects/daifugo-together/packages/pipeline/scripts/run-cli.mjs dist/factory-confirm-cli.js --request <id> --inbox-dir /Users/qsona/dev-state/daifugo-together/inbox/` |
   | 実装が止まった依頼の答えを実行する(§3 の 6) | `fnm exec --using=26 node /Users/qsona/projects/daifugo-together/packages/pipeline/scripts/run-cli.mjs dist/factory-implement-resolve-cli.js --request <id> --inbox-dir /Users/qsona/dev-state/daifugo-together/inbox/` |
@@ -53,6 +54,8 @@
 
 - `fnm exec --using=26 node /Users/qsona/projects/daifugo-together/scripts/review-inbox.mjs answer --dir /Users/qsona/dev-state/daifugo-together/inbox/ <id> --choice <選択肢> --text-file /tmp/review-inbox-answers/<id>.txt`
   - まだ答えていない依頼に、答えを書く。
+- `fnm exec --using=26 node /Users/qsona/projects/daifugo-together/scripts/review-inbox.mjs settle --dir /Users/qsona/dev-state/daifugo-together/inbox/ <id>`
+  - 答えた依頼に、処理し終えた時刻を付ける。答えと本文は変えない。
 - ファイル作成の道具での `/tmp/review-inbox-answers/<id>.txt` の作成
   - 答えの一時ファイル。記録できたら、`answer` が消す。
 - `node /Users/qsona/projects/daifugo-together/scripts/lessons.mjs new-id`
@@ -124,6 +127,11 @@
 5. 種類が `rule-pr` の依頼に、選択肢 `merge` の答えを記録できたら、§0 の表の「ルールの PR をマージする」を、その依頼の番号と、見出しの PR の番号(`--pr`)で 1 回だけ実行する。出力の 1 行(`MERGED pr:<番号> job:<番号>`、`NOOP <理由>`、`ERROR <種類>`)を、そのまま開発者に返す。`NOOP` なら、理由を伝えて終わる(もう一度は実行しない)。`ERROR` なら、種類を開発者に伝え、開発者がもう一度実行してよいと言ったときだけ、同じコマンドをもう一度実行する(何度実行しても、二度はマージしない)。文章だけの答えのときは実行しない(直してほしい点として記録するだけ。設計側のセッションが読んで扱う)。マージのあとの記録・出荷・公開は、このセッションでは何もしない(定期タスクが進める)。マージされないまま残った `merge` の答えは、連鎖の定期タスクが `UNMERGED <依頼の番号>` として 24 時間に 1 回知らせる。そのマージのやり直しは、このセッションではなく、設計側のセッションが開発者に確かめてから行う。
 6. 種類が `implement-stuck` の依頼に、選択肢 `retry` か `fail` の答えを記録できたら、§0 の表の「実装が止まった依頼の答えを実行する」を、その依頼の番号で 1 回だけ実行する。出力の 1 行(`RETRIED job:<番号> attempt:<番号>`、`FAILED job:<番号>`、`NOOP <理由>`、`ERROR <種類>`)を、そのまま開発者に返す。`NOOP` なら、理由を伝えて終わる(もう一度は実行しない)。`ERROR` なら、種類を開発者に伝え、開発者がもう一度実行してよいと言ったときだけ、同じコマンドをもう一度実行する(`ERROR busy` は、実装の工程が動いている最中である。少しあとでよい)。文章だけの答えのときは実行しない(設計側のセッションが読んで扱う)。種類が `human-task` の依頼(語彙の拡張が要る)は、答えを記録するだけで、何も実行しない。
 7. 開発者が「あとで」「保留」と言った依頼は記録しない。最後に見せてから 24 時間たつと、次の実行がもう一度知らせる。
+8. 答えの処理が終わった依頼に、§0 の表の「答えを処理済みにする」を 1 回実行する。付いていない答えは、1 時間後に大富豪判断アプリの「止まっている」に出る。
+   - 4〜6 のコマンドが `CONFIRMED`・`MERGED`・`RETRIED`・`FAILED` で終わったら、自動で付いている。`WARN not-settled <id>` が出たときだけ、手で実行する。
+   - 記録するだけで終わる答え(`lesson-check` の台帳への記入まで済んだもの、`human-task` の `done` など)は、終わったところで実行する。
+   - `proceed`(エンジンを拡張して進める)と、続きの作業が要る文章の答えには、付けない。[止まった作業を再開する](../runbooks/resume-work.md) §1 の形で、`work-status.mjs add --source <id>` を使って作業票にするか、開発者に「止まっている」に出ることを伝えて終わる。作業票にすると、自動で付く。
+   - `NOOP` や `ERROR` で終わり、処理が済んだと確かめられない答えには、付けない。
 
 ## 4. 指摘を、教訓の台帳に記録する
 

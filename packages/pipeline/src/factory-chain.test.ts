@@ -1126,6 +1126,30 @@ describe('factory:merge(受け入れ条件 5)', () => {
     expect(state.writes).toHaveLength(1);
   });
 
+  it('マージできた答えにだけ、処理した時刻を付ける', async () => {
+    const settled = async (change: (state: World) => void) => {
+      const state = world();
+      const dir = inboxDir();
+      const id = await answeredPacket(dir, { choice: 'merge' });
+      change(state);
+      await merge(state, dir, id);
+      const request = (await inbox(dir).show(id)) as unknown as {
+        settledAt: string | null;
+      };
+      return Boolean(request.settledAt);
+    };
+    expect(await settled(() => undefined)).toBe(true);
+    expect(await settled((s) => (s.pr.state = 'MERGED'))).toBe(true);
+    // 依頼のあとで変わった PR がマージされていた。この答えの結果ではない。
+    expect(
+      await settled((s) => {
+        s.pr.state = 'MERGED';
+        s.pr.headRefOid = NEW_HEAD;
+      }),
+    ).toBe(false);
+    expect(await settled((s) => (s.pr.state = 'CLOSED'))).toBe(false);
+  });
+
   const refusals: Array<[string, (state: World) => void, string]> = [
     ['PR が閉じている', (s) => (s.pr.state = 'CLOSED'), 'pr-not-open'],
     [

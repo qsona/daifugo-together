@@ -451,3 +451,138 @@ export function stoppedSince(requests, now) {
     .reduce((a, b) => Math.max(a, b), 0);
   return last && now - last > 48 * 36e5 ? new Date(last) : null;
 }
+
+const STEPS = ['提案', '審査', '実装', 'PR の承認', '公開'];
+const EXTENSION_STEPS = ['提案', '審査', 'エンジンの拡張', ...STEPS.slice(2)];
+
+/**
+ * 「エンジンを拡張して進める」と答えたあと、まだ審査に戻っていないルールか。
+ * 本番の状態は「確認中」のまま変わらないので、依頼の記録から決める。
+ * 同じ質問がもう一度出ていても、進めると答えた事実は変わらない。拡張のあとで
+ * 審査がやり直されて別の結果が出たら、そちらを使う。
+ */
+export function waitsForExtension({
+  row,
+  reqs = [],
+  superseded = [],
+  history = [],
+}) {
+  if (row?.status !== 'screening') return false;
+  const newest = [...reqs, ...superseded, ...history]
+    .filter((r) => JUDGING_KINDS.has(r.kind))
+    .sort(byCreated)
+    .at(-1);
+  return (
+    newest?.kind === 'extension-review' &&
+    history.some(
+      (r) => r.kind === 'extension-review' && r.answer_choice === 'proceed',
+    )
+  );
+}
+
+/**
+ * ルールがいまいる段階。知らない組み合わせは、生の値をそのまま出す(黙って消さない)。
+ * scheduled は、いまは止められる定期タスク(審査、PR の依頼と公開)が次に動く段階か。
+ */
+export function stageOf(entry) {
+  const { row } = entry;
+  const at = (index, label, scheduled = false) => ({
+    steps: STEPS,
+    at: index,
+    label,
+    scheduled,
+  });
+  if (waitsForExtension(entry))
+    return {
+      steps: EXTENSION_STEPS,
+      at: 2,
+      label: 'エンジンの拡張待ち',
+      scheduled: false,
+    };
+  if (row.status === 'screening') {
+    const label = {
+      match_approve: '審査の結果は「通す」',
+      match_card: '審査の結果は「遮断してカード」',
+      match_reject: '審査の結果は「却下」',
+      match_extension: '審査の結果は「エンジンの拡張が要る」',
+      mismatch: '2 つの AI の判定が割れた',
+    }[row.latestOutcome];
+    return at(1, label ?? '審査待ち', true);
+  }
+  if (row.status === 'implementing') {
+    const known = {
+      queued: [2, '実装待ち'],
+      implementing: [2, '実装中'],
+      pr_open: [3, 'PR の検査と承認', true],
+      merged: [4, '公開待ち', true],
+    }[row.phase];
+    if (known) return at(...known);
+  }
+  return at(1, `${row.status} / ${row.phase ?? '-'}`);
+}
+
+/**
+ * 判断を待っていないものを「止まっている」と「動いている・順番待ち」に分ける。
+ * 判定は scripts/work-status.mjs の結果(work)をそのまま使い、ここでは並べるだけにする。
+ * ルールの行に出した作業は、作業としてもう一度は出さない。
+ */
+export function arrangeWork(model, work) {
+  const works = work?.works ?? [];
+  const byKey = new Map(works.map((w) => [w.key, w]));
+  const shown = new Set();
+  const rules = { stalled: [], moving: [] };
+  const others = { stalled: [], moving: [] };
+  const bucket = (state) => (state === 'stalled' ? 'stalled' : 'moving');
+  for (const entry of model.rules.quiet) {
+    const found = work?.rules?.[entry.row.proposalId] ?? null;
+    for (const key of found?.works ?? []) shown.add(key);
+    rules[bucket(found?.state)].push({ ...entry, work: found });
+  }
+  for (const w of works) {
+    if (shown.has(w.key)) continue;
+    const side = w.tab === 'rules' ? rules : others;
+    side[bucket(w.state)].push({ key: w.key, item: w });
+  }
+  const sinceOf = (x) => x.work?.since ?? x.item?.since ?? '';
+  for (const side of [rules, others])
+    side.stalled.sort((a, b) => sinceOf(a).localeCompare(sinceOf(b)));
+  return { rules, others, byKey };
+}
+
+/** そのルールに関わる作業。順番待ちのときは、止まっている元の作業も加える。 */
+export function worksOf(entry, { work, byKey }) {
+  const found = work?.rules?.[entry.row?.proposalId];
+  const own = (found?.works ?? []).map((key) => byKey.get(key)).filter(Boolean);
+  const roots = own.map((w) => byKey.get(w.root)).filter(Boolean);
+  return [...new Set([...own, ...roots])];
+}
+
+/** 順番待ちの作業が、何のせいで進まないか。元の作業が止まっていなければ null。 */
+export function rootOf(x, byKey) {
+  return (
+    byKey.get(x?.root ?? (x?.state === 'waiting' ? x.resume : null)) ?? null
+  );
+}
+
+const RESUME = {
+  ticket: [/^\d{3}-[a-z0-9-]+$/, (id) => `作業票 ${id}`],
+  answer: [
+    /^R-\d{8}-[0-9a-f]{6}$/,
+    (id) => `答えが処理されていない確認の依頼 ${id}`,
+  ],
+  worktree: [/^\/[A-Za-z0-9._/-]+$/, (id) => `作業票のない worktree ${id}`],
+  rule: [/^[1-9]\d*$/, (id) => `次の担当がいないルール(提案 #${id})`],
+};
+
+/**
+ * 「再開する」で開くセッションに入れておく文。送るのは開発者。
+ * 入れるのは形を確かめた番号と手順書の場所だけで、題名や提案の文章は入れない
+ * (利用者が書いた文を、セッションへの指示に混ぜないため)。
+ */
+export function resumePrompt(w) {
+  const [form, describe] = RESUME[w.type] ?? [];
+  const target = form?.test(w.id)
+    ? describe(w.id)
+    : '`work-status.mjs status` で「止まっている」に出る作業のうち、作業票の形が崩れているもの';
+  return `止まっている作業を再開してください。対象: ${target}\n\ndocs/runbooks/resume-work.md の手順で進めてください。`;
+}

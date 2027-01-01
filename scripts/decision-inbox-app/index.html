@@ -207,6 +207,8 @@
       }
       .facts dd {
         margin: 0;
+        /* 作業票の「次の一手」は、行を分けて書いてある。 */
+        white-space: pre-line;
       }
       .req {
         border-top: 1px solid var(--rule);
@@ -453,6 +455,7 @@
       import {
         answerOf,
         answerPrompt,
+        arrangeWork,
         buildModel,
         digestOf,
         duplicatedRules,
@@ -462,27 +465,34 @@
         lessonOf,
         parseRequest,
         questionOf,
+        resumePrompt,
+        rootOf,
+        stageOf,
         stoppedSince,
+        worksOf,
       } from './model.js';
       {
         const INBOX = '/Users/qsona/dev-state/daifugo-together/inbox/';
         const REPO = '/Users/qsona/projects/daifugo-together';
         const SPECS = REPO + '/docs/specs';
         const POLL_MS = 60000;
-        // 本番の提案の状態は scripts/factory-board.mjs で読む(fly ssh で本番の SQLite を
-        // 読み取り専用で引く。1 回 10〜20 秒)。窓口のファイルより重いので、間隔を長くとる。
+        // 何が止まっているかは scripts/work-status.mjs が手元のファイルと git から決める。
+        // --refresh-board を付けると、本番の提案の状態も読み直して控えを残す(fly ssh で本番の
+        // SQLite を読み取り専用で引く。1 回 10〜20 秒)。重いので、間隔を長くとる。
         const BOARD_MS = 10 * 60000;
-        const BOARD_CMD = `/opt/homebrew/bin/fnm exec --using=26 node ${REPO}/scripts/factory-board.mjs`;
+        const WORK_CMD = `/opt/homebrew/bin/fnm exec --using=26 node ${REPO}/scripts/work-status.mjs status --json --dir /Users/qsona/dev-state/daifugo-together`;
         const PR_URL = 'https://github.com/qsona/daifugo-together/pull/';
         const ID_RE = /^R-\d{8}-[0-9a-f]{6}$/;
         const SESSION_RE = /^local_[A-Za-z0-9-]{1,64}$/;
         const PERMS = ['full-access', 'notifications', 'menu-bar'];
-        const STEPS = ['提案', '審査', '実装', 'PR の承認', '公開'];
         const ADVICE = { skip: '教訓にしない', record: '記録する' };
         const $ = (s) => document.querySelector(s);
         let desktop = null,
           requests = [],
           specs = [],
+          work = null,
+          workError = '',
+          arranged = null,
           board = null,
           boardError = '',
           boardLoading = false,
@@ -586,63 +596,23 @@
           return out;
         }
 
-        async function loadBoard() {
-          const res = await desktop.childProcess.exec(BOARD_CMD, {
-            timeout: 90000,
-          });
+        async function loadWork(refreshBoard) {
+          const res = await desktop.childProcess.exec(
+            WORK_CMD + (refreshBoard ? ' --refresh-board' : ''),
+            { timeout: refreshBoard ? 120000 : 40000 },
+          );
           if (res.code !== 0)
             throw new Error(
               (res.stderr || res.stdout).trim().split('\n').pop() ||
                 `終了コード ${res.code}`,
             );
           const data = JSON.parse(res.stdout);
-          if (!Array.isArray(data.rows)) throw new Error('rows がありません');
+          if (!Array.isArray(data.works)) throw new Error('works がありません');
+          work = data;
+          // 読めないあいだも、前に読めた本番の状態で一覧を出し続ける。
+          board = data.board ?? board;
+          workError = (data.errors ?? []).join(' / ');
           return data;
-        }
-
-        // ルールがいまどこにいて、次に誰が何をするか。[段階, 短い状態, 次に起きること]
-        // 知らない組み合わせは、生の値をそのまま出す(黙って消さない)。
-        function statusOf({ row, history }) {
-          if (row.status === 'screening') {
-            const [past] = history;
-            if (
-              past?.kind === 'extension-review' &&
-              past.answer_choice === 'proceed'
-            )
-              return [
-                1,
-                'エンジンの拡張の設計待ち',
-                `AI が拡張の設計を進める。${fmtDay(past.answered_at)}に「進める」と答え済み`,
-              ];
-            const label = {
-              match_approve: '審査の結果は「通す」',
-              match_card: '審査の結果は「遮断してカード」',
-              match_reject: '審査の結果は「却下」',
-              match_extension: '審査の結果は「エンジンの拡張が要る」',
-              mismatch: '2 つの AI の判定が割れた',
-            }[row.latestOutcome];
-            return label
-              ? [1, label, 'AI が確認の依頼を出す']
-              : [1, '審査中', 'AI が審査する'];
-          }
-          if (row.status === 'implementing') {
-            const known = {
-              queued: [
-                2,
-                '実装待ち',
-                '実装の session を手で始める。自動で始まる仕組みは、まだ動かしていない',
-              ],
-              implementing: [2, '実装中', 'AI がルールを実装している'],
-              pr_open: [
-                3,
-                'PR の検査と承認',
-                '検査が終わると、公開してよいかの依頼が出る',
-              ],
-              merged: [4, '公開待ち', 'AI が本番に出して公開する'],
-            }[row.phase];
-            if (known) return known;
-          }
-          return [1, `${row.status} / ${row.phase ?? '-'}`, '不明'];
         }
 
         function inline(parent, text) {
@@ -748,7 +718,9 @@
           };
         }
         async function openSession(items) {
-          const t = targetOf(items);
+          return openLink(targetOf(items));
+        }
+        async function openLink(t) {
           const link = t.session
             ? `claude://code/continue?session=${encodeURIComponent(t.session)}&source=url_external`
             : `claude://code/new?folder=${encodeURIComponent(REPO)}&q=${encodeURIComponent(t.prompt)}&source=url_external`;
@@ -781,6 +753,57 @@
         const answerRow = (items) =>
           el('div', { className: 'open' }, openButton(items, null, 'primary'));
 
+        // 新しいセッションを、対象の番号と手順書の案内だけを入れて開く。送信は開発者がする。
+        function resumeButton(w, label = '再開する') {
+          const b = el('button', { className: 'primary', textContent: label });
+          b.onclick = () =>
+            openLink({ prompt: resumePrompt(w) }).catch((e) =>
+              b.after(el('p', { className: 'err', textContent: e.message })),
+            );
+          return el('div', { className: 'open' }, b);
+        }
+        const sinceText = (x) =>
+          x?.since
+            ? x.state === 'active'
+              ? `最後に動いたのは ${fmtTime(x.since)}`
+              : `${fmtDay(x.since)}から`
+            : '';
+        /** 順番待ちのとき、元の何が止まっているか。 */
+        function rootText(x) {
+          const root = rootOf(x, arranged.byKey);
+          return root
+            ? `元の「${root.title}」が${root.since ? `${fmtDay(root.since)}から` : ''}止まっている`
+            : '';
+        }
+        /** 行の分け方を保ち、`…`・**…**・リンクだけを整える。 */
+        function marked(text) {
+          const span = el('span');
+          inline(span, text);
+          return span;
+        }
+        function workBlock(w, isRoot) {
+          return el(
+            'section',
+            { className: 'req' },
+            el('h2', {
+              textContent: isRoot ? `元の作業: ${w.title}` : w.title,
+            }),
+            facts([
+              ['状態', [w.reason, sinceText(w)].filter(Boolean).join('。')],
+              ['待っている元', rootText(w)],
+              ['残っている変更', w.detail],
+              ['止まると困ること', w.why && marked(w.why)],
+              ['次の一手', w.next && marked(w.next)],
+              ['これを待っている作業', w.blocks.join('、')],
+            ]),
+            ...(w.state === 'stalled' ? [resumeButton(w)] : []),
+          );
+        }
+        function workBlocks(works) {
+          const roots = new Set(works.map((w) => w.root).filter(Boolean));
+          return works.map((w) => workBlock(w, roots.has(w.key)));
+        }
+
         function link(href, text) {
           return el('a', {
             href,
@@ -795,9 +818,9 @@
             if (v) dl.append(el('dt', { textContent: k }), el('dd', {}, v));
           return dl;
         }
-        function stepsBar(at) {
+        function stepsBar({ steps, at }) {
           const ol = el('ol', { className: 'steps' });
-          STEPS.forEach((name, i) => {
+          steps.forEach((name, i) => {
             const li = el(
               'li',
               { className: i < at ? 'done' : '' },
@@ -955,13 +978,21 @@
             el('h1', { textContent: entry.name }),
           ];
           if (row) {
-            const [at, label, next] = statusOf(entry);
-            parts.push(stepsBar(at));
+            const stage = stageOf(entry);
+            parts.push(stepsBar(stage));
             if (!reqs.length)
               parts.push(
                 facts([
-                  ['いまの状態', label],
-                  ['次に起きること', next],
+                  ['いまの段階', stage.label],
+                  [
+                    '作業の状態',
+                    entry.work
+                      ? [entry.work.reason, sinceText(entry.work)]
+                          .filter(Boolean)
+                          .join('。')
+                      : '判定を読めていない',
+                  ],
+                  ['定期タスク', stage.scheduled && stoppedText()],
                   ['PR', row.pr && link(PR_URL + row.pr, `#${row.pr}`)],
                 ]),
               );
@@ -986,6 +1017,8 @@
               ),
             );
           parts.push(...reqs.map((r) => requestBlock(r, row)));
+          if (row)
+            parts.push(...workBlocks(worksOf(entry, { work, ...arranged })));
           for (const r of superseded)
             parts.push(
               el(
@@ -1063,24 +1096,43 @@
           ];
         }
 
+        const stoppedText = () => {
+          const stopped = stoppedSince(requests, Date.now());
+          return stopped
+            ? `AI の定期タスクは止まっているようです(最後の知らせは ${fmtDay(stopped)})`
+            : '';
+        };
+        const workItems = (t) => [
+          ...arranged[t].stalled,
+          ...arranged[t].moving,
+        ];
         const keysOf = (t) =>
-          t === 'rules'
-            ? [...model.rules.asks, ...model.rules.quiet].map((e) => e.key)
-            : model.others.groups.flatMap((g) => g.items.map((x) => x.id));
+          (t === 'rules'
+            ? model.rules.asks.map((e) => e.key)
+            : model.others.groups.flatMap((g) => g.items.map((x) => x.id))
+          ).concat(workItems(t).map((x) => x.key));
+        /** 判断の要るものの下に出す、作業の行の中身。 */
+        function workCard(x) {
+          if (!x.item) return ruleCard(x);
+          const root = rootOf(x.item, arranged.byKey);
+          return workBlocks([x.item, ...(root ? [root] : [])]);
+        }
 
         function show(key) {
           selected[tab] = key;
           for (const b of document.querySelectorAll('.item'))
             b.setAttribute('aria-current', String(b.dataset.key === key));
-          const parts =
-            tab === 'rules'
-              ? [...model.rules.asks, ...model.rules.quiet]
-                  .filter((e) => e.key === key)
-                  .flatMap(ruleCard)
+          const parts = [
+            ...(tab === 'rules'
+              ? model.rules.asks.filter((e) => e.key === key).flatMap(ruleCard)
               : model.others.groups
                   .flatMap((g) => g.items)
                   .filter((x) => x.id === key)
-                  .flatMap(otherCard);
+                  .flatMap(otherCard)),
+            ...workItems(tab)
+              .filter((x) => x.key === key)
+              .flatMap(workCard),
+          ];
           $('#card').replaceChildren(
             ...(parts.length
               ? parts
@@ -1117,6 +1169,49 @@
           return b;
         }
 
+        function workRow(x) {
+          const state = x.item ?? x.work;
+          const stage = x.item ? null : stageOf(x);
+          // 元の作業を出すときは、あいだの作業の題名を重ねない(開くと出る)。
+          const root = rootText(state);
+          return item(
+            x.key,
+            x.item?.title ?? x.name,
+            state?.since && state.state !== 'waiting'
+              ? state.state === 'active'
+                ? `${fmtWait(state.since)}前`
+                : `${fmtWait(state.since)}停止`
+              : '',
+            ['q', stage?.label],
+            ['s', root ? '順番待ち' : (state?.reason ?? '判定を読めていない')],
+            ['s', root],
+            ['s', stage?.scheduled && stoppedText()],
+          );
+        }
+        /** 判断の要るものの下に、止まっているものと、動いているものを分けて出す。 */
+        function workList(t) {
+          const { stalled, moving } = arranged[t];
+          const out = [];
+          if (workError)
+            out.push(
+              el('p', {
+                className: 'err',
+                style: 'margin:12px 20px',
+                textContent: `作業の状態を読めませんでした: ${workError}`,
+              }),
+            );
+          for (const [label, rows] of [
+            ['止まっている(再開できる)', stalled],
+            ['動いている・順番待ち', moving],
+          ])
+            if (rows.length)
+              out.push(
+                el('h2', { textContent: `${label}(${rows.length})` }),
+                ...rows.map(workRow),
+              );
+          return out;
+        }
+
         function rulesList() {
           const { asks, quiet } = model.rules;
           const out = [
@@ -1148,21 +1243,7 @@
                 }),
               ),
             );
-          out.push(
-            el('h2', {
-              textContent: `進行中・いまは判断なし(${quiet.length})`,
-            }),
-          );
-          const stopped = stoppedSince(requests, Date.now());
-          if (stopped && quiet.length)
-            out.push(
-              el('p', {
-                className: 'note hint',
-                textContent: `AI の定期タスクは止まっているようです(最後の知らせは ${fmtDay(stopped)})。再開するまで進みません。`,
-              }),
-            );
-          for (const e of quiet)
-            out.push(item(e.key, e.name, '', ['s', statusOf(e)[1]]));
+          out.push(...workList('rules'));
           if (boardError)
             out.push(
               el('p', {
@@ -1186,14 +1267,15 @@
 
         function othersList() {
           const { groups } = model.others;
-          if (!groups.length)
+          const works = workList('others');
+          if (!groups.length && !works.length)
             return [
               el('p', {
                 className: 'empty',
                 textContent: 'いまはありません。',
               }),
             ];
-          return groups.flatMap((g) => [
+          const asks = groups.flatMap((g) => [
             el('h2', { textContent: `${g.label}(${g.items.length})` }),
             ...(g.hint
               ? [el('p', { className: 'note hint', textContent: g.hint })]
@@ -1223,6 +1305,7 @@
               );
             }),
           ]);
+          return [...asks, ...works];
         }
 
         function render() {
@@ -1257,6 +1340,7 @@
 
         function redraw() {
           model = buildModel({ requests, specs, rows: board?.rows ?? [] });
+          arranged = arrangeWork(model, work);
           tab ??= firstTab(store.get('tab'), model.counts);
           render();
         }
@@ -1385,6 +1469,26 @@
           ]);
         }
 
+        // 新しく止まったものを 1 回だけ知らせる。判定を読めなかったときは、印を変えない。
+        function notifyStalled() {
+          const seen = store.get('seenStalled');
+          const now = [...arranged.rules.stalled, ...arranged.others.stalled];
+          const fresh = seen ? now.filter((x) => !seen.includes(x.key)) : [];
+          if (fresh.length && notifyOk)
+            desktop.notification
+              .show({
+                body: `止まっている作業が ${fresh.length} 件あります。${fresh.map((x) => x.item?.title ?? x.name).join(' / ')}`.slice(
+                  0,
+                  300,
+                ),
+              })
+              .catch(console.error);
+          store.set(
+            'seenStalled',
+            now.map((x) => x.key),
+          );
+        }
+
         async function refresh() {
           try {
             requests = await loadRequests();
@@ -1398,9 +1502,19 @@
             );
             return;
           }
+          // 判断待ちは、作業の判定を待たずに出す。
+          if (!model) redraw();
+          let judged = false;
+          try {
+            await loadWork(false);
+            judged = true;
+          } catch (e) {
+            workError = String(e.message || e);
+          }
           redraw();
           await updateTray();
           notifyNew();
+          if (judged && !workError) notifyStalled();
         }
 
         async function refreshBoard() {
@@ -1408,11 +1522,9 @@
           boardLoading = true;
           if (model) render();
           try {
-            board = await loadBoard();
-            boardError = '';
-            store.set('board', board);
+            boardError = (await loadWork(true)).boardError ?? '';
           } catch (e) {
-            boardError = String(e.message || e);
+            workError = String(e.message || e);
           } finally {
             boardLoading = false;
           }
@@ -1466,7 +1578,6 @@
           $('#app').hidden = false;
           notifyOk =
             (await desktop.permissions.state('notifications')) === 'granted';
-          board = store.get('board');
           bindTabs();
           $('#reload').onclick = () => refreshAll();
           await refresh();

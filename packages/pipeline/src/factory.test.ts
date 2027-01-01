@@ -817,6 +817,44 @@ describe('factory:confirm(受け入れ条件 8)', () => {
     expect(state.confirms).toHaveLength(1);
   });
 
+  it('確定できた答えにだけ、処理した時刻を付ける', async () => {
+    const settledAt = async (id: string, dir: string) =>
+      (
+        (await new InboxClient({ dir }).show(id)) as unknown as {
+          settledAt: string | null;
+        }
+      ).settledAt;
+    for (const [status, settled] of [
+      ['confirmed', true],
+      ['already_confirmed', true],
+      ['conflict', false],
+    ] as const) {
+      const { id, inboxDir, state, fetch } = await prepare();
+      state.confirmStatus = status;
+      await confirm(id, inboxDir, fetch as never);
+      expect(Boolean(await settledAt(id, inboxDir)), status).toBe(settled);
+    }
+  });
+
+  it('処理した時刻を付けられなくても、確定の結果は変えない', async () => {
+    const { id, inboxDir, fetch } = await prepare();
+    const inbox = new InboxClient({ dir: inboxDir });
+    inbox.settle = () => Promise.resolve(false);
+    const out = captured();
+    const code = await runFactoryConfirm(['--request', id], {
+      ...out.io,
+      env: {
+        ADMIN_PIPELINE_TOKEN: 'test-token',
+        DAIFUGO_ADMIN_URL: 'http://127.0.0.1:9',
+      },
+      fetch: fetch as never,
+      inbox,
+    });
+    expect(code).toBe(0);
+    expect(out.stdout).toBe(`CONFIRMED ${id} confirm_rejection\n`);
+    expect(out.stderr).toBe(`WARN not-settled ${id}\n`);
+  });
+
   it('サーバーがすでに確定済みと返したら NOOP', async () => {
     const { id, inboxDir, state, fetch } = await prepare();
     state.confirmStatus = 'already_confirmed';

@@ -22,6 +22,7 @@ import {
   InboxClient,
   optionValue,
   repositoryRoot,
+  settleAnswer,
   type FetchLike,
 } from './factory-io.js';
 import { repositoryUrlFrom } from './factory-packets.js';
@@ -138,11 +139,15 @@ export async function runFactoryImplementResolve(
         errorCode: FAIL_ERROR_CODE[target.event],
         errorNote: `factory:implement stopped (${target.event}); developer chose fail via review inbox`,
       });
-      if (result.status === 'already_failed') return noop('already-failed');
+      if (result.status === 'already_failed') {
+        await settleAnswer(inbox, requestId, io);
+        return noop('already-failed');
+      }
       if (result.status !== 'failed') {
         throw new FactoryError(`fail-${result.status.replaceAll('_', '-')}`);
       }
       io.stdout(`FAILED job:${String(item.job.id)}\n`);
+      await settleAnswer(inbox, requestId, io);
       return 0;
     }
 
@@ -192,6 +197,7 @@ export async function runFactoryImplementResolve(
     io.stdout(
       `RETRIED job:${String(item.job.id)} attempt:${String(retried.job.attempt)}\n`,
     );
+    await settleAnswer(inbox, requestId, io);
     return 0;
   } catch (error) {
     io.stderr(`ERROR ${errorKind(error)}\n`);

@@ -9,6 +9,7 @@ import {
   inboxDirFrom,
   InboxClient,
   optionValue,
+  settleAnswer,
   type ConfirmationListItem,
   type FactoryAdminClient,
   type FetchLike,
@@ -35,6 +36,9 @@ import {
  * 確定の操作は、依頼が指す照合の id (Codex の検査・判定) で送るので、サーバーの
  * 「最新の判定でなければ断る」検査がそのまま効く。二度目の実行は、提案がもう
  * 審査待ちでないので NOOP になる。
+ *
+ * 確定できたら、依頼に「処理した」の時刻を付ける。NOOP の答えには付けない (確定済みと
+ * サーバーが答えたときを除く)。残った答えは、1 時間後に「止まっている」に出る。
  *
  * Claude だけの審査 (G-121) の依頼は、照合ではなく確定を待つ記録を指す
  * (`check:<検査の番号>`、`judgement:<判定の番号>`)。その記録がまだ確定を待つ一覧に
@@ -134,9 +138,13 @@ export async function runFactoryConfirm(
     const status = await admin.confirm(confirmationRequest(command));
     if (status === 'confirmed') {
       io.stdout(`CONFIRMED ${requestId} ${command.action}\n`);
+      await settleAnswer(inbox, requestId, io);
       return 0;
     }
-    if (status === 'already_confirmed') return noop('already-confirmed');
+    if (status === 'already_confirmed') {
+      await settleAnswer(inbox, requestId, io);
+      return noop('already-confirmed');
+    }
     if (status === 'conflict') return noop('server-conflict');
     if (status === 'not_found') return noop('server-not-found');
     io.stderr(

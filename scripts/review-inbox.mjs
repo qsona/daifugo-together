@@ -11,6 +11,7 @@
 //                                     [--options a,b] [--image <abs path>]... [--source-comment <key>]
 //                                     [--ref <key> [--once]] [--session <local_id>] [--proposal <number>]
 //   node scripts/review-inbox.mjs withdraw <id>
+//   node scripts/review-inbox.mjs settle <id>
 //
 // 置き場所は `--dir <絶対パス>` か環境変数 REVIEW_INBOX_DIR で渡す。既定値はない。
 // 道具は git の操作をしない。依頼の本文と開発者の答えの文章は信頼できない
@@ -72,6 +73,7 @@ export const REQUEST_FIELDS = Object.freeze([
   'presented_count',
   'answer_choice',
   'answered_at',
+  'settled_at',
   'withdrawn_at',
 ]);
 export const ANSWER_HEADING = '## 開発者の答え';
@@ -260,7 +262,12 @@ export function parseRequest(text, fileName, now = new Date()) {
   if (f.ref && !REF_KEY.test(f.ref)) return bad('ref');
   if (f.proposal && !PROPOSAL.test(f.proposal)) return bad('proposal');
   if (f.session && !SESSION_ID.test(f.session)) return bad('session');
-  for (const key of ['presented_at', 'answered_at', 'withdrawn_at']) {
+  for (const key of [
+    'presented_at',
+    'answered_at',
+    'settled_at',
+    'withdrawn_at',
+  ]) {
     if (f[key] && !isValidTimestamp(f[key], now)) return bad(key);
   }
   if (f.presented_count && !COUNT.test(f.presented_count)) {
@@ -277,6 +284,9 @@ export function parseRequest(text, fileName, now = new Date()) {
   }
   if ((f.status === 'answered') !== Boolean(f.answered_at)) {
     return { error: 'answered_at goes with status: answered' };
+  }
+  if (f.settled_at && f.status !== 'answered') {
+    return { error: 'settled_at goes with status: answered' };
   }
   if (f.answer_choice && f.status !== 'answered') {
     return { error: 'answer_choice goes with status: answered' };
@@ -324,6 +334,7 @@ export function parseRequest(text, fileName, now = new Date()) {
       presentedCount: f.presented_count ? Number(f.presented_count) : 0,
       answerChoice: f.answer_choice ?? null,
       answeredAt: f.answered_at ?? null,
+      settledAt: f.settled_at ?? null,
       withdrawnAt: f.withdrawn_at ?? null,
       headline: headlineOf(request),
       body: request,
@@ -368,6 +379,7 @@ function fieldsOf(request) {
     presented_count: request.presentedCount || null,
     answer_choice: request.answerChoice,
     answered_at: request.answeredAt,
+    settled_at: request.settledAt,
     withdrawn_at: request.withdrawnAt,
   };
 }
@@ -736,6 +748,7 @@ export function formatRequestText(request, dir) {
       '',
       `- 選択: ${request.answerChoice ?? '(なし)'}`,
       `- 時刻: ${request.answeredAt}`,
+      `- 処理した時刻: ${request.settledAt ?? '(まだ)'}`,
       '',
       `${answerFence}text`,
       answer || '(文章なし)',
@@ -854,6 +867,23 @@ export function answerRequest(
   // 記録できたら、答えの一時ファイルを消す(答えの写しを置き場所の外に残さない)。
   if (textFile !== undefined) rmSync(textFile, { force: true });
   return answered;
+}
+
+/**
+ * 答えを処理し終えた(または作業票に引き継いだ)時刻を付ける。付いていない答えは、
+ * 1 時間たつと「止まっている」に出る(scripts/work-status.mjs)。二度目は何も変えない。
+ */
+export function settleRequest(dir, id, now) {
+  const request = loadRequest(dir, id, now);
+  if (request.status !== 'answered') {
+    throw new InboxError(
+      `request ${id} is ${request.status}; it cannot be settled`,
+    );
+  }
+  if (request.settledAt) return request;
+  const settled = { ...request, settledAt: now.toISOString() };
+  writeRequest(dir, settled, now);
+  return settled;
 }
 
 export function withdrawRequest(dir, id, now) {
@@ -1006,6 +1036,7 @@ export function addRequest(
     presentedCount: 0,
     answerChoice: null,
     answeredAt: null,
+    settledAt: null,
     withdrawnAt: null,
     body,
     answerText: null,
@@ -1073,7 +1104,8 @@ const USAGE = `usage: node scripts/review-inbox.mjs <command> [--dir <absolute p
   mark-presented <id> [<id> ...]
   answer <id> [--choice <option>] [--text-file ${ANSWER_DIR}/<file>]
   add --kind <kind> --requested-by <name> --file <body.md> [--options a,b] [--image <abs path>]... [--source-comment <key>] [--ref <key> [--once]] [--session <local_id>] [--proposal <number>]
-  withdraw <id>`;
+  withdraw <id>
+  settle <id>`;
 
 const VALUE_OPTIONS = [
   '--dir',
@@ -1110,6 +1142,7 @@ export function main(argv = process.argv.slice(2), io = {}) {
     'answer',
     'add',
     'withdraw',
+    'settle',
   ];
   if (!known.includes(command)) throw new InboxError(USAGE);
   // 知らないオプションは拒む(許可の規則の前方一致のあとに付け足されても、黙って無視しない)。
@@ -1238,6 +1271,12 @@ export function main(argv = process.argv.slice(2), io = {}) {
         throw new InboxError('withdraw takes one request id');
       withdrawRequest(dir, ids[0], now);
       out(`withdrawn ${ids[0]}\n`);
+      return;
+    }
+    case 'settle': {
+      if (ids.length !== 1) throw new InboxError('settle takes one request id');
+      const { settledAt } = settleRequest(dir, ids[0], now);
+      out(`settled ${ids[0]} at=${settledAt}\n`);
       return;
     }
   }
